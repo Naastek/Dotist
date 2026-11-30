@@ -435,21 +435,28 @@ struct OpticalInput: NSViewRepresentable {
     @Binding var text: String
     let placeholder: String
     let font: NSFont
+    var rowHeight: CGFloat? = nil
     var focusOnAppear = false
     var identifier: String? = nil
     var commit: () -> Void = {}
     var navigate: (Int) -> Bool = { _ in false }
     var cancel: (() -> Void)?
     var blur: () -> Void = {}
+    var onFocusChange: (Bool) -> Void = { _ in }
     func makeCoordinator() -> Coordinator { Coordinator(self) }
     func makeNSView(context: Context) -> ComposerTextField {
         let field = ComposerTextField()
+        if let rowHeight { field.rowHeight = rowHeight }
         field.delegate = context.coordinator
         if focusOnAppear { DispatchQueue.main.async { field.window?.makeFirstResponder(field) } }
         return field
     }
     func updateNSView(_ field: ComposerTextField, context: Context) {
         context.coordinator.parent = self
+        if let rowHeight, field.rowHeight != rowHeight {
+            field.rowHeight = rowHeight
+            field.invalidateIntrinsicContentSize()
+        }
         field.configure(font: font, reference: text.isEmpty ? placeholder : text)
         field.placeholderAttributedString = NSAttributedString(string: placeholder, attributes: [.font: font, .foregroundColor: NSColor(DotistDesign.faint)])
         field.setAccessibilityLabel(placeholder)
@@ -459,10 +466,20 @@ struct OpticalInput: NSViewRepresentable {
     final class Coordinator: NSObject, NSTextFieldDelegate {
         var parent: OpticalInput
         init(_ parent: OpticalInput) { self.parent = parent }
+        func controlTextDidBeginEditing(_ notification: Notification) {
+            if let editor = notification.userInfo?["NSFieldEditor"] as? NSTextView {
+                editor.insertionPointColor = NSColor(DotistDesign.accent)
+                editor.allowsUndo = true
+            }
+            parent.onFocusChange(true)
+        }
         func controlTextDidChange(_ notification: Notification) {
             if let field = notification.object as? NSTextField { parent.text = field.stringValue }
         }
-        func controlTextDidEndEditing(_ notification: Notification) { parent.blur() }
+        func controlTextDidEndEditing(_ notification: Notification) {
+            parent.onFocusChange(false)
+            parent.blur()
+        }
         func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
             guard !textView.hasMarkedText() else { return false }
             if selector == #selector(NSResponder.moveUp(_:)) { return parent.navigate(-1) }
