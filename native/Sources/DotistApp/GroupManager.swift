@@ -7,6 +7,7 @@ struct GroupManager: View {
     let close: () -> Void
     let tags: () -> Void
     @State private var adding = ""
+    @State private var addingFocused = false
     @State private var addingGroup = false
     @State private var renaming: String?
     @State private var name = ""
@@ -53,12 +54,21 @@ struct GroupManager: View {
                             .onHover { hovered = $0 ? group.id : nil }
                             .modifier(ManagerReorderRow(id: group.id, index: index, count: model.visibleGroups.count, drag: $drag) { model.moveGroup(group.id, toIndex: $0) })
                     }
-                    TextField(model.text("新分组，回车添加"), text: $adding, onCommit: {
-                        let value = adding.trimmingCharacters(in: .whitespacesAndNewlines)
-                        guard !value.isEmpty, !addingGroup else { return }
-                        addingGroup = true
-                        model.change(completed: { addingGroup = false; if adding.trimmingCharacters(in: .whitespacesAndNewlines) == value { adding = "" } }, failed: { addingGroup = false }) { _ = try $0.addGroup(name: value) }
-                    }).textFieldStyle(.plain).modifier(DotistFocusRing()).font(font(13)).padding(.leading, 26).frame(height: 32).padding(.top, 12)
+                    OpticalInput(
+                        text: $adding,
+                        placeholder: model.text("新分组，回车添加"),
+                        font: DotistDesign.nativeFont(13, language: model.language),
+                        rowHeight: 36,
+                        identifier: "group-manager-add-input",
+                        commit: addGroup,
+                        onFocusChange: { addingFocused = $0 }
+                    )
+                    .frame(height: 36)
+                    .padding(.horizontal, 12)
+                    .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    // Glass stays behind the native NSTextField so AppKit never double-composites text.
+                    .background { GroupInputGlass(focused: addingFocused) }
+                    .padding(.top, 12)
                     Text(model.text("该分组的任务会移到「无分组」（全部）里，不会被删除。"))
                         .font(font(12)).foregroundColor(DotistDesign.muted).padding(.top, 10)
                 }.padding(.horizontal, 16)
@@ -67,6 +77,15 @@ struct GroupManager: View {
             .onExitCommand {
                 if renaming != nil { renaming = nil } else { close() }
             }
+    }
+    private func addGroup() {
+        let value = adding.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !value.isEmpty, !addingGroup else { return }
+        addingGroup = true
+        model.change(completed: {
+            addingGroup = false
+            if adding.trimmingCharacters(in: .whitespacesAndNewlines) == value { adding = "" }
+        }, failed: { addingGroup = false }) { _ = try $0.addGroup(name: value) }
     }
     private func begin(_ group: DotistGroup) {
         if renameSaving { pendingRename = group; return }
@@ -85,6 +104,40 @@ struct GroupManager: View {
     }
 }
 
+
+private struct GroupInputGlass: View {
+    let focused: Bool
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+        Group {
+            if reduceTransparency || contrast == .increased {
+                shape.fill(DotistDesign.surface)
+                    .overlay {
+                        shape.strokeBorder(
+                            focused ? DotistDesign.accent.opacity(0.5) : DotistDesign.rule,
+                            lineWidth: 1
+                        )
+                    }
+            } else {
+                GlassEffectContainer(spacing: 0) {
+                    Color.clear.glassEffect(.regular.interactive(), in: shape)
+                }
+                .overlay {
+                    shape.strokeBorder(
+                        DotistDesign.accent.opacity(focused ? 0.45 : 0),
+                        lineWidth: 1
+                    )
+                }
+            }
+        }
+        .animation(LayoutMotionInputs.shouldReduceMotion(reduceMotion) ? nil : .easeOut(duration: 0.15), value: focused)
+        .accessibilityHidden(true)
+    }
+}
 
 // The rows retain their original positions during a drag; neighbours shift to reveal the destination.
 struct ManagerDragState {
