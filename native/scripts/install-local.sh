@@ -4,17 +4,21 @@ set -euo pipefail
 project_dir="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "$project_dir"
 app_arg=""
+version_arg=""
 launch=1
 
 usage() {
   cat <<'USAGE'
-Usage: native/scripts/install-local.sh [--app PATH] [--no-launch]
+Usage: native/scripts/install-local.sh [--app PATH] [--version X.Y.Z] [--no-launch]
 
 Back up the live Dotist data and previous /Applications/Dotist.app to
 .cache/install-backups/<timestamp> (retaining the latest 3 backups), replace
 /Applications/Dotist.app safely, and relaunch it unless --no-launch is passed.
 Without --app, builds a fresh candidate via native/scripts/build-local.sh and
 cleans up the temporary candidate folder after installation succeeds.
+When --version is omitted, resolves the next local patch version from the
+latest matching git tag and currently installed /Applications/Dotist.app so
+Sparkle never downgrades a freshly installed build to an older release.
 USAGE
 }
 
@@ -23,6 +27,11 @@ while [[ $# -gt 0 ]]; do
     --app)
       if [[ $# -lt 2 || -z "$2" ]]; then usage >&2; exit 2; fi
       app_arg="$2"
+      shift 2
+      ;;
+    --version)
+      if [[ $# -lt 2 || -z "$2" ]]; then usage >&2; exit 2; fi
+      version_arg="$2"
       shift 2
       ;;
     --no-launch)
@@ -39,6 +48,62 @@ while [[ $# -gt 0 ]]; do
       ;;
   esac
 done
+
+if [[ -n "$app_arg" && -n "$version_arg" ]]; then
+  echo "--version cannot be combined with --app" >&2
+  exit 2
+fi
+
+resolve_install_version() {
+  python3 - "$project_dir" <<'PY'
+import json, plistlib, re, subprocess, sys
+from pathlib import Path
+
+project = Path(sys.argv[1])
+base = json.loads((project / "native/app.json").read_text())["version"]
+match = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)", base)
+if not match:
+    raise SystemExit(f"Invalid native/app.json version: {base}")
+major, minor, base_patch = int(match[1]), int(match[2]), int(match[3])
+prefix = f"{major}.{minor}."
+tag_re = re.compile(rf"^v{major}\.{minor}\.(\d+)$")
+
+def git(*args):
+    result = subprocess.run(["git", *args], cwd=project, capture_output=True, text=True)
+    return result.stdout.splitlines() if result.returncode == 0 else []
+
+all_tag_patches = [int(m[1]) for t in git("tag", "--list", f"v{major}.{minor}.*") if (m := tag_re.fullmatch(t.strip()))]
+latest_tag_patch = max(all_tag_patches) if all_tag_patches else None
+
+dirty = bool(git("status", "--porcelain"))
+head_tag_patches = [int(m[1]) for t in git("tag", "--points-at", "HEAD") if (m := tag_re.fullmatch(t.strip()))]
+head_tag_patch = max(head_tag_patches) if (head_tag_patches and not dirty) else None
+
+installed_patch = None
+installed_plist = Path("/Applications/Dotist.app/Contents/Info.plist")
+if installed_plist.is_file():
+    try:
+        with installed_plist.open("rb") as fh:
+            installed_ver = str(plistlib.load(fh).get("CFBundleShortVersionString", ""))
+        if installed_ver.startswith(prefix):
+            tail = installed_ver[len(prefix):]
+            if tail.isdigit():
+                installed_patch = int(tail)
+    except Exception:
+        pass
+
+if head_tag_patch is not None:
+    patch = max(head_tag_patch, installed_patch or 0)
+elif latest_tag_patch is not None:
+    patch = max(latest_tag_patch + 1, installed_patch or 0)
+elif installed_patch is not None:
+    patch = installed_patch
+else:
+    patch = base_patch
+
+print(f"{major}.{minor}.{patch}")
+PY
+}
 
 prune_install_backups() {
   local backup_root="$1"
@@ -62,10 +127,14 @@ cleanup_candidate() {
 
 source_app="$app_arg"
 if [[ -z "$source_app" ]]; then
+  if [[ -z "$version_arg" ]]; then
+    version_arg="$(resolve_install_version)"
+  fi
+  printf 'Resolved local install version: %s\n' "$version_arg"
   build_log="$(mktemp "$project_dir/.cache/native-migration/install-build-XXXXXXXX")"
   trap 'rm -f "$build_log"' EXIT
   mkdir -p "$project_dir/.cache/native-migration"
-  bash native/scripts/build-local.sh 2>&1 | tee "$build_log"
+  bash native/scripts/build-local.sh --version "$version_arg" 2>&1 | tee "$build_log"
   source_app="$(sed -n 's/^Local application: //p' "$build_log" | tail -n 1)"
   rm -f "$build_log"
   trap - EXIT
