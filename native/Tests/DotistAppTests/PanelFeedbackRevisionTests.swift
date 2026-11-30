@@ -6,11 +6,8 @@ import XCTest
 
 @MainActor
 final class PanelFeedbackRevisionTests: XCTestCase {
-    private func defaults() -> UserDefaults {
-        let suite = "dotist-wL1-\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suite)!
-        addTeardownBlock { defaults.removePersistentDomain(forName: suite) }
-        return defaults
+    private func defaults() throws -> UserDefaults {
+        try makeTestDefaults(prefix: "panel-feedback")
     }
     private func store() throws -> TaskStore {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("dotist-wL1-\(UUID().uuidString)")
@@ -37,8 +34,10 @@ final class PanelFeedbackRevisionTests: XCTestCase {
                 }.padding(.horizontal, 16).frame(width: 364).background(Color.white))
                 renderer.scale = 2
                 let rep = NSBitmapImageRep(cgImage: try XCTUnwrap(renderer.cgImage))
-                if metadataWidth == 18 && count == 3 {
-                    try rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: "/private/tmp/dotist-wL1-action-layout.png")) }
+                if metadataWidth == 18 && count == 3,
+                   let dir = TestArtifacts.optionalDirectory(subdir: "panel-feedback") {
+                    try rep.representation(using: .png, properties: [:])?.write(to: dir.appendingPathComponent("action-layout.png"))
+                }
                 var xs: [CGFloat] = []
                 for y in 0..<rep.pixelsHigh {
                     for x in 0..<rep.pixelsWide {
@@ -90,8 +89,8 @@ final class PanelFeedbackRevisionTests: XCTestCase {
         XCTAssertEqual(state(true), .hovered)
     }
 
-    func testCollapsePersistsAndSharesChangesWithoutHidingHeaderlessInbox() {
-        let defaults = defaults()
+    func testCollapsePersistsAndSharesChangesWithoutHidingHeaderlessInbox() throws {
+        let defaults = try defaults()
         let collapse = TaskGroupCollapseStore(defaults: defaults)
         let all = TaskPanelState(collapseStore: collapse)
         let panel = TaskPanelState(groupID: "work", scope: "today", collapseStore: collapse)
@@ -116,7 +115,7 @@ final class PanelFeedbackRevisionTests: XCTestCase {
         let task = try store.addTask(title: "today", category: DotistGroup.inboxID, dueDate: today)
         _ = try store.addTask(title: "late", category: DotistGroup.inboxID, dueDate: "2000-01-01")
         let model = try AppModel(store: store)
-        let state = TaskPanelState(scope: "today", collapseStore: TaskGroupCollapseStore(defaults: defaults()))
+        let state = TaskPanelState(scope: "today", collapseStore: TaskGroupCollapseStore(defaults: try defaults()))
         var headings: [String] = []
         var rows: [TaskListRowFrame] = []
         let host = NSHostingView(rootView: MainWindow(model: model, state: state, showViews: {}, showSearch: {}, showSettings: {}, showGroupPanel: { _ in }, collapse: {}, primary: false)
@@ -142,7 +141,7 @@ final class PanelFeedbackRevisionTests: XCTestCase {
         _ = try store.patchTask(id: completed.id, completed: true)
         let inbox = try store.addTask(title: "ungrouped #focus", category: DotistGroup.inboxID, dueDate: Date().dotistDay)
         let model = try AppModel(store: store)
-        let collapse = TaskGroupCollapseStore(defaults: defaults())
+        let collapse = TaskGroupCollapseStore(defaults: try defaults())
         let state = TaskPanelState(collapseStore: collapse)
         state.folded.insert(group.id)
         var rows: [TaskListRowFrame] = []
@@ -215,7 +214,7 @@ final class PanelFeedbackRevisionTests: XCTestCase {
         let existing = try store.addTask(title: "existing", category: group.id)
         let root = try store.addTask(title: "dragged", category: DotistGroup.inboxID)
         let child = try store.addTask(title: "child", category: root.category, parentId: root.id)
-        let state = TaskPanelState(collapseStore: TaskGroupCollapseStore(defaults: defaults()))
+        let state = TaskPanelState(collapseStore: TaskGroupCollapseStore(defaults: try defaults()))
         state.setGroupCollapsed(true, id: group.id)
         state.setGroupCollapsed(false, id: group.id)
         let target = TaskCollapsedGroupDrop.target(groupID: group.id)

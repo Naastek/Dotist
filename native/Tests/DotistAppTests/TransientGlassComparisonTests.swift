@@ -95,9 +95,11 @@ final class TransientGlassComparisonTests: XCTestCase {
     }
 
     func testNativeMaterialContainerTintInteractionAndLayerComparisons() async throws {
-        let output = URL(fileURLWithPath: "/tmp/dotist-glass2")
-        let captures = output.appendingPathComponent("captures")
-        try FileManager.default.createDirectory(at: captures, withIntermediateDirectories: true)
+        let output = TestArtifacts.optionalDirectory(subdir: "glass2")
+        let captures = output?.appendingPathComponent("captures")
+        if let captures {
+            try FileManager.default.createDirectory(at: captures, withIntermediateDirectories: true)
+        }
         var records = ["scheme,layout,backdrop,variant,blankAlpha,visible,hostingVisualEffectViews"]
         for scheme in [ColorScheme.light, .dark] {
             for layout in ["pair", "dot", "strip"] {
@@ -129,7 +131,9 @@ final class TransientGlassComparisonTests: XCTestCase {
                         XCTAssertEqual(bitmap.pixelsWide, 696)
                         XCTAssertEqual(bitmap.pixelsHigh, 192)
                         let name = "\(scheme)-\(layout)-\(variant.name)-backdrop\(hasBackdrop).png"
-                        try XCTUnwrap(bitmap.representation(using: .png, properties: [:])).write(to: captures.appendingPathComponent(name))
+                        if let captures {
+                            try XCTUnwrap(bitmap.representation(using: .png, properties: [:])).write(to: captures.appendingPathComponent(name))
+                        }
                         // Blank point inside the shape, below the text's baseline.
                         let alpha = try XCTUnwrap(bitmap.colorAt(x: (layout == "pair" ? 228 : 174) * 2, y: 64 * 2)).alphaComponent
                         records.append("\(scheme),\(layout),\(hasBackdrop),\(variant.name),\(alpha),\(fixture.window.isVisible),\(fixture.descendants(NSVisualEffectView.self).count)")
@@ -137,11 +141,15 @@ final class TransientGlassComparisonTests: XCTestCase {
                         if hasBackdrop { images.append((variant.name, bitmap)) }
                     }
                 }
-                try contactSheet(images, layout: layout, scheme: scheme, output: output)
+                if let output {
+                    try contactSheet(images, layout: layout, scheme: scheme, output: output)
+                }
             }
         }
-        try records.joined(separator: "\n").write(to: output.appendingPathComponent("captures.csv"), atomically: true, encoding: .utf8)
-        print("GLASS2: 228 hidden native captures and 6 contact sheets in \(output.path); compositor optics are unverified")
+        if let output {
+            try records.joined(separator: "\n").write(to: output.appendingPathComponent("captures.csv"), atomically: true, encoding: .utf8)
+            print("GLASS2: 228 hidden native captures and 6 contact sheets in \(output.path); compositor optics are unverified")
+        }
     }
 
     private func contactSheet(_ images: [(String, NSBitmapImageRep)], layout: String, scheme: ColorScheme, output: URL) throws {

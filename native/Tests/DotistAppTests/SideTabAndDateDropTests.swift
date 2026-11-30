@@ -55,9 +55,7 @@ final class SideTabAndDateDropTests: XCTestCase {
         let work = try XCTUnwrap(groups.first)
         let life = try XCTUnwrap(groups.dropFirst().first)
         let model = try AppModel(store: store)
-        let suiteName = "dotist-test-\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let defaults = try makeTestDefaults(prefix: "sidetab")
         let state = TaskPanelState(groupID: work.id, collapseStore: TaskGroupCollapseStore(defaults: defaults))
 
         // 1. Outward mode (ample left space: panel at x = 400, visibleMinX = 0)
@@ -151,9 +149,7 @@ final class SideTabAndDateDropTests: XCTestCase {
         let parent = try store.addTask(title: "父任务", category: work.id)
         let child = try store.addTask(title: "子任务", category: work.id, parentId: parent.id)
         let model = try AppModel(store: store)
-        let suiteName = "dotist-test-\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let defaults = try makeTestDefaults(prefix: "sidetab")
         let state = TaskPanelState(groupID: work.id, scope: "all", collapseStore: TaskGroupCollapseStore(defaults: defaults))
 
         let panelRect = CGRect(x: 400, y: 100, width: 364, height: 620)
@@ -331,9 +327,7 @@ final class SideTabAndDateDropTests: XCTestCase {
         _ = try store.setDateRange(rangedTask.id, start: tomorrow, due: dayAfter)
 
         let model = try AppModel(store: store)
-        let suiteName = "dotist-test-\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let defaults = try makeTestDefaults(prefix: "sidetab")
         let state = TaskPanelState(groupID: nil, scope: "today", collapseStore: TaskGroupCollapseStore(defaults: defaults))
 
         let panelRect = CGRect(x: 400, y: 100, width: 364, height: 620)
@@ -440,9 +434,7 @@ final class SideTabAndDateDropTests: XCTestCase {
         let upcomingTask = try store.addTask(title: "未来任务", category: work.id, dueDate: tomorrow)
 
         let model = try AppModel(store: store)
-        let suiteName = "dotist-test-\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let defaults = try makeTestDefaults(prefix: "sidetab")
         let state = TaskPanelState(groupID: nil, scope: "today", collapseStore: TaskGroupCollapseStore(defaults: defaults))
         let runtime = TaskReorderRuntime()
 
@@ -499,9 +491,7 @@ final class SideTabAndDateDropTests: XCTestCase {
         let wed1 = try store.addTask(title: "周三任务一", category: work.id, dueDate: day2)
 
         let model = try AppModel(store: store)
-        let suiteName = "dotist-test-\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let defaults = try makeTestDefaults(prefix: "sidetab")
         let state = TaskPanelState(groupID: nil, scope: "next7", collapseStore: TaskGroupCollapseStore(defaults: defaults))
         let runtime = TaskReorderRuntime()
         let selection = TaskSelectionController()
@@ -566,9 +556,7 @@ final class SideTabAndDateDropTests: XCTestCase {
         let overdue2 = try store.addTask(title: "逾期二", category: work.id, dueDate: yesterday)
 
         let model = try AppModel(store: store)
-        let suiteName = "dotist-test-\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let defaults = try makeTestDefaults(prefix: "sidetab")
         let state = TaskPanelState(groupID: nil, scope: "today", collapseStore: TaskGroupCollapseStore(defaults: defaults))
         let runtime = TaskReorderRuntime()
 

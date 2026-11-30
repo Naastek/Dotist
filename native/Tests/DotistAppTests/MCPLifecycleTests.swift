@@ -12,6 +12,11 @@ final class MCPLifecycleTests: XCTestCase {
             let store = try TaskStore(databasePath: directory.appendingPathComponent("tasks.sqlite").path)
             let socket = "/tmp/dotist-stop-\(UUID().uuidString).sock"
             let service = MCPService(store: store, socketPath: socket)
+            defer {
+                service.stop()
+                try? FileManager.default.removeItem(atPath: socket)
+                try? FileManager.default.removeItem(at: directory)
+            }
             let observer = service.$connections.sink { count in
                 if count > 0 && attempt >= 0 { Task { @MainActor in service.stop() } }
             }

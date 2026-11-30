@@ -191,10 +191,14 @@ final class TaskContentPresentationTests: XCTestCase {
         let fixture = NativeRenderingFixture(TransparentInk(state: state), size: CGSize(width: 240, height: 160))
         defer { fixture.close() }
         let before = try await fixture.capture(scale: 2)
-        try before.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: "/tmp/dotist-transparent-before-20261104.png"))
+        if let dir = TestArtifacts.optionalDirectory(subdir: "content-presentation") {
+            try before.representation(using: .png, properties: [:])?.write(to: dir.appendingPathComponent("transparent-before-20261104.png"))
+        }
         state.scope = "today"
         let start = try await fixture.capture(scale: 2)
-        try start.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: "/tmp/dotist-transparent-start-20261104.png"))
+        if let dir = TestArtifacts.optionalDirectory(subdir: "content-presentation") {
+            try start.representation(using: .png, properties: [:])?.write(to: dir.appendingPathComponent("transparent-start-20261104.png"))
+        }
         // AppKit's layer capture can include the window's white backing even
         // when the SwiftUI content is transparent. Compare ink to that backing.
         let incoming = try XCTUnwrap(start.colorAt(x: 320, y: 160))
@@ -205,7 +209,9 @@ final class TaskContentPresentationTests: XCTestCase {
                        "Incoming ink must be invisible at the start even with no opaque SwiftUI backdrop")
         try await clock.advance(by: 0.09)
         let middle = try await fixture.capture(scale: 2)
-        try middle.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: "/tmp/dotist-transparent-middle-20261104.png"))
+        if let dir = TestArtifacts.optionalDirectory(subdir: "content-presentation") {
+            try middle.representation(using: .png, properties: [:])?.write(to: dir.appendingPathComponent("transparent-middle-20261104.png"))
+        }
         for x in [120, 320] {
             let alpha = middle.colorAt(x: x, y: 160)!.alphaComponent
             XCTAssertGreaterThan(alpha, 0.2)
@@ -240,7 +246,7 @@ final class TaskContentPresentationTests: XCTestCase {
         _ = try store.addTask(title: "Tomorrow sample", category: "work",
             dueDate: Calendar.current.date(byAdding: .day, value: 1, to: Date())!.dotistDay)
         let model = try AppModel(store: store)
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: "dotist-content-" + UUID().uuidString))
+        let defaults = try makeTestDefaults(prefix: "content")
         let state = TaskPanelState(groupID: "work", scope: "today", collapseStore: TaskGroupCollapseStore(defaults: defaults))
         let fixture = NativeRenderingFixture(MainWindow(model: model, state: state, showViews: {}, showSearch: {},
             showSettings: {}, showGroupPanel: { _ in }, collapse: {}, primary: false,
@@ -285,7 +291,7 @@ final class TaskContentPresentationTests: XCTestCase {
         var records = ["viewport\tselection\trowCount\tmiddleDiffersFromBefore\tmiddleDiffersFromAfter"]
 
         for size in [CGSize(width: 520, height: 620), CGSize(width: 364, height: 440)] {
-            let defaults = try XCTUnwrap(UserDefaults(suiteName: "dotist-content-matrix-" + UUID().uuidString))
+            let defaults = try makeTestDefaults(prefix: "content-matrix")
             let state = TaskPanelState(groupID: "work", scope: "today", collapseStore: TaskGroupCollapseStore(defaults: defaults))
             var rows: [TaskListRowFrame] = []
             let fixture = NativeRenderingFixture(MainWindow(model: model, state: state, showViews: {}, showSearch: {},
@@ -353,15 +359,18 @@ final class TaskContentPresentationTests: XCTestCase {
                 XCTAssertEqual(fixture.window.frame, window)
                 XCTAssertFalse(fixture.window.isVisible)
                 records.append("\(Int(size.width))x\(Int(size.height))\t\(name)\t\(rows.count)\t\(middle != before)\t\(middle != after)")
-                if ["all", "group-life", "empty", "done"].contains(name) {
+                if ["all", "group-life", "empty", "done"].contains(name),
+                   let dir = TestArtifacts.optionalDirectory(subdir: "content-presentation") {
                     for (stage, image) in [("before", beforeImage), ("middle", middleImage), ("incoming", incomingImage), ("after", afterImage)] {
                         try image.representation(using: .png, properties: [:])?.write(to:
-                            URL(fileURLWithPath: "/tmp/dotist-unified-\(name)-\(Int(size.height))-\(stage)-20261104.png"))
+                            dir.appendingPathComponent("unified-\(name)-\(Int(size.height))-\(stage)-20261104.png"))
                     }
                 }
             }
         }
-        try records.joined(separator: "\n").write(toFile: "/tmp/dotist-unified-content-frames-20261104.tsv", atomically: true, encoding: .utf8)
+        if let dir = TestArtifacts.optionalDirectory(subdir: "content-presentation") {
+            try records.joined(separator: "\n").write(to: dir.appendingPathComponent("unified-content-frames-20261104.tsv"), atomically: true, encoding: .utf8)
+        }
     }
 
     func testReduceMotionAndDragDiscardOutgoingPixelsImmediately() async throws {
@@ -416,7 +425,7 @@ final class TaskContentPresentationTests: XCTestCase {
             }
         }
         let model = try AppModel(store: store)
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: "dotist-content-fast-" + UUID().uuidString))
+        let defaults = try makeTestDefaults(prefix: "content-fast")
         let state = TaskPanelState(groupID: "work", scope: "all", collapseStore: TaskGroupCollapseStore(defaults: defaults))
         let selection = TaskSelectionController()
         var rows: [TaskListRowFrame] = []
@@ -493,7 +502,7 @@ final class TaskContentPresentationTests: XCTestCase {
         _ = try store.addTask(title: "Work today", category: "work", dueDate: Date().dotistDay)
         _ = try store.addTask(title: "Life today", category: "life", dueDate: Date().dotistDay)
         let model = try AppModel(store: store)
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: "dotist-content-reduced-" + UUID().uuidString))
+        let defaults = try makeTestDefaults(prefix: "content-reduced")
         let state = TaskPanelState(groupID: "work", scope: "today", collapseStore: TaskGroupCollapseStore(defaults: defaults))
         var rows: [TaskListRowFrame] = []
         let fixture = NativeRenderingFixture(MainWindow(model: model, state: state, showViews: {}, showSearch: {}, showSettings: {},

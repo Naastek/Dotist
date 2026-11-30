@@ -54,6 +54,7 @@ final class SettingsStore: @unchecked Sendable {
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase
         value = try decoder.decode(DotistSettings.self, from: JSONSerialization.data(withJSONObject: defaults.merging(stored) { _, new in new }))
+        // LEGACY-MIGRATION: infer panelMaterial from pre-0.3 opacity/frost settings.
         let hasStoredPanelMaterial = (stored["panel_material"] as? String).map { !$0.isEmpty } ?? false
         if !hasStoredPanelMaterial && (stored["opacity"] != nil || stored["frost"] != nil) {
             let legacyOpacity = Self.legacyPercent(stored["opacity"], fallback: 56)
@@ -166,6 +167,7 @@ final class SettingsStore: @unchecked Sendable {
         var seenTags: Set<String> = []
         next.tagOrder = next.tagOrder.filter { !$0.isEmpty && seenTags.insert($0).inserted }
         guard ["system", "light", "dark"].contains(next.theme) else { throw TaskStoreError("无效的主题") }
+        // LEGACY-MIGRATION: normalize retired Japanese locale to system.
         if next.language == "ja" { next.language = "system" } // Japanese was retired
         guard ["system", "zh-CN", "zh-TW", "en", "fr", "de"].contains(next.language) else { throw TaskStoreError("无效的语言") }
         guard ["icon", "count", "next", "next_date", "rotate"].contains(next.trayMode) else { throw TaskStoreError("无效的菜单栏显示方式") }

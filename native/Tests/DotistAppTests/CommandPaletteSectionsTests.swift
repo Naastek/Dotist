@@ -65,6 +65,8 @@ final class CommandPaletteSectionsTests: XCTestCase {
         guard let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds) else { throw XCTSkip("no bitmap") }
         host.cacheDisplay(in: host.bounds, to: rep)
         guard let png = rep.representation(using: .png, properties: [:]) else { throw XCTSkip("no png") }
-        try png.write(to: URL(fileURLWithPath: "/private/tmp/dotist-palette-compact.png"))
+        if let dir = TestArtifacts.optionalDirectory(subdir: "command-palette") {
+            try png.write(to: dir.appendingPathComponent("palette-compact.png"))
+        }
     }
 }

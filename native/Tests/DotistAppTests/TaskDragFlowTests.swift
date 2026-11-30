@@ -29,12 +29,13 @@ import XCTest
         try await Task.sleep(for: .milliseconds(60))
         _ = try await fixture.capture(scale: 1)
         withAnimation(.linear(duration: 0.4)) { state.gap = 0 }
-        let evidence = URL(fileURLWithPath: ProcessInfo.processInfo.environment["DOTIST_DRAG_EVIDENCE"] ?? "/tmp/dotist-drag-renderings")
-        try FileManager.default.createDirectory(at: evidence, withIntermediateDirectories: true)
+        let evidence = TestArtifacts.optionalDirectory(env: "DOTIST_DRAG_EVIDENCE", subdir: "drag-renderings")
         var samples = ["frame\theaderY\ttaskY"]
         for index in 0..<24 {
             let image = try await fixture.capture(scale: 1)
-            try image.representation(using: .png, properties: [:])?.write(to: evidence.appendingPathComponent("flow-current.png"))
+            if let evidence {
+                try image.representation(using: .png, properties: [:])?.write(to: evidence.appendingPathComponent("flow-current.png"))
+            }
             var ink: [Int] = [], task: [Int] = []
             for y in 0..<image.pixelsHigh {
                 for x in 0..<60 {
@@ -49,13 +50,15 @@ import XCTest
             XCTAssertLessThan(bottom, row, "Heading ink must never overlap the following task")
             XCTAssertEqual(CGFloat(top + bottom) / 2, CGFloat(row) - 15.5, accuracy: 1.5,
                            "The heading and task must share their presentation displacement")
-            if index == 2 || index == 12 {
+            if index == 2 || index == 12, let evidence {
                 try image.representation(using: .png, properties: [:])?.write(to:
                     evidence.appendingPathComponent("header-flow-\(index).png"))
             }
             try await Task.sleep(for: .milliseconds(16))
         }
-        try samples.joined(separator: "\n").write(to: evidence.appendingPathComponent("header-flow.tsv"), atomically: true, encoding: .utf8)
+        if let evidence {
+            try samples.joined(separator: "\n").write(to: evidence.appendingPathComponent("header-flow.tsv"), atomically: true, encoding: .utf8)
+        }
         XCTAssertFalse(fixture.window.isVisible)
     }
 }

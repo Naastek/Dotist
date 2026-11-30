@@ -1,3 +1,4 @@
+#if DEBUG
 import AppKit
 import DotistCore
 import SwiftUI
@@ -249,3 +250,4 @@ struct GlassDebugOpticalSurface: View {
         }
     }
 }
+#endif

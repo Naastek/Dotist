@@ -99,8 +99,10 @@ final class TaskListIntrinsicLayoutTests: XCTestCase {
                 let text = CGRect(x: TaskRowMetrics.textX(depth), y: row.frame.minY, width: 70, height: row.frame.height)
                 XCTAssertEqual(try inkCenter(rep, in: circle), try inkCenter(rep, in: text), accuracy: 0.5, "Circle/title ink: \(row.task.title)")
             }
-            try XCTUnwrap(rep.representation(using: .png, properties: [:]))
-                .write(to: URL(fileURLWithPath: "/private/tmp/dotist-wQ1-panel-\(Int(height)).png"))
+            if let dir = TestArtifacts.optionalDirectory(subdir: "intrinsic-layout") {
+                try XCTUnwrap(rep.representation(using: .png, properties: [:]))
+                    .write(to: dir.appendingPathComponent("panel-\(Int(height)).png"))
+            }
         }
     }
 
@@ -174,8 +176,10 @@ final class TaskListIntrinsicLayoutTests: XCTestCase {
             let scroll = try XCTUnwrap(descendants(host).compactMap { $0 as? NSScrollView }.max { $0.bounds.height < $1.bounds.height })
             let rep = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
             host.cacheDisplay(in: host.bounds, to: rep)
-            try XCTUnwrap(rep.representation(using: .png, properties: [:]))
-                .write(to: URL(fileURLWithPath: "/private/tmp/dotist-wQ1-empty-\(Int(height)).png"))
+            if let dir = TestArtifacts.optionalDirectory(subdir: "intrinsic-layout") {
+                try XCTUnwrap(rep.representation(using: .png, properties: [:]))
+                    .write(to: dir.appendingPathComponent("empty-\(Int(height)).png"))
+            }
             if height == 260 {
                 // Two 28 pt disclosures + their 20 pt gap + 16 pt safe area,
                 // followed by the complete title/hint/add block.
@@ -211,8 +215,10 @@ final class TaskListIntrinsicLayoutTests: XCTestCase {
                 let centers = try masks.map { try inkCenter(rep, in: $0) }
                 if baseline.isEmpty { baseline = centers }
                 for (a, b) in zip(centers, baseline) { XCTAssertEqual(a, b, accuracy: 0.5, name) }
-                try XCTUnwrap(rep.representation(using: .png, properties: [:]))
-                    .write(to: URL(fileURLWithPath: "/private/tmp/dotist-wQ1-\(name)-\(Int(height)).png"))
+                if let dir = TestArtifacts.optionalDirectory(subdir: "intrinsic-layout") {
+                    try XCTUnwrap(rep.representation(using: .png, properties: [:]))
+                        .write(to: dir.appendingPathComponent("\(name)-\(Int(height)).png"))
+                }
             }
         }
     }

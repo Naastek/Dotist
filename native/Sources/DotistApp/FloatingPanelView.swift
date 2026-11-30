@@ -11,7 +11,9 @@ struct FloatingPanelShape: Shape {
     let onRight: Bool
     var reveal: CGFloat
     var base: CGFloat = 48
+    #if DEBUG
     var debug: GlassDebugParameters? = nil
+    #endif
     var animatableData: CGFloat {
         get { reveal }
         set { reveal = newValue }
@@ -19,10 +21,12 @@ struct FloatingPanelShape: Shape {
     func path(in rect: CGRect) -> Path {
         let width = compact && !transitioning ? base + (rect.width - base) * min(1, max(0, reveal)) : rect.width
         let surface = CGRect(x: rect.minX + (onRight ? rect.width - width : 0), y: rect.minY, width: width, height: rect.height)
+        #if DEBUG
         if compact, let debug {
             if debug.shape == .capsule { return Capsule().path(in: surface) }
             return RoundedRectangle(cornerRadius: CGFloat(debug.radius.rawValue), style: .continuous).path(in: surface)
         }
+        #endif
         let radius: CGFloat
         if transitioning {
             let t = min(1, max(0, (min(surface.width, surface.height) - 48) / 80))
@@ -35,7 +39,9 @@ struct FloatingPanelShape: Shape {
 }
 
 struct FloatingPanelView<Content: View>: View {
+    #if DEBUG
     @ObservedObject private var glassDebug = GlassDebugState.shared
+    #endif
     @ObservedObject var model: AppModel
     @ObservedObject var motion: PanelMotion
     @ObservedObject var colorState: TaskPanelState
@@ -90,10 +96,16 @@ struct FloatingPanelView<Content: View>: View {
             }
             .frame(width: geometry.size.width, height: geometry.size.height, alignment: .topLeading)
             .mask {
+                #if DEBUG
                 FloatingContentMask(surface: motion.surface, shape: FloatingPanelShape(compact: motion.bubble,
                     transitioning: motion.animationInProgress, onRight: motion.bubbleOnRight, reveal: hoverReveal,
                     base: 48 + extra, debug: glassDebug.enabled && !reduceTransparency && contrast != .increased
                         ? glassDebug.parameters : nil))
+                #else
+                FloatingContentMask(surface: motion.surface, shape: FloatingPanelShape(compact: motion.bubble,
+                    transitioning: motion.animationInProgress, onRight: motion.bubbleOnRight, reveal: hoverReveal,
+                    base: 48 + extra))
+                #endif
             }
             .background(alignment: .topLeading) {
                 ObservedFloatingSurface(surface: motion.surface, material: model.settings.resolvedPanelMaterial,
@@ -103,7 +115,9 @@ struct FloatingPanelView<Content: View>: View {
             }
             .background(WindowShadowInvalidation())
         }
+        #if DEBUG
         .environment(\.glassDebugParameters, glassDebug.enabled ? glassDebug.parameters : nil)
+        #endif
         .onAppear { motion.refreshShadow(); motion.filterState = colorState; motion.filterLines = filter }
         .onChange(of: filter) { motion.filterLines = filter; motion.refreshBaseWidth() }
         .onChange(of: model.settings) { motion.refreshShadow() }

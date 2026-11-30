@@ -71,5 +71,16 @@ settings = {'theme':'light','language':'zh-CN','show_menubar':False,'toggle_shor
 PY
 xcrun swift-stdlib-tool --copy --scan-executable "$app/Contents/MacOS/dotist" --platform macosx --destination "$app/Contents/Frameworks"
 codesign --force --deep --sign - "$app"
+python3 - "$cache_dir" "$qa_dir" <<'PY'
+import shutil, sys
+from pathlib import Path
+root, keep = Path(sys.argv[1]), Path(sys.argv[2]).resolve()
+items = sorted([p for p in root.iterdir() if p.is_dir() and p.name.startswith("qa-build-")], key=lambda p: p.stat().st_mtime, reverse=True)
+kept = [keep] + [p for p in items if p.resolve() != keep][:1]
+kept_set = {p.resolve() for p in kept}
+for old in items:
+    if old.resolve() not in kept_set:
+        shutil.rmtree(old, ignore_errors=True)
+PY
 printf 'QA application: %s\nQA data: %s\n' "$app" "$qa_dir/data"
 printf 'Run: open -n --env DOTIST_DATA_DIR=%q %q\n' "$qa_dir/data" "$app"

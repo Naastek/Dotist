@@ -27,7 +27,7 @@ final class ToolbarConfig: ObservableObject {
         init(from decoder: Decoder) throws {
             let values = try decoder.container(keyedBy: CodingKeys.self)
             order = try values.decode([String].self, forKey: .order).compactMap(ToolbarItem.init(rawValue:))
-            // v1 encoded enum-keyed dictionaries as alternating key/value arrays.
+            // LEGACY-MIGRATION: v1 encoded enum-keyed dictionaries as alternating key/value arrays.
             // Accept that format and the string-keyed format, dropping retired items.
             if let dictionary = try? values.decode([String: ToolbarVisibility].self, forKey: .visibility) {
                 visibility = Dictionary(uniqueKeysWithValues: dictionary.compactMap { key, value in

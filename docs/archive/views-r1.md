@@ -1,6 +1,6 @@
 # 视图窗口第一轮
 
-> **历史记录，部分内容已被取代。** 当前原生架构见 [native-macos.md](native-macos.md)，当前 UI 决定以 [ui-decisions.md](ui-decisions.md) 为准；以下保留当时方案与验收证据。
+> **历史记录，部分内容已被取代。** 当前原生架构见 [native-macos.md](../native-macos.md)，当前 UI 决定以 [ui-decisions.md](../ui-decisions.md) 为准；以下保留当时方案与验收证据。
 
 ## 实现范围与入口
 
@@ -91,4 +91,4 @@ Vite 本地预览实际启动失败，错误为 `listen EPERM: operation not per
 
 ## v4.2 用户实机反馈更新（2026-11-01）
 
-顶部改为工具栏和独立侧边便签，无可见 Inbox；删组迁移任务，父任务不折叠，悬浮球无进度环。五层任务、颜色主题、日期筛选、拖动、设置与字体对齐的完整锁定决定及对应测试见 [ui-decisions.md](ui-decisions.md)。本条取代本文中与其冲突的旧 UI 描述，历史验收结果仍仅代表当时版本。
+顶部改为工具栏和独立侧边便签，无可见 Inbox；删组迁移任务，父任务不折叠，悬浮球无进度环。五层任务、颜色主题、日期筛选、拖动、设置与字体对齐的完整锁定决定及对应测试见 [ui-decisions.md](../ui-decisions.md)。本条取代本文中与其冲突的旧 UI 描述，历史验收结果仍仅代表当时版本。

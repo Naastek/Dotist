@@ -76,8 +76,7 @@ final class TaskReorderPresentationTests: XCTestCase {
         let source = try scene.row(scene.source.id), life = try scene.row(scene.life[1].id)
         let start = CGPoint(x: 110, y: source.frame.midY)
         scene.runtime.send(.begin(source.task.id, start))
-        let evidence = URL(fileURLWithPath: ProcessInfo.processInfo.environment["DOTIST_DRAG_EVIDENCE"] ?? "/tmp/dotist-drag-renderings")
-        try FileManager.default.createDirectory(at: evidence, withIntermediateDirectories: true)
+        let evidence = TestArtifacts.optionalDirectory(env: "DOTIST_DRAG_EVIDENCE", subdir: "drag-renderings")
         var samples = ["phase\tframe\ttime\theaderY\trowY"]
         for phase in 0..<3 {
             if phase == 0 { scene.runtime.send(.move(source.task.id, CGPoint(x: 110, y: life.frame.maxY + 1))) }
@@ -90,11 +89,13 @@ final class TaskReorderPresentationTests: XCTestCase {
                 let row = try scene.presentedRow(scene.life[0].id)
                 samples.append("\(phase)\t\(frame)\t\(ProcessInfo.processInfo.systemUptime)\t\(heading.minY)\t\(row.minY)")
                 XCTAssertGreaterThanOrEqual(row.minY, heading.maxY)
-                if frame == 2 { try image.representation(using: .png, properties: [:])?.write(to: evidence.appendingPathComponent("retarget-frame-\(phase).png")) }
+                if frame == 2, let evidence { try image.representation(using: .png, properties: [:])?.write(to: evidence.appendingPathComponent("retarget-frame-\(phase).png")) }
                 try await Task.sleep(for: .milliseconds(16))
             }
         }
-        try samples.joined(separator: "\n").write(to: evidence.appendingPathComponent("retarget-frames.tsv"), atomically: true, encoding: .utf8)
+        if let evidence {
+            try samples.joined(separator: "\n").write(to: evidence.appendingPathComponent("retarget-frames.tsv"), atomically: true, encoding: .utf8)
+        }
         XCTAssertNil(scene.runtime.drag)
     }
 
@@ -132,9 +133,9 @@ final class TaskReorderPresentationTests: XCTestCase {
                     XCTAssertEqual(presentedTop, top, accuracy: 0.5, "Commit cannot add a second landing movement")
                     try await Task.sleep(for: .milliseconds(16))
                 }
-                let evidence = URL(fileURLWithPath: ProcessInfo.processInfo.environment["DOTIST_DRAG_EVIDENCE"] ?? "/tmp/dotist-drag-renderings")
-                try FileManager.default.createDirectory(at: evidence, withIntermediateDirectories: true)
-                try landingSamples.joined(separator: "\n").write(to: evidence.appendingPathComponent("landing-\(filtered)-\(reduced).tsv"), atomically: true, encoding: .utf8)
+                if let evidence = TestArtifacts.optionalDirectory(env: "DOTIST_DRAG_EVIDENCE", subdir: "drag-renderings") {
+                    try landingSamples.joined(separator: "\n").write(to: evidence.appendingPathComponent("landing-\(filtered)-\(reduced).tsv"), atomically: true, encoding: .utf8)
+                }
                 for _ in 0..<100 where scene.runtime.drag != nil { try await Task.sleep(for: .milliseconds(10)) }
                 try await Task.sleep(for: .milliseconds(230))
                 try await settled(scene, "landing-final-\(filtered)-\(reduced)")

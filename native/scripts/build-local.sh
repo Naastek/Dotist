@@ -128,6 +128,19 @@ with path.open("wb") as output:
 PY
 codesign --force --deep --sign - "$app"
 codesign --verify --deep --strict --verbose=2 "$app"
+python3 - "$cache_dir" "$candidate_dir" <<'PY'
+import shutil, sys
+from pathlib import Path
+root, keep = Path(sys.argv[1]), Path(sys.argv[2]).resolve()
+for prefix in ("native-local-", "local-build-"):
+    items = sorted([p for p in root.iterdir() if p.name.startswith(prefix)], key=lambda p: p.stat().st_mtime, reverse=True)
+    kept = [keep] if prefix == "native-local-" else []
+    kept += [p for p in items if p.resolve() != keep][: (1 if prefix == "native-local-" else 2)]
+    kept_set = {p.resolve() for p in kept}
+    for old in items:
+        if old.resolve() not in kept_set:
+            shutil.rmtree(old, ignore_errors=True) if old.is_dir() else old.unlink(missing_ok=True)
+PY
 printf 'Local application: %s\nVersion: %s (build %s)\n' "$app" "$version" "$build_version"
 printf 'This candidate is not installed. Its normal launch uses the existing Dotist data directory.\n'
 printf 'Validate with isolated DOTIST_DATA_DIR before installing. Native updates use the signed GitHub appcast.\n'

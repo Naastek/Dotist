@@ -260,7 +260,9 @@ final class DotistDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, N
             NSApp.activate(ignoringOtherApps: true)
             #endif
         }
+        #if DEBUG
         GlassDebugState.shared.showPanel(avoiding: panel)
+        #endif
         model.mcp.focus = { [weak self] task in
             guard let self else { return }
             self.performMenuAction("show")
