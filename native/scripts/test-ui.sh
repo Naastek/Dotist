@@ -50,4 +50,14 @@ PY
 xcodebuild test-without-building -xctestrun "$xctestrun" -destination 'platform=macOS,arch=arm64' \
   -resultBundlePath "$run_dir/results.xcresult" "$@" > "$run_dir/test.log" 2>&1 || { tail -n 100 "$run_dir/test.log"; exit 1; }
 tail -n 25 "$run_dir/test.log"
+python3 - "$project_dir/.cache/native-migration" "$run_dir" <<'PY'
+import shutil, sys
+from pathlib import Path
+root, keep = Path(sys.argv[1]), Path(sys.argv[2]).resolve()
+items = sorted([p for p in root.iterdir() if p.is_dir() and p.name.startswith("ui-tests-")], key=lambda p: p.stat().st_mtime, reverse=True)
+kept_set = {keep} | {p.resolve() for p in items if p.resolve() != keep}[:1]
+for old in items:
+    if old.resolve() not in kept_set:
+        shutil.rmtree(old, ignore_errors=True)
+PY
 printf 'UI test results: %s\nQA sample data: %s\n' "$run_dir/results.xcresult" "$qa_dir/data"

@@ -605,7 +605,7 @@ public final class TaskStore: @unchecked Sendable {
         }
     }
 
-    // Keep legacy values writable for older MCP clients; they resolve to a neutral theme.
+    // LEGACY-MIGRATION: Keep legacy values writable for older MCP clients; they resolve to a neutral theme.
     private static let colors = Set(DotistGroupColor.allCases.map(\.rawValue) + ["work", "life", "study", "rose", "moss"])
     private static func tasks(_ db: Database) throws -> [DotistTask] {
         try DotistTask.fetchAll(db, sql: "SELECT * FROM tasks WHERE deleted_at IS NULL ORDER BY category,position,id")

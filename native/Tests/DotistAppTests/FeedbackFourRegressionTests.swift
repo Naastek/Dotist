@@ -34,9 +34,7 @@ final class FeedbackFourRegressionTests: XCTestCase {
         return try AppModel(store: store)
     }
     private func state(scope: String = "all") throws -> TaskPanelState {
-        let suite = "dotist-feedback-\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        addTeardownBlock { defaults.removePersistentDomain(forName: suite) }
+        let defaults = try makeTestDefaults(prefix: "feedback")
         return TaskPanelState(scope: scope, collapseStore: TaskGroupCollapseStore(defaults: defaults))
     }
     private func main(_ model: AppModel, _ state: TaskPanelState, material: Bool = false) -> some View {

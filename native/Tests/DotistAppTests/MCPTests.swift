@@ -62,7 +62,10 @@ final class MCPTests: XCTestCase {
         let store = try store()
         let socket = "/tmp/dotist-\(UUID().uuidString).sock"
         let service = MCPService(store: store, socketPath: socket)
-        defer { service.stop() }
+        defer {
+            service.stop()
+            try? FileManager.default.removeItem(atPath: socket)
+        }
         service.start()
         for _ in 0..<200 {
             if service.running || service.error != nil { break }
@@ -126,7 +129,10 @@ final class MCPTests: XCTestCase {
         XCTAssertEqual(bound, 0)
         XCTAssertTrue(FileManager.default.fileExists(atPath: path))
         let service = MCPService(store: store, socketPath: path)
-        defer { service.stop() }
+        defer {
+            service.stop()
+            try? FileManager.default.removeItem(atPath: path)
+        }
         service.start()
         for _ in 0..<200 {
             if service.running || service.error != nil { break }

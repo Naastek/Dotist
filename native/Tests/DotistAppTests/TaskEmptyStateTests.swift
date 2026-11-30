@@ -247,12 +247,10 @@ final class TaskEmptyStateTests: XCTestCase {
         }
         XCTAssertEqual((NSApp.accessibilityAttributeValue(enhancedUI) as? NSNumber)?.boolValue, true)
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("dotist-empty-handoff-\(UUID().uuidString)")
-        let suite = "dotist-empty-handoff-\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let defaults = try makeTestDefaults(prefix: "empty-handoff")
         let savedFonts = DotistDesign.fontPreferences
         defer {
             DotistDesign.fontPreferences = savedFonts
-            defaults.removePersistentDomain(forName: suite)
             try? FileManager.default.removeItem(at: directory)
         }
         let store = try TaskStore(databasePath: directory.appendingPathComponent("tasks.sqlite").path)
@@ -267,11 +265,11 @@ final class TaskEmptyStateTests: XCTestCase {
             fixture.host.layoutSubtreeIfNeeded()
             try await Task.sleep(for: .milliseconds(100))
             let field = try XCTUnwrap(fixture.descendants(ComposerTextField.self).first)
-            if scope == "all" {
+            if scope == "all", let dir = TestArtifacts.optionalDirectory(subdir: "empty-state") {
                 let bitmap = try await fixture.capture(scale: fixture.window.backingScaleFactor)
-                let path = "/private/tmp/dotist-feedback-empty-group.png"
-                try XCTUnwrap(bitmap.representation(using: .png, properties: [:])).write(to: URL(fileURLWithPath: path))
-                print("EMPTY GROUP artifact=\(path), screens=\(NSScreen.screens.count), backing=\(fixture.window.backingScaleFactor)x")
+                let file = dir.appendingPathComponent("feedback-empty-group.png")
+                try XCTUnwrap(bitmap.representation(using: .png, properties: [:])).write(to: file)
+                print("EMPTY GROUP artifact=\(file.path), screens=\(NSScreen.screens.count), backing=\(fixture.window.backingScaleFactor)x")
             }
             let button = try XCTUnwrap(accessibilityElement(fixture.host, id: "empty-state-add"),
                                        "Missing empty-state add AX button after enabling accessibility")
@@ -397,10 +395,10 @@ final class TaskEmptyStateTests: XCTestCase {
                     let image = try XCTUnwrap(renderer.cgImage)
                     XCTAssertEqual(image.width, 728)
                     XCTAssertEqual(image.height, Int(height * 2))
-                    if height == 480 {
+                    if height == 480, let dir = TestArtifacts.optionalDirectory(subdir: "empty-state") {
                         let rep = NSBitmapImageRep(cgImage: image)
-                        let path = "/private/tmp/dotist-wN2-empty-\(language)-\(scheme == .light ? "light" : "dark").png"
-                        try XCTUnwrap(rep.representation(using: .png, properties: [:])).write(to: URL(fileURLWithPath: path))
+                        let file = dir.appendingPathComponent("wN2-empty-\(language)-\(scheme == .light ? "light" : "dark").png")
+                        try XCTUnwrap(rep.representation(using: .png, properties: [:])).write(to: file)
                     }
                 }
             }

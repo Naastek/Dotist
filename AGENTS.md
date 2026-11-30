@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Dotist 为原生 macOS SwiftUI 应用。架构迁移、UI 决策与视图设计详见 [docs/swiftui-migration.md](docs/swiftui-migration.md)、[docs/ui-decisions.md](docs/ui-decisions.md)、[docs/views-r1.md](docs/views-r1.md) 与 [docs/native-macos.md](docs/native-macos.md)。
+Dotist 为原生 macOS SwiftUI 应用。现行架构与 UI 决策详见 [docs/native-macos.md](docs/native-macos.md)、[docs/native-consolidation.md](docs/native-consolidation.md) 与 [docs/ui-decisions.md](docs/ui-decisions.md)（历史迁移与阶段验收记录已归档至 `docs/archive/`）。
 
 ## 1. 设计品味与材质方向
 
@@ -18,7 +18,16 @@ Dotist 为原生 macOS SwiftUI 应用。架构迁移、UI 决策与视图设计�
 - 任何显隐、hover 展开（日期筛选条、工具栏图标、行操作、popover）与状态切换都必须有动画，禁止生硬跳变。
 - 使用 `withAnimation` / `.animation`（约 `0.14–0.16s easeOut`）与视图插入过渡 `transition`，且必须遵守 `accessibilityReduceMotion`（开启减少动态效果时将动画设为 `nil`）。
 
-## 3. 产物与备份路径约束
+## 3. 产物、备份与环境卫生约束
 
-- 所有构建产物、快照、备份与构建缓存一律写入项目目录内的 `.cache/` 子目录，**严禁在 `~/DevProjects/` 同级新建目录**。
-- 安装前备份写入 `.cache/install-backups/$(date +%Y%m%dT%H%M%S)`，且只保留最近 3 份。
+- **白名单落地路径**：所有构建产物、快照、隔离数据、备份与缓存一律写入项目内的 `.cache/` 子目录；除用户明确授权替换正式版 `/Applications/Dotist.app` 外，**严禁**向 `~/Applications/`、`~/Desktop/`、`~/Downloads/`、`~/DevProjects/` 同级、`~/Library/Caches/Dotist*` 或 `/tmp/` 写入候选 `.app`、备份、源码拷贝或临时脚本。
+- **唯一官方入口**：构建、测试、打包与本机安装必须使用 `native/scripts/` 下的标准脚本（`test-native.sh`、`build-qa.sh`、`build-local.sh`、`install-local.sh`、`test-ui.sh`、`test-updater.sh`），禁止临场手搓备份/安装命令，禁止运行无 `--scratch-path` 的 `swift build` / `swift test` 生成冗余 `native/.build/`。
+- **滚动保留上限**：安装前备份由 `install-local.sh` 写入 `.cache/install-backups/<YYYYMMDDTHHMMSS>` 并仅保留最近 **3** 份；QA/候选/UI/Updater 临时目录由脚本自动裁剪至最近 **2** 份。
+- **任务收尾门禁（Leave Clean）**：每次交付结束前，必须停掉自己拉起的 QA/候选进程，运行 `bash native/scripts/hygiene.sh --check` 通过，并确保 `git status` 无未跟踪临时文件。
+
+## 4. 代码与文档退役规范
+
+- **同步退场（One-In, One-Out）**：替换旧架构、旧材质或旧配置时，必须在同一次变更中删除退役代码、死测试、未引用本地化 key、失效 `.gitignore` 规则与空目录；过时设计或阶段性迁移文档及时迁入 `docs/archive/`。
+- **老用户兼容显式标记**：为现网数据或设置升级保留的兼容逻辑须标注 `// LEGACY-MIGRATION:` 说明保留目的与边界，不与死代码混淆。
+- **调试代码隔离**：实验性调试面板与压测探针禁止无条件编入 Release 包（须使用 `#if DEBUG` 或专用编译宏隔离），验证定型后应及时清理。
+- **测试零宿主机污染**：测试使用 `UserDefaults` 时必须调用 `makeTestDefaults(prefix:)`，调试截图/测量导出须通过 `TestArtifacts.optionalDirectory(...)` 受控启用，禁止默认向 `~/Library/Preferences/` 或 `/tmp/` 写文件。

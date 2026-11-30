@@ -5,9 +5,7 @@ import XCTest
 @MainActor
 final class ToolbarConfigTests: XCTestCase {
     func testLegacySearchIsIgnoredWithoutLosingOrderOrVisibility() throws {
-        let suite = "dotist-toolbar-wIB1-\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = try makeTestDefaults(prefix: "toolbar")
         // This is the exact enum-keyed dictionary representation produced by v1.
         let legacy = #"{"order":["collapse","search","lock","views","pin"],"visibility":["search","always","lock","hidden","views","always","pin","hidden","collapse","hover"]}"#
         defaults.set(Data(legacy.utf8), forKey: "dotist.toolbar.v1")
@@ -25,19 +23,15 @@ final class ToolbarConfigTests: XCTestCase {
     }
 
     func testStringKeyedLegacyStorageAlsoDropsRetiredItemsAndDuplicates() throws {
-        let suite = "dotist-toolbar-wIB1-\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = try makeTestDefaults(prefix: "toolbar")
         defaults.set(Data(#"{"order":["lock","search","lock","views"],"visibility":{"search":"always","views":"hidden"}}"#.utf8), forKey: "dotist.toolbar.v1")
         let config = ToolbarConfig(defaults: defaults)
         XCTAssertEqual(config.order, [.lock, .views, .filter, .completion, .calendar, .pin, .color, .collapse])
         XCTAssertEqual(config.visibility(of: .views), .hidden)
     }
 
-    func testDefaultsMoveVisibilityAndReset() {
-        let suite = "dotist-toolbar-wIB1-\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suite)!
-        defer { defaults.removePersistentDomain(forName: suite) }
+    func testDefaultsMoveVisibilityAndReset() throws {
+        let defaults = try makeTestDefaults(prefix: "toolbar")
         let config = ToolbarConfig(defaults: defaults)
         config.reset()
         XCTAssertEqual(config.order, [.filter, .completion, .calendar, .views, .pin, .lock, .color, .collapse])

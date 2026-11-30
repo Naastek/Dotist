@@ -36,7 +36,9 @@ struct TransientGlassSurface: View {
     var compact = false
     let solid: Bool
     let scheme: ColorScheme
+    #if DEBUG
     var debug: GlassDebugParameters? = nil
+    #endif
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
@@ -44,17 +46,28 @@ struct TransientGlassSurface: View {
             // Accessibility requests an intentionally opaque, readable surface.
             shape.fill(DotistDesign.paper)
                 .overlay(shape.fill(DotistTheme.swatch(color).opacity(GlassTintMaterial.accessibilityTint)))
-        } else if let debug {
-            GlassDebugOpticalSurface(parameters: debug, color: color, scheme: scheme)
         } else {
-            let tint = color == .none ? nil : DotistTheme.tint(color, scheme).opacity(compact ? GlassTintMaterial.compactTintScale : 1)
-            if compact {
-                Color.clear
-                    .glassEffect(Glass.clear.tint(tint).interactive(interactive), in: shape)
-                    .overlay { PhysicalLiquidGlassRim(cornerRadius: cornerRadius, compact: true, scheme: scheme) }
+            #if DEBUG
+            if let debug {
+                GlassDebugOpticalSurface(parameters: debug, color: color, scheme: scheme)
             } else {
-                Color.clear.glassEffect(Glass.regular.tint(tint).interactive(interactive), in: shape)
+                productionSurface(shape: shape)
             }
+            #else
+            productionSurface(shape: shape)
+            #endif
+        }
+    }
+
+    @ViewBuilder
+    private func productionSurface(shape: RoundedRectangle) -> some View {
+        let tint = color == .none ? nil : DotistTheme.tint(color, scheme).opacity(compact ? GlassTintMaterial.compactTintScale : 1)
+        if compact {
+            Color.clear
+                .glassEffect(Glass.clear.tint(tint).interactive(interactive), in: shape)
+                .overlay { PhysicalLiquidGlassRim(cornerRadius: cornerRadius, compact: true, scheme: scheme) }
+        } else {
+            Color.clear.glassEffect(Glass.regular.tint(tint).interactive(interactive), in: shape)
         }
     }
 }

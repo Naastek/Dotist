@@ -160,8 +160,9 @@ final class BubbleLayoutTests: XCTestCase {
     /// Keep the failing first capture as the assertion's input. Additional draws
     /// are diagnostic only: a successful repaint must never turn a failure green.
     private func saveFailureDiagnostics(_ bitmap: NSBitmapImageRep, motion: PanelMotion,
-                                        scale: CGFloat, label: String, output: URL, expectedOnRight: Bool) {
+                                        scale: CGFloat, label: String, output: URL?, expectedOnRight: Bool) {
         func save(_ image: NSBitmapImageRep, suffix: String) {
+            guard let output else { return }
             do {
                 guard let png = image.representation(using: .png, properties: [:]) else {
                     print("Could not encode bubble diagnostic \(suffix)")
@@ -209,10 +210,12 @@ final class BubbleLayoutTests: XCTestCase {
         catch { diagnostics.append("Diagnostic host snapshot failed: \(error)") }
         diagnostics += ["After diagnostic drawing:"] + tree(host)
         let report = diagnostics.joined(separator: "\n")
-        print("Bubble capture failure diagnostics: \(output.path)/\(label)-diagnostics.txt\n\(report)")
-        do {
-            try report.write(to: output.appendingPathComponent(label + "-diagnostics.txt"), atomically: true, encoding: .utf8)
-        } catch { print("Could not save bubble diagnostics: \(error)") }
+        print("Bubble capture failure diagnostics: \(output?.path ?? "<disabled>")/\(label)-diagnostics.txt\n\(report)")
+        if let output {
+            do {
+                try report.write(to: output.appendingPathComponent(label + "-diagnostics.txt"), atomically: true, encoding: .utf8)
+            } catch { print("Could not save bubble diagnostics: \(error)") }
+        }
     }
 
     private func ink(_ bitmap: NSBitmapImageRep, in rect: CGRect, threshold: CGFloat = 0.1, onSurface: Bool = false) -> CGRect? {
@@ -244,12 +247,13 @@ final class BubbleLayoutTests: XCTestCase {
     }
 
     private func assertLayoutMatrix(scale: CGFloat) throws {
-        let output = URL(fileURLWithPath: ProcessInfo.processInfo.environment["DOTIST_BUBBLE_ARTIFACTS"] ?? "/private/tmp/dotist-bubble-layout")
-        try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
+        let output = TestArtifacts.optionalDirectory(env: "DOTIST_BUBBLE_ARTIFACTS", subdir: "bubble-layout")
         var rows = ["title,metadata,onRight,reveal,width,measuredTextWidth,coreInk,textInk"]
         defer {
-            try? rows.joined(separator: "\n").write(to: output.appendingPathComponent("measurements-\(scale)x.csv"), atomically: true, encoding: .utf8)
-            print("Bubble AppKit captures and measurements: \(output.path)")
+            if let output {
+                try? rows.joined(separator: "\n").write(to: output.appendingPathComponent("measurements-\(scale)x.csv"), atomically: true, encoding: .utf8)
+                print("Bubble AppKit captures and measurements: \(output.path)")
+            }
         }
         for long in [false, true] {
             for metadata in [false, true] {
@@ -271,7 +275,9 @@ final class BubbleLayoutTests: XCTestCase {
                         let label = "\(long ? "long" : "short")-\(metadata ? "two-line" : "one-line")-\(onRight ? "right" : "left")-\(reveal)@\(scale)x"
                         let bitmap = try capture(model: model, motion: motion, width: width, reveal: reveal,
                                                  surface: false, scale: scale, expectedOnRight: onRight)
-                        try XCTUnwrap(bitmap.representation(using: .png, properties: [:])).write(to: output.appendingPathComponent(label + "-ink.png"))
+                        if let output {
+                            try XCTUnwrap(bitmap.representation(using: .png, properties: [:])).write(to: output.appendingPathComponent(label + "-ink.png"))
+                        }
                         let core = CGRect(x: onRight ? width - 48 : 0, y: 0, width: 48, height: 48)
                         let textRect = CGRect(x: onRight ? 0 : 48, y: 0, width: width - 48, height: 48)
                         let measuredCoreInk = ink(bitmap, in: core)
@@ -297,7 +303,9 @@ final class BubbleLayoutTests: XCTestCase {
                         }
                         let composite = try capture(model: model, motion: motion, width: width, reveal: reveal,
                                                     surface: true, scale: scale, expectedOnRight: onRight)
-                        try XCTUnwrap(composite.representation(using: .png, properties: [:])).write(to: output.appendingPathComponent(label + ".png"))
+                        if let output {
+                            try XCTUnwrap(composite.representation(using: .png, properties: [:])).write(to: output.appendingPathComponent(label + ".png"))
+                        }
                         if reveal == 1 {
                             if ink(composite, in: textRect, onSurface: true) == nil || ink(composite, in: core, onSurface: true) == nil {
                                 saveFailureDiagnostics(composite, motion: motion, scale: scale, label: label + "-composite", output: output, expectedOnRight: onRight)
@@ -409,8 +417,7 @@ final class BubbleLayoutTests: XCTestCase {
 
     func testFiftyOneRemainingKeepsShortStripsContentSizedAndLeftAligned() throws {
         let (model, motion) = try fixture(title: "Inbox", metadata: false, count: 51)
-        let output = URL(fileURLWithPath: ProcessInfo.processInfo.environment["DOTIST_BUBBLE_ARTIFACTS"] ?? "/private/tmp/dotist-bubble-layout")
-        try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
+        let output = TestArtifacts.optionalDirectory(env: "DOTIST_BUBBLE_ARTIFACTS", subdir: "bubble-layout")
         let details = BubbleContent(model: model)
         XCTAssertEqual(details.remaining, 51)
         let expectedWidth = ceil(78 + details.textWidth(language: model.language))
@@ -426,7 +433,9 @@ final class BubbleLayoutTests: XCTestCase {
                 let bitmap = try capture(model: model, motion: motion, width: expectedWidth, reveal: 1,
                                          surface: false, scale: scale, expectedOnRight: onRight)
                 let label = "count-51-short-\(onRight ? "right" : "left")@\(scale)x"
-                try XCTUnwrap(bitmap.representation(using: .png, properties: [:])).write(to: output.appendingPathComponent(label + "-ink.png"))
+                if let output {
+                    try XCTUnwrap(bitmap.representation(using: .png, properties: [:])).write(to: output.appendingPathComponent(label + "-ink.png"))
+                }
                 let core = CGRect(x: onRight ? expectedWidth - 48 : 0, y: 0, width: 48, height: 48)
                 let text = CGRect(x: onRight ? 0 : 48, y: 0, width: expectedWidth - 48, height: 48)
                 let coreInk = try XCTUnwrap(ink(bitmap, in: core))
@@ -437,7 +446,9 @@ final class BubbleLayoutTests: XCTestCase {
                 XCTAssertEqual(textInk.midY, coreInk.midY, accuracy: 0.5)
                 let composite = try capture(model: model, motion: motion, width: expectedWidth, reveal: 1,
                                             surface: true, scale: scale, expectedOnRight: onRight)
-                try XCTUnwrap(composite.representation(using: .png, properties: [:])).write(to: output.appendingPathComponent(label + ".png"))
+                if let output {
+                    try XCTUnwrap(composite.representation(using: .png, properties: [:])).write(to: output.appendingPathComponent(label + ".png"))
+                }
                 let visibleText = try XCTUnwrap(ink(composite, in: text, onSurface: true))
                 XCTAssertEqual(visibleText.minX, onRight ? 12 : 66, accuracy: 2)
                 XCTAssertEqual(visibleText.midY, 24, accuracy: 0.5)

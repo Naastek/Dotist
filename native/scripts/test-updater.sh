@@ -15,6 +15,16 @@ cleanup() {
   kill -TERM "$server_pid" 2>/dev/null || true
   wait "$server_pid" 2>/dev/null || true
   rm -f "$run_dir/test-signing.key"
+  python3 - "$project_dir/.cache/native-migration" "$run_dir" <<'PY'
+import shutil, sys
+from pathlib import Path
+root, keep = Path(sys.argv[1]), Path(sys.argv[2]).resolve()
+items = sorted([p for p in root.iterdir() if p.is_dir() and p.name.startswith("update-tests-")], key=lambda p: p.stat().st_mtime, reverse=True)
+kept_set = {keep} | {p.resolve() for p in items if p.resolve() != keep}[:1]
+for old in items:
+    if old.resolve() not in kept_set:
+        shutil.rmtree(old, ignore_errors=True)
+PY
   echo "Update test results retained: $run_dir"
 }
 trap cleanup EXIT

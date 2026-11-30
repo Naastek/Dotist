@@ -34,6 +34,8 @@ jobs:
           with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
               output.write(f'version={version}\n')
           PY
+      - name: Check repository hygiene
+        run: bash native/scripts/hygiene.sh --check --repo-only
       - name: Test the native application
         run: bash native/scripts/test-native.sh
       - name: Build the native application

@@ -86,10 +86,14 @@ final class DateFilterAnimationTests: XCTestCase {
             // All has a 6pt first-section inset; Undated has none. That
             // intentional content difference must not acquire another 22pt.
             XCTAssertLessThanOrEqual(abs(y - baseline), 6.5, "Selection must not insert a 22pt layout jump before the independent strip return")
-            if frame == 7 { try image.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: "/tmp/dotist-date-selection-y.png")) }
+            if frame == 7, let dir = TestArtifacts.optionalDirectory(subdir: "date-filter") {
+                try image.representation(using: .png, properties: [:])?.write(to: dir.appendingPathComponent("date-selection-y.png"))
+            }
             try await clock.advance(by: 1.0 / 60)
         }
-        try samples.joined(separator: "\n").write(toFile: "/tmp/dotist-date-selection-y.tsv", atomically: true, encoding: .utf8)
+        if let dir = TestArtifacts.optionalDirectory(subdir: "date-filter") {
+            try samples.joined(separator: "\n").write(to: dir.appendingPathComponent("date-selection-y.tsv"), atomically: true, encoding: .utf8)
+        }
         XCTAssertFalse(fixture.window.isVisible)
     }
     @MainActor private final class DismissalClock {
@@ -161,11 +165,15 @@ final class DateFilterAnimationTests: XCTestCase {
             XCTAssertGreaterThan(alpha(229), alpha(234))
             XCTAssertEqual(alpha(30), 1, accuracy: 0.005)
             XCTAssertEqual(alpha(120), 1, accuracy: 0.005)
-            try image.representation(using: .png, properties: [:])?.write(to:
-                URL(fileURLWithPath: "/tmp/dotist-filter-edge-alpha-\(Int(scale))x-20261104.png"))
+            if let dir = TestArtifacts.optionalDirectory(subdir: "date-filter") {
+                try image.representation(using: .png, properties: [:])?.write(to:
+                    dir.appendingPathComponent("filter-edge-alpha-\(Int(scale))x-20261104.png"))
+            }
             XCTAssertFalse(fixture.window.isVisible)
         }
-        try measurements.joined(separator: "\n").write(toFile: "/tmp/dotist-filter-edge-alpha-20261104.tsv", atomically: true, encoding: .utf8)
+        if let dir = TestArtifacts.optionalDirectory(subdir: "date-filter") {
+            try measurements.joined(separator: "\n").write(to: dir.appendingPathComponent("filter-edge-alpha-20261104.tsv"), atomically: true, encoding: .utf8)
+        }
     }
 
     func testFullPanelGroupHeaderStaysBelowStripThroughPushAndReturn() async throws {
@@ -222,19 +230,25 @@ final class DateFilterAnimationTests: XCTestCase {
                                 XCTAssertGreaterThan(min(color.redComponent, color.greenComponent, color.blueComponent), 0.94)
                             }
                         }
-                        try scrolled.representation(using: .png, properties: [:])?.write(to:
-                            URL(fileURLWithPath: "/tmp/dotist-filter-header-\(Int(size.height))-\(name)-20261104.png"))
+                        if let dir = TestArtifacts.optionalDirectory(subdir: "date-filter") {
+                            try scrolled.representation(using: .png, properties: [:])?.write(to:
+                                dir.appendingPathComponent("filter-header-\(Int(size.height))-\(name)-20261104.png"))
+                        }
                     }
                     horizontal.contentView.scroll(to: .zero)
                     horizontal.reflectScrolledClipView(horizontal.contentView)
                 }
                 records.append("\(Int(size.width))x\(Int(size.height))\t\(phase)\t\(headerY)\t\(bottom)")
-                try image.representation(using: .png, properties: [:])?.write(to:
-                    URL(fileURLWithPath: "/tmp/dotist-filter-header-\(Int(size.height))-\(phase)-20261104.png"))
+                if let dir = TestArtifacts.optionalDirectory(subdir: "date-filter") {
+                    try image.representation(using: .png, properties: [:])?.write(to:
+                        dir.appendingPathComponent("filter-header-\(Int(size.height))-\(phase)-20261104.png"))
+                }
             }
             XCTAssertFalse(fixture.window.isVisible)
         }
-        try records.joined(separator: "\n").write(toFile: "/tmp/dotist-filter-header-20261104.tsv", atomically: true, encoding: .utf8)
+        if let dir = TestArtifacts.optionalDirectory(subdir: "date-filter") {
+            try records.joined(separator: "\n").write(to: dir.appendingPathComponent("filter-header-20261104.tsv"), atomically: true, encoding: .utf8)
+        }
     }
 
     private func element(_ node: Any, id: String? = nil, label: String? = nil) -> NSObject? {
@@ -317,7 +331,7 @@ final class DateFilterAnimationTests: XCTestCase {
         var records = ["viewport\tphase\trowY\tsummaryY\ttagY\tscrollOffsetY\tcomposerY\trowHeight"]
 
         for height: CGFloat in [620, 440] {
-            let defaults = try XCTUnwrap(UserDefaults(suiteName: "dotist-pushdown-" + UUID().uuidString))
+            let defaults = try makeTestDefaults(prefix: "pushdown")
             let state = TaskPanelState(groupID: "work", scope: "all", collapseStore: TaskGroupCollapseStore(defaults: defaults))
             state.activeTag = "focus"
             let presentation = DateFilterPresentation(schedule: { _, _ in })
@@ -358,9 +372,9 @@ final class DateFilterAnimationTests: XCTestCase {
                 XCTAssertEqual(rows.count, 24)
                 XCTAssertTrue(rows.allSatisfy { abs($0.frame.height - 32) <= 0.5 })
                 XCTAssertFalse(fixture.window.isVisible)
-                if save {
+                if save, let dir = TestArtifacts.optionalDirectory(subdir: "date-filter") {
                     try image.representation(using: .png, properties: [:])?.write(to:
-                        URL(fileURLWithPath: "/tmp/dotist-filter-pushdown-\(Int(height))-\(phase)-20261103.png"))
+                        dir.appendingPathComponent("filter-pushdown-\(Int(height))-\(phase)-20261103.png"))
                 }
                 return [first.minY, summary, tag, offset, composer, scroll.contentView.bounds.height]
             }
@@ -420,7 +434,9 @@ final class DateFilterAnimationTests: XCTestCase {
             XCTAssertFalse(clock.events.dropFirst(openingMark).contains { $0.id == opening.id && $0.event == "appear" },
                            "A late mount must not silently snap an in-flight transition")
         }
-        try records.joined(separator: "\n").write(toFile: "/tmp/dotist-filter-pushdown-geometry-20261103.tsv", atomically: true, encoding: .utf8)
+        if let dir = TestArtifacts.optionalDirectory(subdir: "date-filter") {
+            try records.joined(separator: "\n").write(to: dir.appendingPathComponent("filter-pushdown-geometry-20261103.tsv"), atomically: true, encoding: .utf8)
+        }
     }
 
     private func mouse(_ type: NSEvent.EventType, at point: CGPoint, window: NSWindow) throws -> NSEvent {
@@ -620,10 +636,12 @@ final class DateFilterAnimationTests: XCTestCase {
         defer { fixture.close() }
         try await clock.advance(by: 0)
         let initial = try await fixture.capture(scale: 2)
-        try initial.representation(using: .png, properties: [:])?.write(
-            to: URL(fileURLWithPath: "/tmp/dotist-filter-animation-initial-20261103.png"))
-        try describeAX(fixture.host).joined(separator: "\n").write(
-            toFile: "/tmp/dotist-filter-animation-ax-20261103.txt", atomically: true, encoding: .utf8)
+        if let dir = TestArtifacts.optionalDirectory(subdir: "date-filter") {
+            try initial.representation(using: .png, properties: [:])?.write(
+                to: dir.appendingPathComponent("filter-animation-initial-20261103.png"))
+            try describeAX(fixture.host).joined(separator: "\n").write(
+                to: dir.appendingPathComponent("filter-animation-ax-20261103.txt"), atomically: true, encoding: .utf8)
+        }
         XCTAssertFalse(presentation.isOpen)
         XCTAssertTrue(press(try XCTUnwrap(element(fixture.host, id: "date-filter-current"))))
         _ = try await fixture.capture(scale: 2)
@@ -663,8 +681,10 @@ final class DateFilterAnimationTests: XCTestCase {
         XCTAssertFalse(rows.isEmpty)
         XCTAssertTrue(rows.allSatisfy { abs($0.frame.height - 32) <= 0.5 })
         XCTAssertFalse(fixture.window.isVisible)
-        try image.representation(using: .png, properties: [:])?.write(
-            to: URL(fileURLWithPath: "/tmp/dotist-filter-animation-panel-20261103.png"))
+        if let dir = TestArtifacts.optionalDirectory(subdir: "date-filter") {
+            try image.representation(using: .png, properties: [:])?.write(
+                to: dir.appendingPathComponent("filter-animation-panel-20261103.png"))
+        }
         lifetime.advance(by: 30)
         XCTAssertTrue(presentation.isOpen)
         hover.pointerInWindow = { _ in CGPoint(x: -999, y: -999) }; hover.samplePointer()

@@ -128,7 +128,9 @@ struct FloatingPanelMaterial: View {
 
 /// Resolved material inputs also let previews inspect the opaque accessibility surface.
 struct FloatingPanelSurface: View {
+    #if DEBUG
     @Environment(\.glassDebugParameters) private var glassDebug
+    #endif
     var material: DotistPanelMaterial = .regular
     let compact: Bool
     let color: DotistGroupColor
@@ -143,20 +145,30 @@ struct FloatingPanelSurface: View {
             let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
             shape.fill(DotistDesign.paper)
                 .overlay(shape.fill(DotistTheme.swatch(color).opacity(GlassTintMaterial.accessibilityTint)))
-        } else if compact, let glassDebug {
-            GlassDebugOpticalSurface(parameters: glassDebug, color: color, scheme: scheme)
         } else {
-            let inset: CGFloat = compact ? 0 : FloatingSurface.expandedOpticalClearance
-            let radius = cornerRadius ?? (compact ? 24 - FloatingSurface.compactOpticalInset : DotistDesign.windowCornerRadius - inset)
-            NativeFloatingGlass(cornerRadius: radius, compact: compact, material: material, color: color, scheme: scheme)
-                .overlay {
-                    PhysicalLiquidGlassRim(cornerRadius: radius, compact: compact, scheme: scheme,
-                                           transitioning: transitioning)
-                }
-                .padding(inset)
-                .allowsHitTesting(false)
-                .accessibilityHidden(true)
+            #if DEBUG
+            if compact, let glassDebug {
+                GlassDebugOpticalSurface(parameters: glassDebug, color: color, scheme: scheme)
+            } else {
+                productionSurface
+            }
+            #else
+            productionSurface
+            #endif
         }
+    }
+
+    private var productionSurface: some View {
+        let inset: CGFloat = compact ? 0 : FloatingSurface.expandedOpticalClearance
+        let radius = cornerRadius ?? (compact ? 24 - FloatingSurface.compactOpticalInset : DotistDesign.windowCornerRadius - inset)
+        return NativeFloatingGlass(cornerRadius: radius, compact: compact, material: material, color: color, scheme: scheme)
+            .overlay {
+                PhysicalLiquidGlassRim(cornerRadius: radius, compact: compact, scheme: scheme,
+                                       transitioning: transitioning)
+            }
+            .padding(inset)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
     }
 }
 
