@@ -10,19 +10,21 @@ extension MainPanelView: NSTextFieldDelegate {
 
         composerFocusGlass.cornerRadius = 12
         composerFocusGlass.interactive = true
-        composerFocusGlass.showsSpecularRim = true
+        composerFocusGlass.showsSpecularRim = false
         composerFocusGlass.alphaValue = 1
         composerBarView.addSubview(composerFocusGlass)
         composerBarView.layer?.addSublayer(composerGroupDivider)
 
         composerGroupButton.title = ""
-        composerGroupButton.pressedCornerRadius = 6
-        composerGroupButton.hoverBackground = DotistDesign.ink.withAlphaComponent(0.055)
-        composerGroupButton.pressedBackground = DotistDesign.ink.withAlphaComponent(0.11)
+        composerGroupButton.pressScale = 0.96
+        composerGroupButton.hoverBackground = nil
+        composerGroupButton.pressedBackground = nil
         composerGroupButton.onHoverChange = { [weak self] hovering in
             self?.composerGroupLabel.tintColor = hovering ? DotistDesign.ink : DotistDesign.muted
+            self?.composerGroupChevron.tintColor = hovering ? DotistDesign.ink : DotistDesign.faint
         }
         composerGroupButton.addSubview(composerGroupLabel)
+        composerGroupButton.addSubview(composerGroupChevron)
         composerGroupButton.onAction = { [weak self] in self?.showComposerGroupMenu() }
         composerGroupButton.setAccessibilityIdentifier("composer-group")
         composerBarView.addSubview(composerGroupButton)
@@ -196,26 +198,29 @@ extension MainPanelView: NSTextFieldDelegate {
             composerTopRule.backgroundColor = DotistDesign.resolve(DotistDesign.rule, opacity: 0.25, in: effectiveAppearance)
         }
 
-        let dockInsetX: CGFloat = 10
-        let dockH: CGFloat = 38
-        let dockRect = CGRect(x: dockInsetX, y: (h - dockH) / 2, width: max(0, w - dockInsetX * 2), height: dockH)
+        let dockInset: CGFloat = 8
+        let dockH: CGFloat = max(32, h - dockInset * 2)
+        let dockRect = CGRect(x: dockInset, y: dockInset, width: max(0, w - dockInset * 2), height: dockH)
         composerFocusGlass.frame = dockRect
         composerFocusGlass.updateAppearance()
 
-        let innerMinX: CGFloat = dockInsetX + 10
+        let innerMinX: CGFloat = dockInset + 10
         let innerMaxX = max(innerMinX, dockRect.maxX - 4)
         let innerW = innerMaxX - innerMinX
         let rowY = (h - ComposerMetrics.rowHeight) / 2
 
         let dueLabelW: CGFloat = composerDueLabel.isHidden ? 0 : ceil(composerDueLabel.intrinsicContentSize.width) + 4
         let dateW = dueLabelW + ComposerMetrics.rowHeight
+        let chevronW: CGFloat = 11
+        let chevronGap: CGFloat = 3
         let rawGroupW = ceil(composerGroupLabel.intrinsicContentSize.width)
-        let groupW = min(rawGroupW, max(0, innerW - dateW - 76))
+        let groupW = min(rawGroupW, max(0, innerW - dateW - chevronW - chevronGap - 76))
 
-        composerGroupButton.frame = CGRect(x: innerMinX - 4, y: rowY, width: groupW + 8, height: ComposerMetrics.rowHeight)
-        composerGroupLabel.frame = CGRect(x: 4, y: 0, width: groupW, height: ComposerMetrics.rowHeight)
+        composerGroupButton.frame = CGRect(x: innerMinX - 2, y: rowY, width: groupW + chevronGap + chevronW + 4, height: ComposerMetrics.rowHeight)
+        composerGroupLabel.frame = CGRect(x: 2, y: 0, width: groupW, height: ComposerMetrics.rowHeight)
+        composerGroupChevron.frame = CGRect(x: 2 + groupW + chevronGap, y: 0, width: chevronW, height: ComposerMetrics.rowHeight)
 
-        let dividerX = composerGroupButton.frame.maxX + 5
+        let dividerX = composerGroupButton.frame.maxX + 6
         DotistMotion.disableActions {
             composerGroupDivider.frame = CGRect(x: dividerX, y: (h - 14) / 2, width: 0.5, height: 14)
             composerGroupDivider.backgroundColor = DotistDesign.resolve(DotistDesign.rule, opacity: 0.75, in: effectiveAppearance)
@@ -918,6 +923,39 @@ extension MainPanelView: NSTextFieldDelegate {
         reloadListEntries()
     }
 
+    func beginEmptyStateInlineAdd(_ context: TaskEmptyState) {
+        clearInputs()
+        selection.update { $0.clear() }
+        category = context.groupID
+        composerDate.contextDay = context.dueDate
+        emptyStateView.beginInlineAdd(animated: true)
+    }
+
+    func commitEmptyStateInlineTask(_ rawText: String, context: TaskEmptyState) {
+        guard !composerSubmitting else { return }
+        var entryDate = TaskEntryDate()
+        entryDate.contextDay = context.dueDate
+        let entry = entryDate.resolve(rawText)
+        guard !entry.title.isEmpty else {
+            emptyStateView.cancelInlineAdd(clearText: true, animated: false)
+            return
+        }
+        let plan = state.planScope
+        let targetCategory = dropGroupIDs.contains(context.groupID) ? context.groupID : DotistGroup.inboxID
+        let targetDue = plan == nil ? entry.day : nil
+        composerSubmitting = true
+        model.change(completed: { [weak self] in
+            guard let self else { return }
+            self.composerSubmitting = false
+            self.emptyStateView.cancelInlineAdd(clearText: true, animated: false)
+            self.updateComposerBar()
+        }, failed: { [weak self] in
+            self?.composerSubmitting = false
+        }) {
+            _ = try $0.addTask(title: entry.title, category: targetCategory, dueDate: targetDue, plan: plan)
+        }
+    }
+
     func focusEmptyStateComposer(_ context: TaskEmptyState) {
         clearInputs()
         selection.update { $0.clear() }
@@ -1080,7 +1118,7 @@ final class ComposerGroupMenuController {
         glassView.cornerRadius = 14
         glassView.groupColor = groupColor
         glassView.interactive = true
-        glassView.showsSpecularRim = true
+        glassView.showsSpecularRim = false
         glassView.embeddedContentView = contentView
         glassView.updateAppearance()
         panel.contentView = glassView
@@ -1089,7 +1127,7 @@ final class ComposerGroupMenuController {
 
         var y: CGFloat = padY
         let headerLbl = OpticalTextView(title: header, size: 11, weight: .semibold, language: language, color: DotistDesign.faint)
-        headerLbl.frame = CGRect(x: 28, y: y, width: menuW - 36, height: headerH)
+        headerLbl.frame = CGRect(x: 27, y: y, width: menuW - 36, height: headerH)
         contentView.addSubview(headerLbl)
         y += headerH
 
@@ -1100,7 +1138,7 @@ final class ComposerGroupMenuController {
                 selected: item.selected,
                 language: language
             )
-            row.frame = CGRect(x: 6, y: y, width: menuW - 12, height: rowH)
+            row.frame = CGRect(x: 5, y: y, width: menuW - 10, height: rowH)
             row.onHover = { [weak self] hovering in
                 if hovering { self?.setHighlighted(idx) }
             }
@@ -1114,8 +1152,8 @@ final class ComposerGroupMenuController {
         }
 
         let sep = CALayer()
-        sep.frame = CGRect(x: 14, y: y + 5, width: menuW - 28, height: 0.5)
-        sep.backgroundColor = DotistDesign.resolve(DotistDesign.rule, opacity: 0.65, in: appearance)
+        sep.frame = CGRect(x: 13, y: y + 5, width: menuW - 26, height: 0.5)
+        sep.backgroundColor = DotistDesign.resolve(DotistDesign.rule, opacity: 0.5, in: appearance)
         contentView.layer?.addSublayer(sep)
         y += sepH
 
@@ -1126,7 +1164,7 @@ final class ComposerGroupMenuController {
             language: language
         )
         let manageIndex = rowButtons.count
-        manageRow.frame = CGRect(x: 6, y: y, width: menuW - 12, height: rowH)
+        manageRow.frame = CGRect(x: 5, y: y, width: menuW - 10, height: rowH)
         manageRow.onHover = { [weak self] hovering in
             if hovering { self?.setHighlighted(manageIndex) }
         }
@@ -1153,9 +1191,9 @@ final class ComposerGroupMenuController {
 
         let x = min(max(screenFrame.minX + 8, rectOnScreen.minX - 6), screenFrame.maxX - size.width - 8)
         // Prefer opening downwards like macOS Menu; flip upward if clipped by bottom of screen.
-        let belowY = rectOnScreen.minY - size.height - 4
+        let belowY = rectOnScreen.minY - size.height - 8
         let opensDown = belowY >= screenFrame.minY + 8
-        let targetY = opensDown ? belowY : min(screenFrame.maxY - size.height - 8, rectOnScreen.maxY + 4)
+        let targetY = opensDown ? belowY : min(screenFrame.maxY - size.height - 8, rectOnScreen.maxY + 8)
         let targetFrame = NSRect(x: x, y: targetY, width: size.width, height: size.height)
 
         panel.level = NSWindow.Level(rawValue: parentWindow.level.rawValue + 1)
@@ -1281,7 +1319,7 @@ final class ComposerGroupMenuController {
             self.checkView = selected ? OpticalSymbolView(name: "checkmark", size: 10.5, weight: .semibold, color: DotistDesign.accent) : nil
             super.init(frame: .zero)
             wantsLayer = true
-            bgLayer.cornerRadius = 7
+            bgLayer.cornerRadius = 9
             bgLayer.cornerCurve = .continuous
             bgLayer.backgroundColor = NSColor.clear.cgColor
             layer?.addSublayer(bgLayer)

@@ -97,7 +97,11 @@ extension MainPanelView: NSTableViewDataSource, NSTableViewDelegate {
 
         emptyStateView.onAdd = { [weak self] in
             guard let self else { return }
-            self.focusEmptyStateComposer(self.emptyStateContext)
+            self.beginEmptyStateInlineAdd(self.emptyStateContext)
+        }
+        emptyStateView.onCommitInline = { [weak self] raw in
+            guard let self else { return }
+            self.commitEmptyStateInlineTask(raw, context: self.emptyStateContext)
         }
         listHostView.addSubview(emptyStateView)
 
@@ -514,7 +518,10 @@ extension MainPanelView: NSTableViewDataSource, NSTableViewDelegate {
     func updateEmptyStateView() {
         let show = showsEmptyState
         emptyStateView.isHidden = !show
-        guard show else { return }
+        guard show else {
+            emptyStateView.cancelInlineAdd(clearText: true, animated: false)
+            return
+        }
         let ctx = emptyStateContext
         emptyStateView.minimumTop = emptyStateMinimumTop
         emptyStateView.configure(
@@ -522,6 +529,8 @@ extension MainPanelView: NSTableViewDataSource, NSTableViewDelegate {
             hint: ctx.hint.map { model.text($0) },
             allowsAdding: ctx.allowsAdding,
             addAccessibilityLabel: model.text(TaskEmptyState.addAccessibilityLabel),
+            inlinePlaceholder: model.text("写下一件小事"),
+            groupColor: model.themeColor(forGroup: state.groupID),
             language: model.language
         )
         syncEmptyStateFrame()

@@ -570,7 +570,7 @@ final class ToolbarIconButton: DotistPlainButton {
         }
     }
     var iconColor: NSColor = DotistDesign.muted {
-        didSet { symbolView.tintColor = iconColor }
+        didSet { updateSymbolColor() }
     }
     var swatchColor: DotistGroupColor? {
         didSet {
@@ -580,6 +580,7 @@ final class ToolbarIconButton: DotistPlainButton {
     }
 
     private let symbolView: OpticalSymbolView
+    private var iconHovered = false
     private var dragStartX: CGFloat?
     private var isDraggingToolbar = false
 
@@ -589,15 +590,24 @@ final class ToolbarIconButton: DotistPlainButton {
         self.symbolView = OpticalSymbolView(name: symbol, size: 14, weight: .regular, color: DotistDesign.muted)
         super.init(frame: NSRect(x: 0, y: 0, width: 28, height: 28))
         self.title = ""
-        if isCollapse {
-            pressedBackground = DotistDesign.accent.withAlphaComponent(0.22)
-            pressedCornerRadius = 7
+        pressedCornerRadius = 14
+        pressScale = 0.91
+        hoverBackground = DotistDesign.ink.withAlphaComponent(0.055)
+        pressedBackground = DotistDesign.ink.withAlphaComponent(0.11)
+        onHoverChange = { [weak self] hovering in
+            guard let self else { return }
+            self.iconHovered = hovering
+            self.updateSymbolColor()
         }
         symbolView.autoresizingMask = [.width, .height]
         symbolView.frame = bounds
         addSubview(symbolView)
         toolTip = label
         setAccessibilityLabel(label)
+    }
+
+    private func updateSymbolColor() {
+        symbolView.tintColor = (iconHovered && iconColor === DotistDesign.muted) ? DotistDesign.ink : iconColor
     }
 
     required init?(coder: NSCoder) { nil }

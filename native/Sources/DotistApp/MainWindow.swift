@@ -185,6 +185,7 @@ final class MainPanelView: FlippedView {
     let composerCueLayer = CAShapeLayer()
     let composerGroupButton = DotistPlainButton()
     let composerGroupLabel = ComposerGroupLabelView()
+    let composerGroupChevron = OpticalSymbolView(name: "chevron.up.chevron.down", size: 8.5, weight: .medium, color: DotistDesign.faint)
     let composerField = ComposerTextField()
     let composerDueButton = DotistPlainButton()
     let composerDueLabel = OpticalTextView(title: "", size: 12, language: "en", color: DotistDesign.muted)

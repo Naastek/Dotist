@@ -100,6 +100,7 @@ final class RangeCalendarViewController: NSViewController {
 
     private func rebuild() {
         rootView.subviews.forEach { $0.removeFromSuperview() }
+        rootView.layer?.sublayers?.forEach { $0.removeFromSuperlayer() }
         rootView.appearance = DotistDesign.appearance(for: model.settings.theme)
         rootView.layer?.backgroundColor = DotistDesign.resolve(DotistDesign.paper, in: rootView.effectiveAppearance)
 
@@ -114,8 +115,9 @@ final class RangeCalendarViewController: NSViewController {
             let btn = makeTextButton(
                 title: model.text(labelKey),
                 size: 12,
-                weight: selected ? .medium : .regular,
-                color: selected ? DotistDesign.ink : DotistDesign.faint
+                weight: selected ? .semibold : .regular,
+                color: selected ? DotistDesign.accent : DotistDesign.muted,
+                hoverColor: selected ? DotistDesign.accent : DotistDesign.ink
             ) { [weak self] in
                 guard let self else { return }
                 self.anchor = nil; self.hover = nil
@@ -126,17 +128,29 @@ final class RangeCalendarViewController: NSViewController {
             let w = ceil(btn.intrinsicContentSize.width)
             btn.frame = CGRect(x: qx, y: y, width: w, height: 22)
             rootView.addSubview(btn)
-            qx += w + 12
+            qx += w + 10
         }
         if let clear, !start.isEmpty {
-            let btn = makeTextButton(title: model.text("清除"), size: 12, weight: .regular, color: DotistDesign.muted) {
+            let btn = makeTextButton(
+                title: model.text("清除"),
+                size: 12,
+                weight: .regular,
+                color: DotistDesign.faint,
+                hoverColor: DotistDesign.ink
+            ) {
                 clear()
             }
             let w = ceil(btn.intrinsicContentSize.width)
-            btn.frame = CGRect(x: qx, y: y, width: w, height: 22)
+            btn.frame = CGRect(x: max(qx, 344 - pad - w), y: y, width: w, height: 22)
             rootView.addSubview(btn)
         }
-        y += 22 + 8
+        y += 22 + 7
+
+        let presetRule = CALayer()
+        presetRule.frame = CGRect(x: pad, y: y, width: contentW, height: 0.5)
+        presetRule.backgroundColor = DotistDesign.resolve(DotistDesign.rule, opacity: 0.45, in: rootView.effectiveAppearance)
+        rootView.layer?.addSublayer(presetRule)
+        y += 8
 
         // Row 2: Month navigation
         let prevBtn = makeSymbolButton(name: "chevron.left", size: 11, label: model.text("上个月")) { [weak self] in
@@ -144,11 +158,11 @@ final class RangeCalendarViewController: NSViewController {
             self.month = self.calendar.date(byAdding: .month, value: -1, to: self.firstOfMonth)!
             self.rebuild()
         }
-        prevBtn.frame = CGRect(x: pad, y: y, width: 22, height: 28)
+        prevBtn.frame = CGRect(x: pad, y: y + 2, width: 24, height: 24)
         rootView.addSubview(prevBtn)
 
         let monthLabel = OpticalTextView(title: format(month, "yyyyMMMM"), size: 14, weight: .semibold, language: model.language, color: DotistDesign.ink)
-        monthLabel.frame = CGRect(x: pad + 26, y: y, width: 180, height: 28)
+        monthLabel.frame = CGRect(x: pad + 28, y: y, width: 170, height: 28)
         rootView.addSubview(monthLabel)
 
         let nextBtn = makeSymbolButton(name: "chevron.right", size: 11, label: model.text("下个月")) { [weak self] in
@@ -156,10 +170,16 @@ final class RangeCalendarViewController: NSViewController {
             self.month = self.calendar.date(byAdding: .month, value: 1, to: self.firstOfMonth)!
             self.rebuild()
         }
-        nextBtn.frame = CGRect(x: 344 - pad - 22, y: y, width: 22, height: 28)
+        nextBtn.frame = CGRect(x: 344 - pad - 24, y: y + 2, width: 24, height: 24)
         rootView.addSubview(nextBtn)
 
-        let todayBtn = makeTextButton(title: model.text("今天"), size: 12, weight: .regular, color: DotistDesign.ink) { [weak self] in
+        let todayBtn = makeTextButton(
+            title: model.text("今天"),
+            size: 12,
+            weight: .medium,
+            color: DotistDesign.muted,
+            hoverColor: DotistDesign.ink
+        ) { [weak self] in
             guard let self else { return }
             self.month = Date()
             self.rebuild()
@@ -167,7 +187,7 @@ final class RangeCalendarViewController: NSViewController {
         let todayW = ceil(todayBtn.intrinsicContentSize.width)
         todayBtn.frame = CGRect(x: nextBtn.frame.minX - 8 - todayW, y: y, width: todayW, height: 28)
         rootView.addSubview(todayBtn)
-        y += 28 + 8
+        y += 28 + 6
 
         // Row 3: Weekday header
         let weekColW: CGFloat = 24
@@ -246,23 +266,41 @@ final class RangeCalendarViewController: NSViewController {
         }
 
         if !single {
+            y += 6
+            let footerRule = CALayer()
+            footerRule.frame = CGRect(x: pad, y: y, width: contentW, height: 0.5)
+            footerRule.backgroundColor = DotistDesign.resolve(DotistDesign.rule, opacity: 0.45, in: rootView.effectiveAppearance)
+            rootView.layer?.addSublayer(footerRule)
             y += 8
-            let hint = OpticalTextView(
-                title: model.text(anchor == nil ? "点一天，再点另一天可选范围；按住 Shift 点击也能延伸。" : "再点一天，选出结束日期。"),
-                size: 11, language: model.language, color: DotistDesign.muted
-            )
-            hint.lineLimit = 2
-            hint.frame = CGRect(x: pad, y: y, width: contentW, height: 28)
-            rootView.addSubview(hint)
-            y += 28 + 6
 
-            let doneBtn = makeTextButton(title: model.text("完成"), size: 12, weight: .medium, color: DotistDesign.accent) { [weak self] in
+            let doneBtn = makeTextButton(
+                title: model.text("完成"),
+                size: 12,
+                weight: .semibold,
+                color: DotistDesign.accent,
+                hoverColor: DotistDesign.accent
+            ) { [weak self] in
                 self?.close()
             }
             let dw = ceil(doneBtn.intrinsicContentSize.width)
-            doneBtn.frame = CGRect(x: 344 - pad - dw, y: y, width: dw, height: 24)
+            let hintW = max(120, contentW - dw - 12)
+            let hintText = model.text(anchor == nil ? "点一天，再点另一天可选范围；按住 Shift 点击也能延伸。" : "再点一天，选出结束日期。")
+            let hintFont = DotistDesign.textFont(11, weight: .regular, language: model.language)
+            let hintBounds = (hintText as NSString).boundingRect(
+                with: NSSize(width: hintW, height: 40),
+                options: [.usesLineFragmentOrigin, .usesFontLeading],
+                attributes: [.font: hintFont]
+            )
+            let hintH = max(18, ceil(hintBounds.height) + 2)
+            let rowH = max(24, hintH)
+            let hint = OpticalTextView(title: hintText, size: 11, language: model.language, color: DotistDesign.faint)
+            hint.lineLimit = 2
+            hint.frame = CGRect(x: pad, y: y + (rowH - hintH) / 2, width: hintW, height: hintH)
+            rootView.addSubview(hint)
+
+            doneBtn.frame = CGRect(x: 344 - pad - dw, y: y + (rowH - 24) / 2, width: dw, height: 24)
             rootView.addSubview(doneBtn)
-            y += 24
+            y += rowH
         }
 
         y += pad
@@ -291,28 +329,73 @@ final class RangeCalendarViewController: NSViewController {
         rebuild()
     }
 
-    private func makeTextButton(title: String, size: CGFloat, weight: NSFont.Weight, color: NSColor, action: @escaping () -> Void) -> DotistPlainButton {
-        let btn = DotistPlainButton()
-        btn.title = ""
-        let lbl = OpticalTextView(title: title, size: size, weight: weight, language: model.language, color: color)
-        lbl.autoresizingMask = [.width, .height]
-        btn.addSubview(lbl)
+    private func makeTextButton(
+        title: String,
+        size: CGFloat,
+        weight: NSFont.Weight,
+        color: NSColor,
+        hoverColor: NSColor? = nil,
+        action: @escaping () -> Void
+    ) -> CalendarTextButton {
+        let btn = CalendarTextButton(
+            title: title,
+            size: size,
+            weight: weight,
+            color: color,
+            hoverColor: hoverColor ?? DotistDesign.ink,
+            language: model.language
+        )
         btn.onAction = action
         btn.setAccessibilityLabel(title)
-        let w = ceil(lbl.intrinsicContentSize.width)
-        btn.frame = CGRect(x: 0, y: 0, width: w, height: 22)
         return btn
     }
 
     private func makeSymbolButton(name: String, size: CGFloat, label: String, action: @escaping () -> Void) -> DotistPlainButton {
         let btn = DotistPlainButton()
         btn.title = ""
-        let sym = OpticalSymbolView(name: name, size: size, weight: .regular, color: DotistDesign.muted)
+        btn.pressedCornerRadius = 12
+        btn.pressScale = 0.91
+        btn.hoverBackground = DotistDesign.ink.withAlphaComponent(0.06)
+        btn.pressedBackground = DotistDesign.ink.withAlphaComponent(0.12)
+        let sym = OpticalSymbolView(name: name, size: size, weight: .medium, color: DotistDesign.muted)
         sym.autoresizingMask = [.width, .height]
         btn.addSubview(sym)
+        btn.onHoverChange = { hovering in
+            sym.tintColor = hovering ? DotistDesign.ink : DotistDesign.muted
+        }
         btn.onAction = action
         btn.setAccessibilityLabel(label)
         return btn
+    }
+
+    private final class CalendarTextButton: DotistPlainButton {
+        private let labelView: OpticalTextView
+        private let restingColor: NSColor
+        private let hoveredColor: NSColor
+
+        init(title: String, size: CGFloat, weight: NSFont.Weight, color: NSColor, hoverColor: NSColor, language: String) {
+            self.restingColor = color
+            self.hoveredColor = hoverColor
+            self.labelView = OpticalTextView(title: title, size: size, weight: weight, language: language, color: color)
+            super.init(frame: .zero)
+            self.title = ""
+            self.pressScale = 0.95
+            labelView.autoresizingMask = [.width, .height]
+            addSubview(labelView)
+            onHoverChange = { [weak self] hovering in
+                guard let self else { return }
+                self.labelView.textColor = hovering ? self.hoveredColor : self.restingColor
+            }
+            let size = intrinsicContentSize
+            self.frame = CGRect(origin: .zero, size: size)
+        }
+
+        required init?(coder: NSCoder) { nil }
+
+        override var intrinsicContentSize: NSSize {
+            let sz = labelView.intrinsicContentSize
+            return NSSize(width: ceil(sz.width) + 4, height: max(22, ceil(sz.height)))
+        }
     }
 
     private final class CalendarDayButton: DotistPlainButton {
@@ -322,12 +405,22 @@ final class RangeCalendarViewController: NSViewController {
         var onMove: ((Int) -> Void)?
         var onEscape: (() -> Void)?
         private let labelView: OpticalTextView
+        private let selectedPill = CALayer()
+        private let isDaySelected: Bool
 
         init(dayNumber: String, iso: String, weight: NSFont.Weight, color: NSColor, language: String, selected: Bool, axLabel: String, axValue: String) {
             self.iso = iso
+            self.isDaySelected = selected
             self.labelView = OpticalTextView(title: dayNumber, size: 12, weight: weight, language: language, color: color)
             super.init(frame: .zero)
             self.title = ""
+            self.pressedCornerRadius = 12
+            self.pressScale = 0.92
+            self.hoverBackground = DotistDesign.ink.withAlphaComponent(0.06)
+            self.pressedBackground = DotistDesign.ink.withAlphaComponent(0.11)
+            selectedPill.cornerCurve = .continuous
+            selectedPill.cornerRadius = 11
+            layer?.insertSublayer(selectedPill, at: 0)
             labelView.alignment = .center
             labelView.autoresizingMask = [.width, .height]
             addSubview(labelView)
@@ -341,9 +434,37 @@ final class RangeCalendarViewController: NSViewController {
             onHoverChange = { [weak self] over in
                 self?.onHover?(over)
             }
+            updateSelectedAppearance()
         }
 
         required init?(coder: NSCoder) { nil }
+
+        override func viewDidChangeEffectiveAppearance() {
+            super.viewDidChangeEffectiveAppearance()
+            updateSelectedAppearance()
+        }
+
+        override func layout() {
+            super.layout()
+            let pillSize = min(bounds.width - 8, bounds.height - 4)
+            DotistMotion.disableActions {
+                selectedPill.frame = CGRect(
+                    x: (bounds.width - pillSize) / 2,
+                    y: (bounds.height - pillSize) / 2,
+                    width: pillSize,
+                    height: pillSize
+                )
+                selectedPill.cornerRadius = pillSize / 2
+            }
+        }
+
+        private func updateSelectedAppearance() {
+            DotistMotion.disableActions {
+                selectedPill.backgroundColor = isDaySelected
+                    ? DotistDesign.resolve(DotistDesign.accent, opacity: 0.14, in: effectiveAppearance)
+                    : NSColor.clear.cgColor
+            }
+        }
 
         override func keyDown(with event: NSEvent) {
             switch event.keyCode {

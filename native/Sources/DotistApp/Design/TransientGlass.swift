@@ -30,7 +30,7 @@ final class TransientGlassView: NSView {
     var interactive: Bool = false { didSet { if interactive != oldValue { updateAppearance(); updateSheenTracking() } } }
     var compact: Bool = false { didSet { if compact != oldValue { updateAppearance() } } }
     var clearStyle: Bool = false { didSet { if clearStyle != oldValue { updateAppearance() } } }
-    var showsSpecularRim: Bool = true { didSet { if showsSpecularRim != oldValue { updateAppearance() } } }
+    var showsSpecularRim: Bool = false { didSet { if showsSpecularRim != oldValue { updateAppearance() } } }
     var activeGlow: Bool = false { didSet { if activeGlow != oldValue { updateSheenAppearance(animated: true) } } }
     var solidOverride: Bool? = nil { didSet { if solidOverride != oldValue { updateAppearance() } } }
     var schemeOverride: DotistColorScheme? = nil { didSet { if schemeOverride != oldValue { updateAppearance() } } }
@@ -183,7 +183,9 @@ final class TransientGlassView: NSView {
     private func updateSheenAppearance(animated: Bool) {
         let scheme = schemeOverride ?? DotistColorScheme.from(effectiveAppearance)
         let solid = solidOverride ?? (NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency || DotistDesign.increasedContrast(effectiveAppearance))
-        sheenOverlayView.isHidden = solid
+        let showSheen = !solid && (interactive || activeGlow)
+        sheenOverlayView.isHidden = !showSheen
+        guard showSheen else { return }
         sheenOverlayView.configure(
             cornerRadius: bounds.isEmpty ? cornerRadius : min(cornerRadius, min(bounds.width, bounds.height) * 0.5),
             isDark: scheme == .dark,

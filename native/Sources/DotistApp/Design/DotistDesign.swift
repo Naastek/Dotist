@@ -390,18 +390,24 @@ class DotistPlainButton: NSButton {
     }
 }
 
-/// Pure AppKit horizontal text tab bar with animated 2px sliding underline and hover states.
-/// Uses typography weight, ink/accent color, and 2px bottom indicator (no capsule/filled plates).
+/// Pure AppKit horizontal segmented / typographic tab switcher.
+/// - `.glassSlider`: Fluid Liquid Glass sliding pill for primary view switchers (e.g. 日历 / 看板 / 甘特).
+/// - `.typographic`: Clean weight & contrast hierarchy for secondary scale/sort switchers (no underlines).
 @MainActor
 final class DotistTabBarView: FlippedView {
+    enum Style {
+        case glassSlider
+        case typographic
+    }
+
     var options: [(String, String)] = [] { didSet { rebuild() } }
     var selection: String = "" { didSet { if selection != oldValue { updateSelectionState(animated: true) } } }
     var language: String = "en" { didSet { if language != oldValue { updateSelectionState(animated: false) } } }
-    var accentUnderline: Bool = true { didSet { if accentUnderline != oldValue { updateSelectionState(animated: false) } } }
+    var style: Style = .glassSlider { didSet { if style != oldValue { updateSelectionState(animated: false) } } }
     var onSelect: ((String) -> Void)?
 
     private var buttons: [DotistTabButton] = []
-    private let indicatorLayer = CALayer()
+    private let sliderLayer = CALayer()
     private var hasPositionedIndicator = false
     private var typographyObserver: AnyCancellable?
 
@@ -409,8 +415,12 @@ final class DotistTabBarView: FlippedView {
         super.init(frame: frameRect)
         wantsLayer = true
         setAccessibilityElement(false)
-        indicatorLayer.cornerRadius = 1
-        layer?.addSublayer(indicatorLayer)
+        sliderLayer.cornerCurve = .continuous
+        sliderLayer.cornerRadius = 8
+        sliderLayer.borderWidth = 0.5
+        sliderLayer.shadowOffset = CGSize(width: 0, height: -1)
+        sliderLayer.shadowRadius = 2.5
+        layer?.addSublayer(sliderLayer)
         typographyObserver = DotistTypography.shared.$preferences.dropFirst().sink { [weak self] _ in
             self?.updateSelectionState(animated: false)
         }
@@ -458,21 +468,26 @@ final class DotistTabBarView: FlippedView {
         window?.makeFirstResponder(buttons[next])
     }
 
+    private var itemPaddingX: CGFloat { style == .glassSlider ? 12 : 2 }
+    private var itemSpacing: CGFloat { style == .glassSlider ? 2 : 14 }
+    private var itemFontSize: CGFloat { style == .glassSlider ? 13.5 : 12.5 }
+
     private func updateSelectionState(animated: Bool = false) {
         for (index, button) in buttons.enumerated() where options.indices.contains(index) {
             let (id, title) = options[index]
             let isSelected = id == selection
-            let font = DotistDesign.textFont(13, weight: isSelected ? .medium : .regular, language: language)
+            let weight: NSFont.Weight = isSelected ? .semibold : .regular
+            let font = DotistDesign.textFont(itemFontSize, weight: weight, language: language)
             let isFocused = window?.firstResponder === button
             let color: NSColor
             if isFocused {
                 color = DotistDesign.accent
             } else if isSelected {
-                color = accentUnderline ? DotistDesign.ink : DotistDesign.ink
-            } else if button.isHovered {
                 color = DotistDesign.ink
+            } else if button.isHovered {
+                color = style == .glassSlider ? DotistDesign.ink : DotistDesign.muted
             } else {
-                color = DotistDesign.faint
+                color = style == .glassSlider ? DotistDesign.muted : DotistDesign.faint
             }
             button.attributedTitle = NSAttributedString(string: title, attributes: [.font: font, .foregroundColor: color])
             button.setAccessibilitySelected(isSelected)
@@ -481,49 +496,64 @@ final class DotistTabBarView: FlippedView {
         needsLayout = true
         invalidateIntrinsicContentSize()
         layout()
-        updateIndicator(animated: animated && hasPositionedIndicator)
+        updateSlider(animated: animated && hasPositionedIndicator)
     }
 
     override func layout() {
         super.layout()
         var x: CGFloat = 0
+        let h: CGFloat = 28
         for button in buttons {
-            let w = ceil(button.intrinsicContentSize.width)
-            button.frame = CGRect(x: x, y: (bounds.height - 28) / 2, width: w, height: 28)
-            x += w + 16
+            let w = ceil(button.intrinsicContentSize.width) + itemPaddingX * 2
+            button.frame = CGRect(x: x, y: (bounds.height - h) / 2, width: w, height: h)
+            x += w + itemSpacing
         }
-        updateIndicator(animated: false)
+        updateSlider(animated: false)
         if !buttons.isEmpty { hasPositionedIndicator = true }
     }
 
-    private func updateIndicator(animated: Bool) {
-        guard let index = options.firstIndex(where: { $0.0 == selection }), buttons.indices.contains(index) else {
-            DotistMotion.disableActions { indicatorLayer.opacity = 0 }
+    private func updateSlider(animated: Bool) {
+        guard style == .glassSlider,
+              let index = options.firstIndex(where: { $0.0 == selection }),
+              buttons.indices.contains(index) else {
+            DotistMotion.disableActions { sliderLayer.opacity = 0 }
             return
         }
         let targetBtn = buttons[index]
-        let targetFrame = CGRect(x: targetBtn.frame.minX, y: max(0, bounds.height - 2), width: targetBtn.frame.width, height: 2)
-        let indicatorColor = DotistDesign.resolve(accentUnderline ? DotistDesign.accent : DotistDesign.ink, in: effectiveAppearance)
+        let targetFrame = targetBtn.frame
+        let isDark = DotistColorScheme.from(effectiveAppearance) == .dark
+        let fillColor = (isDark
+            ? NSColor.white.withAlphaComponent(0.16)
+            : NSColor.white.withAlphaComponent(0.82)).cgColor
+        let borderColor = (isDark
+            ? NSColor.white.withAlphaComponent(0.20)
+            : NSColor.white.withAlphaComponent(0.92)).cgColor
+        let shadowColor = NSColor.black.cgColor
+        let shadowOpacity: Float = isDark ? 0.26 : 0.08
+
+        let apply = {
+            self.sliderLayer.opacity = 1
+            self.sliderLayer.backgroundColor = fillColor
+            self.sliderLayer.borderColor = borderColor
+            self.sliderLayer.shadowColor = shadowColor
+            self.sliderLayer.shadowOpacity = shadowOpacity
+            self.sliderLayer.frame = targetFrame
+            self.sliderLayer.cornerRadius = min(8, targetFrame.height / 2)
+        }
         if animated && !DotistMotion.shouldReduceMotion && window?.isVisible == true {
             CATransaction.begin()
-            CATransaction.setAnimationDuration(0.16)
-            CATransaction.setAnimationTimingFunction(CAMediaTimingFunction(name: .easeOut))
-            indicatorLayer.opacity = 1
-            indicatorLayer.backgroundColor = indicatorColor
-            indicatorLayer.frame = targetFrame
+            CATransaction.setAnimationDuration(0.18)
+            CATransaction.setAnimationTimingFunction(DotistMotion.snappyEaseOut)
+            apply()
             CATransaction.commit()
         } else {
-            DotistMotion.disableActions {
-                indicatorLayer.opacity = 1
-                indicatorLayer.backgroundColor = indicatorColor
-                indicatorLayer.frame = targetFrame
-            }
+            DotistMotion.disableActions(apply)
         }
     }
 
     override var intrinsicContentSize: NSSize {
-        let total = buttons.reduce(CGFloat(0)) { $0 + ceil($1.intrinsicContentSize.width) }
-            + CGFloat(max(0, buttons.count - 1)) * 16
+        let total = buttons.reduce(CGFloat(0)) { $0 + ceil($1.intrinsicContentSize.width) + itemPaddingX * 2 }
+            + CGFloat(max(0, buttons.count - 1)) * itemSpacing
         return NSSize(width: total, height: 28)
     }
 

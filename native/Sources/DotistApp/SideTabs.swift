@@ -116,6 +116,30 @@ enum SideTabGeometry {
             flipped: flipped
         )
     }
+
+    /// Open-ended perimeter path covering only the exposed edges of a side tab (never the seam flush against the panel).
+    static func exposedRimPath(in rect: CGRect, inwardProgress: CGFloat) -> CGPath {
+        let r = min(8, rect.width / 2, rect.height / 2)
+        let p = CGMutablePath()
+        if inwardProgress <= 0.5 {
+            // Left side exposed, right edge flush against the main panel
+            p.move(to: CGPoint(x: rect.maxX, y: rect.minY))
+            p.addLine(to: CGPoint(x: rect.minX + r, y: rect.minY))
+            p.addArc(tangent1End: CGPoint(x: rect.minX, y: rect.minY), tangent2End: CGPoint(x: rect.minX, y: rect.minY + r), radius: r)
+            p.addLine(to: CGPoint(x: rect.minX, y: rect.maxY - r))
+            p.addArc(tangent1End: CGPoint(x: rect.minX, y: rect.maxY), tangent2End: CGPoint(x: rect.minX + r, y: rect.maxY), radius: r)
+            p.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY))
+        } else {
+            // Right side exposed, left edge flush against the main panel
+            p.move(to: CGPoint(x: rect.minX, y: rect.minY))
+            p.addLine(to: CGPoint(x: rect.maxX - r, y: rect.minY))
+            p.addArc(tangent1End: CGPoint(x: rect.maxX, y: rect.minY), tangent2End: CGPoint(x: rect.maxX, y: rect.minY + r), radius: r)
+            p.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY - r))
+            p.addArc(tangent1End: CGPoint(x: rect.maxX, y: rect.maxY), tangent2End: CGPoint(x: rect.maxX - r, y: rect.maxY), radius: r)
+            p.addLine(to: CGPoint(x: rect.minX, y: rect.maxY))
+        }
+        return p
+    }
 }
 
 struct SideTabPlacement {
@@ -363,18 +387,34 @@ final class SideTabItemView: FlippedView {
         let size = CGSize(width: row.rect.width, height: SideTabGeometry.height)
         let localBounds = CGRect(origin: .zero, size: size)
         let path = SideTabGeometry.tabPath(in: localBounds, inwardProgress: inwardProgress, flipped: true)
-        let rimPath = SideTabGeometry.tabPath(in: localBounds.insetBy(dx: 0.45, dy: 0.45), inwardProgress: inwardProgress, flipped: true)
+        let rimInsetRect = CGRect(
+            x: inwardProgress <= 0.5 ? 0.45 : 0,
+            y: 0.45,
+            width: max(0, size.width - 0.45),
+            height: max(0, size.height - 0.9)
+        )
+        let rimPath = SideTabGeometry.exposedRimPath(in: rimInsetRect, inwardProgress: inwardProgress)
 
         DotistMotion.disableActions {
             glassView.isHidden = !useLiveGlass
             if useLiveGlass {
-                glassView.frame = localBounds
+                // Bleed NSGlassEffectView beyond the panel-flush seam so macOS's built-in 4-corner
+                // glass bevel on the flush side falls completely outside the clipped mask.
+                let flushBleed: CGFloat = 14
+                if inwardProgress <= 0.5 {
+                    glassView.frame = CGRect(x: 0, y: 0, width: size.width + flushBleed, height: size.height)
+                    glassMaskLayer.frame = CGRect(origin: .zero, size: glassView.frame.size)
+                    glassMaskLayer.path = path
+                } else {
+                    glassView.frame = CGRect(x: -flushBleed, y: 0, width: size.width + flushBleed, height: size.height)
+                    glassMaskLayer.frame = CGRect(origin: .zero, size: glassView.frame.size)
+                    var shift = CGAffineTransform(translationX: flushBleed, y: 0)
+                    glassMaskLayer.path = path.copy(using: &shift)
+                }
                 glassView.style = .regular
                 glassView.cornerRadius = 8
                 glassView.tintColor = glassTintNS
                 glassView.alphaValue = CGFloat(alpha)
-                glassMaskLayer.frame = localBounds
-                glassMaskLayer.path = path
             }
 
             glassGlossLayer.isHidden = !useLiveGlass

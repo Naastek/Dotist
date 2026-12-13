@@ -14,9 +14,9 @@ final class TagManagerView: FlippedView {
     private let headerDrag = WindowDragHandleView()
     private let backBtn = DotistPlainButton()
     private let groupsTabBtn = DotistPlainButton()
-    private let groupsTabLabel = OpticalTextView(title: "", size: 14, weight: .medium, language: "en", color: DotistDesign.faint)
-    private let tagsTitle = OpticalTextView(title: "", size: 14, weight: .medium, language: "en", color: DotistDesign.ink)
-    private let countLabel = OpticalTextView(title: "", size: 12, language: "en", color: DotistDesign.muted)
+    private let groupsTabLabel = OpticalTextView(title: "", size: 15, weight: .regular, language: "en", color: DotistDesign.faint)
+    private let tagsTitle = OpticalTextView(title: "", size: 15, weight: .semibold, language: "en", color: DotistDesign.ink)
+    private let countLabel = OpticalTextView(title: "", size: 11.5, language: "en", color: DotistDesign.faint)
 
     private let scrollView = NSScrollView()
     private let documentView = FlippedView()
@@ -62,11 +62,11 @@ final class TagManagerView: FlippedView {
     private func setupHeader() {
         addSubview(headerDrag)
         backBtn.title = ""
-        backBtn.pressedCornerRadius = 12
+        backBtn.pressedCornerRadius = 13
         backBtn.pressScale = 0.91
-        backBtn.hoverBackground = DotistDesign.ink.withAlphaComponent(0.065)
-        backBtn.pressedBackground = DotistDesign.ink.withAlphaComponent(0.13)
-        let backIcon = OpticalSymbolView(name: "chevron.left", size: 11.5, weight: .medium, color: DotistDesign.muted)
+        backBtn.hoverBackground = DotistDesign.ink.withAlphaComponent(0.06)
+        backBtn.pressedBackground = DotistDesign.ink.withAlphaComponent(0.12)
+        let backIcon = OpticalSymbolView(name: "chevron.left", size: 12, weight: .medium, color: DotistDesign.muted)
         backIcon.autoresizingMask = [.width, .height]
         backBtn.addSubview(backIcon)
         backBtn.onHoverChange = { hovering in
@@ -76,8 +76,12 @@ final class TagManagerView: FlippedView {
         addSubview(backBtn)
 
         groupsTabBtn.title = ""
+        groupsTabBtn.pressScale = 0.96
         groupsTabLabel.autoresizingMask = [.width, .height]
         groupsTabBtn.addSubview(groupsTabLabel)
+        groupsTabBtn.onHoverChange = { [weak self] hovering in
+            self?.groupsTabLabel.textColor = hovering ? DotistDesign.muted : DotistDesign.faint
+        }
         groupsTabBtn.onAction = { [weak self] in self?.onSwitchToGroups() }
         addSubview(groupsTabBtn)
 
@@ -188,17 +192,17 @@ final class TagManagerView: FlippedView {
     override func layout() {
         super.layout()
         let w = bounds.width
-        headerDrag.frame = CGRect(x: 0, y: 0, width: w, height: 44)
-        backBtn.frame = CGRect(x: 16, y: 10, width: 24, height: 24)
+        headerDrag.frame = CGRect(x: 0, y: 0, width: w, height: 48)
+        backBtn.frame = CGRect(x: 14, y: 11, width: 26, height: 26)
         let gw = ceil(groupsTabLabel.intrinsicContentSize.width)
-        groupsTabBtn.frame = CGRect(x: 48, y: 10, width: gw, height: 24)
+        groupsTabBtn.frame = CGRect(x: 50, y: 11, width: gw, height: 26)
         let tw = ceil(tagsTitle.intrinsicContentSize.width)
-        tagsTitle.frame = CGRect(x: 48 + gw + 12, y: 10, width: tw, height: 24)
+        tagsTitle.frame = CGRect(x: 50 + gw + 16, y: 11, width: tw, height: 26)
         let cw = ceil(countLabel.intrinsicContentSize.width)
-        countLabel.frame = CGRect(x: w - 16 - cw, y: 10, width: cw, height: 24)
+        countLabel.frame = CGRect(x: w - 16 - cw, y: 11, width: cw, height: 26)
 
-        scrollView.frame = CGRect(x: 0, y: 44, width: w, height: max(0, bounds.height - 44))
-        let contentW = max(100, w - 32)
+        scrollView.frame = CGRect(x: 0, y: 48, width: w, height: max(0, bounds.height - 48))
+        let contentW = max(100, w - 28)
         if !emptyHint.isHidden && rowViews.isEmpty {
             emptyHint.preferredMaxLayoutWidth = contentW
             footerLabel.preferredMaxLayoutWidth = contentW
@@ -206,13 +210,13 @@ final class TagManagerView: FlippedView {
             let fh = max(18, ceil(footerLabel.fittingSize.height))
             let blockH = eh + 10 + fh
             let startY = max(16, (scrollView.bounds.height - blockH) / 2)
-            emptyHint.frame = CGRect(x: 16, y: startY, width: contentW, height: eh)
-            footerLabel.frame = CGRect(x: 16, y: startY + eh + 10, width: contentW, height: fh)
+            emptyHint.frame = CGRect(x: 14, y: startY, width: contentW, height: eh)
+            footerLabel.frame = CGRect(x: 14, y: startY + eh + 10, width: contentW, height: fh)
             documentView.frame = CGRect(x: 0, y: 0, width: w, height: max(scrollView.bounds.height, startY + blockH + 16))
         } else {
-            var y: CGFloat = 0
+            var y: CGFloat = 2
             for row in rowViews {
-                row.frame = CGRect(x: 16, y: y, width: contentW, height: 40)
+                row.frame = CGRect(x: 14, y: y, width: contentW, height: 40)
                 y += 40
             }
             y += 12
@@ -220,7 +224,7 @@ final class TagManagerView: FlippedView {
             let fh = max(18, ceil(footerLabel.fittingSize.height))
             let remainingH = max(fh + 24, scrollView.bounds.height - y - 12)
             let footerY = y + max(0, (remainingH - fh) / 2)
-            footerLabel.frame = CGRect(x: 16, y: footerY, width: contentW, height: fh)
+            footerLabel.frame = CGRect(x: 14, y: footerY, width: contentW, height: fh)
             documentView.frame = CGRect(x: 0, y: 0, width: w, height: max(scrollView.bounds.height, footerY + fh + 16))
         }
     }
@@ -240,7 +244,7 @@ final class TagManagerView: FlippedView {
         var onDelete: (() -> Void)?
         var onMoveTo: ((Int) -> Void)?
 
-        private let dragIcon = OpticalSymbolView(name: "line.3.horizontal", size: 11, color: DotistDesign.faint)
+        private let dragIcon = DotistGripHandleView()
         private let tagBtn = DotistPlainButton()
         private let tagLabel: OpticalTextView
         private(set) var renameTextField: ComposerTextField?
@@ -254,16 +258,16 @@ final class TagManagerView: FlippedView {
         init(tag: DotistTagCount, index: Int, totalCount: Int, isRenaming: Bool, language: String, model: AppModel) {
             self.index = index
             self.totalCount = totalCount
-            self.tagLabel = OpticalTextView(title: "#" + tag.tag, size: 14, weight: .medium, language: language, color: DotistDesign.ink)
-            self.openCountLabel = OpticalTextView(title: "\(tag.open)", size: 12, language: language, color: DotistDesign.faint)
-            self.renameBtnLabel = OpticalTextView(title: model.text("重命名"), size: 12, language: language, color: DotistDesign.faint)
+            self.tagLabel = OpticalTextView(title: "#" + tag.tag, size: 13.5, weight: .regular, language: language, color: DotistDesign.ink)
+            self.openCountLabel = OpticalTextView(title: "\(tag.open)", size: 11.5, language: language, color: DotistDesign.faint)
+            self.renameBtnLabel = OpticalTextView(title: model.text("重命名"), size: 11.5, language: language, color: DotistDesign.faint)
             super.init(frame: NSRect(x: 0, y: 0, width: 320, height: 40))
 
             addSubview(dragIcon)
             if isRenaming {
                 let tf = ComposerTextField()
                 tf.rowHeight = 24
-                let font = DotistDesign.nativeFont(14, weight: .medium, language: language)
+                let font = DotistDesign.nativeFont(13.5, weight: .regular, language: language)
                 tf.configure(font: font, reference: tag.tag)
                 tf.stringValue = tag.tag
                 tf.delegate = self
@@ -304,11 +308,11 @@ final class TagManagerView: FlippedView {
             trackingArea = area
         }
 
-        override func mouseEntered(with event: NSEvent) { dragIcon.tintColor = DotistDesign.muted }
-        override func mouseExited(with event: NSEvent) { dragIcon.tintColor = DotistDesign.faint }
+        override func mouseEntered(with event: NSEvent) { dragIcon.active = true }
+        override func mouseExited(with event: NSEvent) { dragIcon.active = false }
 
         override func mouseDown(with event: NSEvent) {
-            if convert(event.locationInWindow, from: nil).x <= 26 { dragStartY = event.locationInWindow.y }
+            if convert(event.locationInWindow, from: nil).x <= 32 { dragStartY = event.locationInWindow.y }
         }
 
         override func mouseUp(with event: NSEvent) {
@@ -320,17 +324,17 @@ final class TagManagerView: FlippedView {
 
         override func layout() {
             super.layout()
-            dragIcon.frame = CGRect(x: 0, y: 10, width: 18, height: 20)
+            dragIcon.frame = CGRect(x: 5, y: 10, width: 16, height: 20)
             deleteBtn.frame = CGRect(x: bounds.width - 24, y: 8, width: 24, height: 24)
             let rw = ceil(renameBtnLabel.intrinsicContentSize.width)
             renameBtn.frame = CGRect(x: deleteBtn.frame.minX - 8 - rw, y: 8, width: rw, height: 24)
             let cw = ceil(openCountLabel.intrinsicContentSize.width)
             openCountLabel.frame = CGRect(x: renameBtn.frame.minX - 8 - cw, y: 8, width: cw, height: 24)
-            let nameW = max(40, openCountLabel.frame.minX - 26 - 8)
+            let nameW = max(40, openCountLabel.frame.minX - 36 - 8)
             if let tf = renameTextField {
-                tf.frame = tf.frame(forAlignmentRect: CGRect(x: 26, y: 8, width: nameW, height: 24))
+                tf.frame = tf.frame(forAlignmentRect: CGRect(x: 36, y: 8, width: nameW, height: 24))
             } else {
-                tagBtn.frame = CGRect(x: 26, y: 8, width: nameW, height: 24)
+                tagBtn.frame = CGRect(x: 36, y: 8, width: nameW, height: 24)
             }
         }
 

@@ -55,14 +55,15 @@ final class ViewsWindowView: FlippedView {
         addSubview(headerDragHandle)
         layer?.addSublayer(headerRuleLayer)
 
-        modeTabBar.accentUnderline = true
+        modeTabBar.style = .glassSlider
         modeTabBar.onSelect = { [weak self] mode in
             guard let self, self.viewMode != mode else { return }
             self.viewMode = mode
             self.rebuildContent(animated: true)
         }
-        modeTabGlass.cornerRadius = 10
+        modeTabGlass.cornerRadius = 11
         modeTabGlass.interactive = true
+        modeTabGlass.showsSpecularRim = false
         modeTabGlass.embeddedContentView = modeTabHost
         modeTabHost.addSubview(modeTabBar)
         addSubview(modeTabGlass)
@@ -148,7 +149,7 @@ final class ViewsWindowView: FlippedView {
         }
 
         let tabSize = modeTabBar.intrinsicContentSize
-        let glassPadX: CGFloat = 14
+        let glassPadX: CGFloat = 3
         let glassW = tabSize.width + glassPadX * 2
         let glassH: CGFloat = 34
         modeTabGlass.frame = CGRect(
@@ -406,7 +407,7 @@ final class ViewsWindowView: FlippedView {
         var x: CGFloat = 0
 
         let scaleTabs = DotistTabBarView()
-        scaleTabs.accentUnderline = false
+        scaleTabs.style = .typographic
         scaleTabs.language = model.language
         scaleTabs.options = [("day", model.text("日")), ("week", model.text("周")), ("month", model.text("月"))]
         scaleTabs.selection = scale
@@ -899,7 +900,7 @@ final class ViewsWindowView: FlippedView {
         root.addSubview(sortLabel)
 
         let sortTabs = DotistTabBarView()
-        sortTabs.accentUnderline = false
+        sortTabs.style = .typographic
         sortTabs.language = model.language
         sortTabs.options = [("manual", model.text("手动排序")), ("grouped", model.text("按分组"))]
         sortTabs.selection = grouped ? "grouped" : "manual"
@@ -1026,7 +1027,7 @@ final class ViewsWindowView: FlippedView {
         var x: CGFloat = 0
 
         let scaleTabs = DotistTabBarView()
-        scaleTabs.accentUnderline = false
+        scaleTabs.style = .typographic
         scaleTabs.language = model.language
         scaleTabs.options = [("week", model.text("周")), ("month", model.text("月"))]
         scaleTabs.selection = ganttScale

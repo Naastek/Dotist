@@ -115,6 +115,65 @@ final class ColorPalettePopoverController: NSViewController {
     }
 }
 
+/// Refined 2x3 micro-dot drag grip rendered cleanly on pixel grid (replaces coarse 3-bar icon).
+@MainActor
+final class DotistGripHandleView: NSView {
+    var active: Bool = false {
+        didSet {
+            guard active != oldValue else { return }
+            let targetAlpha: CGFloat = (active || accented) ? 0.90 : 0.30
+            if !DotistMotion.shouldReduceMotion && window?.isVisible == true {
+                DotistMotion.animate(duration: 0.14, timing: .easeOut) {
+                    self.animator().alphaValue = targetAlpha
+                }
+            } else {
+                alphaValue = targetAlpha
+            }
+            needsDisplay = true
+        }
+    }
+
+    var accented: Bool = false {
+        didSet {
+            guard accented != oldValue else { return }
+            alphaValue = (active || accented) ? 0.90 : 0.30
+            needsDisplay = true
+        }
+    }
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        alphaValue = 0.30
+    }
+
+    required init?(coder: NSCoder) { nil }
+    override var isOpaque: Bool { false }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard let ctx = NSGraphicsContext.current?.cgContext else { return }
+        ctx.saveGState()
+        defer { ctx.restoreGState() }
+        let color: NSColor = accented ? DotistDesign.accent : (active ? DotistDesign.muted : DotistDesign.faint)
+        ctx.setFillColor(DotistDesign.resolve(color, in: effectiveAppearance))
+        let dotDiameter: CGFloat = 1.8
+        let colGap: CGFloat = 3.2
+        let rowGap: CGFloat = 3.2
+        let totalW = dotDiameter * 2 + colGap
+        let totalH = dotDiameter * 3 + rowGap * 2
+        let startX = (bounds.width - totalW) / 2
+        let startY = (bounds.height - totalH) / 2
+        for col in 0..<2 {
+            for row in 0..<3 {
+                let x = startX + CGFloat(col) * (dotDiameter + colGap)
+                let y = startY + CGFloat(row) * (dotDiameter + rowGap)
+                ctx.fillEllipse(in: CGRect(x: x, y: y, width: dotDiameter, height: dotDiameter))
+            }
+        }
+    }
+}
+
 struct ManagerDragState {
     var id: String?
     var source = 0
@@ -131,10 +190,10 @@ final class GroupManagerView: FlippedView, NSTextFieldDelegate {
 
     private let headerDrag = WindowDragHandleView()
     private let backBtn = DotistPlainButton()
-    private let groupsTitle = OpticalTextView(title: "", size: 14, weight: .semibold, language: "en", color: DotistDesign.ink)
+    private let groupsTitle = OpticalTextView(title: "", size: 15, weight: .semibold, language: "en", color: DotistDesign.ink)
     private let tagsTabBtn = DotistPlainButton()
-    private let tagsTabLabel = OpticalTextView(title: "", size: 14, weight: .semibold, language: "en", color: DotistDesign.faint)
-    private let countLabel = OpticalTextView(title: "", size: 12, language: "en", color: DotistDesign.muted)
+    private let tagsTabLabel = OpticalTextView(title: "", size: 15, weight: .regular, language: "en", color: DotistDesign.faint)
+    private let countLabel = OpticalTextView(title: "", size: 11.5, language: "en", color: DotistDesign.faint)
 
     private let scrollView = NSScrollView()
     private let documentView = FlippedView()
@@ -183,11 +242,11 @@ final class GroupManagerView: FlippedView, NSTextFieldDelegate {
         addSubview(headerDrag)
 
         backBtn.title = ""
-        backBtn.pressedCornerRadius = 12
+        backBtn.pressedCornerRadius = 13
         backBtn.pressScale = 0.91
-        backBtn.hoverBackground = DotistDesign.ink.withAlphaComponent(0.065)
-        backBtn.pressedBackground = DotistDesign.ink.withAlphaComponent(0.13)
-        let backIcon = OpticalSymbolView(name: "chevron.left", size: 11.5, weight: .medium, color: DotistDesign.muted)
+        backBtn.hoverBackground = DotistDesign.ink.withAlphaComponent(0.06)
+        backBtn.pressedBackground = DotistDesign.ink.withAlphaComponent(0.12)
+        let backIcon = OpticalSymbolView(name: "chevron.left", size: 12, weight: .medium, color: DotistDesign.muted)
         backIcon.autoresizingMask = [.width, .height]
         backBtn.addSubview(backIcon)
         backBtn.onHoverChange = { hovering in
@@ -199,8 +258,12 @@ final class GroupManagerView: FlippedView, NSTextFieldDelegate {
         addSubview(groupsTitle)
 
         tagsTabBtn.title = ""
+        tagsTabBtn.pressScale = 0.96
         tagsTabLabel.autoresizingMask = [.width, .height]
         tagsTabBtn.addSubview(tagsTabLabel)
+        tagsTabBtn.onHoverChange = { [weak self] hovering in
+            self?.tagsTabLabel.textColor = hovering ? DotistDesign.muted : DotistDesign.faint
+        }
         tagsTabBtn.onAction = { [weak self] in self?.onSwitchToTags() }
         addSubview(tagsTabBtn)
 
@@ -219,7 +282,7 @@ final class GroupManagerView: FlippedView, NSTextFieldDelegate {
         addInputContainer.wantsLayer = true
         addInputGlass.cornerRadius = 12
         addInputGlass.interactive = true
-        addInputGlass.showsSpecularRim = true
+        addInputGlass.showsSpecularRim = false
         addInputGlass.clearStyle = false
         addInputGlass.embeddedContentView = addInputHost
         addInputContainer.addSubview(addInputGlass)
@@ -408,24 +471,24 @@ final class GroupManagerView: FlippedView, NSTextFieldDelegate {
     override func layout() {
         super.layout()
         let w = bounds.width
-        headerDrag.frame = CGRect(x: 0, y: 0, width: w, height: 44)
-        backBtn.frame = CGRect(x: 16, y: 10, width: 24, height: 24)
+        headerDrag.frame = CGRect(x: 0, y: 0, width: w, height: 48)
+        backBtn.frame = CGRect(x: 14, y: 11, width: 26, height: 26)
         let gw = ceil(groupsTitle.intrinsicContentSize.width)
-        groupsTitle.frame = CGRect(x: 48, y: 10, width: gw, height: 24)
+        groupsTitle.frame = CGRect(x: 50, y: 11, width: gw, height: 26)
         let tw = ceil(tagsTabLabel.intrinsicContentSize.width)
-        tagsTabBtn.frame = CGRect(x: 48 + gw + 12, y: 10, width: tw, height: 24)
+        tagsTabBtn.frame = CGRect(x: 50 + gw + 16, y: 11, width: tw, height: 26)
         let cw = ceil(countLabel.intrinsicContentSize.width)
-        countLabel.frame = CGRect(x: w - 16 - cw, y: 10, width: cw, height: 24)
+        countLabel.frame = CGRect(x: w - 16 - cw, y: 11, width: cw, height: 26)
 
-        scrollView.frame = CGRect(x: 0, y: 44, width: w, height: max(0, bounds.height - 44))
-        let contentW = max(100, w - 32)
-        var y: CGFloat = 0
+        scrollView.frame = CGRect(x: 0, y: 48, width: w, height: max(0, bounds.height - 48))
+        let contentW = max(100, w - 28)
+        var y: CGFloat = 2
         for row in rowViews {
-            row.frame = CGRect(x: 16, y: y, width: contentW, height: 40)
+            row.frame = CGRect(x: 14, y: y, width: contentW, height: 40)
             y += 40
         }
         y += 12
-        addInputContainer.frame = CGRect(x: 16, y: y, width: contentW, height: 36)
+        addInputContainer.frame = CGRect(x: 14, y: y, width: contentW, height: 36)
         addInputGlass.frame = addInputContainer.bounds
         addInputGlass.updateAppearance()
         addInputHost.frame = addInputContainer.bounds
@@ -442,7 +505,7 @@ final class GroupManagerView: FlippedView, NSTextFieldDelegate {
         let footerH = max(18, ceil(footerLabel.fittingSize.height))
         let remainingH = max(footerH + 24, scrollView.bounds.height - y - 12)
         let footerY = y + max(0, (remainingH - footerH) / 2)
-        footerLabel.frame = CGRect(x: 16, y: footerY, width: contentW, height: footerH)
+        footerLabel.frame = CGRect(x: 14, y: footerY, width: contentW, height: footerH)
         let totalH = max(scrollView.bounds.height, footerY + footerH + 16)
         documentView.frame = CGRect(x: 0, y: 0, width: w, height: totalH)
     }
@@ -497,7 +560,7 @@ final class GroupManagerView: FlippedView, NSTextFieldDelegate {
         var onDelete: (() -> Void)?
         var onMoveTo: ((Int) -> Void)?
 
-        private let dragIcon = OpticalSymbolView(name: "line.3.horizontal", size: 11, color: DotistDesign.faint)
+        private let dragIcon = DotistGripHandleView()
         private let nameBtn = DotistPlainButton()
         private let nameLabel: OpticalTextView
         private(set) var renameTextField: ComposerTextField?
@@ -510,7 +573,7 @@ final class GroupManagerView: FlippedView, NSTextFieldDelegate {
             self.group = group
             self.index = index
             self.totalCount = totalCount
-            self.nameLabel = OpticalTextView(title: group.name, size: 14, weight: .semibold, serif: true, language: language, color: DotistDesign.ink)
+            self.nameLabel = OpticalTextView(title: group.name, size: 13.5, weight: .regular, serif: true, language: language, color: DotistDesign.ink)
             self.swatchBtn = DotistColorPaletteView.ColorSwatchButton(color: DotistGroupColor(rawValue: group.color), selected: false)
             super.init(frame: NSRect(x: 0, y: 0, width: 320, height: 40))
 
@@ -519,7 +582,7 @@ final class GroupManagerView: FlippedView, NSTextFieldDelegate {
             if isRenaming {
                 let tf = ComposerTextField()
                 tf.rowHeight = 24
-                let font = DotistDesign.nativeFont(14, weight: .semibold, serif: true, language: language)
+                let font = DotistDesign.nativeFont(13.5, weight: .regular, serif: true, language: language)
                 tf.configure(font: font, reference: group.name)
                 tf.stringValue = group.name
                 tf.delegate = self
@@ -560,12 +623,12 @@ final class GroupManagerView: FlippedView, NSTextFieldDelegate {
             trackingArea = area
         }
 
-        override func mouseEntered(with event: NSEvent) { dragIcon.tintColor = DotistDesign.muted }
-        override func mouseExited(with event: NSEvent) { dragIcon.tintColor = DotistDesign.faint }
+        override func mouseEntered(with event: NSEvent) { dragIcon.active = true }
+        override func mouseExited(with event: NSEvent) { dragIcon.active = false }
 
         override func mouseDown(with event: NSEvent) {
             let pt = convert(event.locationInWindow, from: nil)
-            if pt.x <= 26 {
+            if pt.x <= 32 {
                 dragStartY = event.locationInWindow.y
             }
         }
@@ -580,14 +643,16 @@ final class GroupManagerView: FlippedView, NSTextFieldDelegate {
 
         override func layout() {
             super.layout()
-            dragIcon.frame = CGRect(x: 0, y: 10, width: 18, height: 20)
+            // Center grip directly under header back button (14 + 13 = 27pt)
+            // Align group name left edge directly under header "分组" title (14 + 36 = 50pt)
+            dragIcon.frame = CGRect(x: 5, y: 10, width: 16, height: 20)
             deleteBtn.frame = CGRect(x: bounds.width - 24, y: 8, width: 24, height: 24)
             swatchBtn.frame = CGRect(x: deleteBtn.frame.minX - 28, y: 8, width: 24, height: 24)
-            let nameW = max(40, swatchBtn.frame.minX - 26 - 8)
+            let nameW = max(40, swatchBtn.frame.minX - 36 - 8)
             if let tf = renameTextField {
-                tf.frame = tf.frame(forAlignmentRect: CGRect(x: 26, y: 8, width: nameW, height: 24))
+                tf.frame = tf.frame(forAlignmentRect: CGRect(x: 36, y: 8, width: nameW, height: 24))
             } else {
-                nameBtn.frame = CGRect(x: 26, y: 8, width: nameW, height: 24)
+                nameBtn.frame = CGRect(x: 36, y: 8, width: nameW, height: 24)
             }
         }
 

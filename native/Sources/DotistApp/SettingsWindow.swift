@@ -1715,7 +1715,7 @@ private final class ToolbarOrderRowView: FlippedView {
     }
 
     private final class DragHandleView: FlippedView {
-        private let symbol = OpticalSymbolView()
+        private let gripHandle = DotistGripHandleView()
         private let onDragChanged: (CGFloat) -> Void
         private let onDragEnded: (CGFloat) -> Void
         private let onAdjust: (Int) -> Void
@@ -1736,15 +1736,14 @@ private final class ToolbarOrderRowView: FlippedView {
             setAccessibilityRole(.incrementor)
             setAccessibilityLabel(accessibilityLabel)
             setAccessibilityIdentifier(identifier)
-            symbol.configure(name: "line.3.horizontal", size: 13, weight: .regular, color: DotistDesign.faint)
-            symbol.frame = CGRect(x: 5, y: 9, width: 14, height: 14)
-            addSubview(symbol)
+            gripHandle.frame = CGRect(x: 4, y: 6, width: 16, height: 20)
+            addSubview(gripHandle)
         }
 
         required init?(coder: NSCoder) { nil }
 
         func setDragging(_ dragging: Bool) {
-            symbol.configure(name: "line.3.horizontal", size: 13, weight: .regular, color: dragging ? DotistDesign.accent : DotistDesign.faint)
+            gripHandle.accented = dragging
         }
 
         override func accessibilityPerformIncrement() -> Bool { onAdjust(1); return true }

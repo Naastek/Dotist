@@ -70,7 +70,7 @@ final class TaskEmptyStateTests: XCTestCase {
                 XCTAssertEqual(state.dueDate, due, scope)
                 XCTAssertEqual(state.groupID, groupID ?? DotistGroup.inboxID)
                 XCTAssertEqual(state.allowsAdding, adding)
-                XCTAssertEqual(state.hint, adding ? "写下一件小事，或在下方输入栏添加。" : nil)
+                XCTAssertEqual(state.hint, adding ? "点下方 + 直接记一件事。" : nil)
             }
         }
         XCTAssertEqual(TaskEmptyState.addTitle, "添加任务")
@@ -248,7 +248,7 @@ final class TaskEmptyStateTests: XCTestCase {
             panel.layoutSubtreeIfNeeded()
             try await Task.sleep(for: .milliseconds(80))
 
-            let field = try XCTUnwrap(allSubviews(in: panel).compactMap { $0 as? ComposerTextField }.first)
+            let field = panel.emptyStateView.inlineField
             if scope == "all", let dir = TestArtifacts.optionalDirectory(subdir: "empty-state"),
                let root = window.contentView,
                let bitmap = renderAppKitView(root, size: root.bounds.size, scale: window.backingScaleFactor, appearance: .aqua) {
@@ -273,17 +273,17 @@ final class TaskEmptyStateTests: XCTestCase {
 
             XCTAssertTrue(button.accessibilityPerformPress())
             try await Task.sleep(for: .milliseconds(80))
+            XCTAssertTrue(panel.emptyStateView.isAddingInline)
             let editor = try XCTUnwrap(field.currentEditor() as? ComposerFieldEditor,
-                                       "Empty add must focus the existing bottom composer, never an inline TaskEditor")
+                                       "Empty add must focus the in-place inline input where the user clicked")
             XCTAssertTrue(window.firstResponder === editor)
             XCTAssertTrue(editor.composer === field)
-            XCTAssertTrue(allSubviews(in: panel).compactMap { $0 as? TaskTextView }.isEmpty)
             XCTAssertTrue(try store.listTasks().isEmpty, "Focusing must never create an empty task")
 
             editor.insertText("Keep this draft", replacementRange: NSRange(location: 0, length: 0))
             editor.setSelectedRange(NSRange(location: 5, length: 4))
             let selected = editor.selectedRanges
-            XCTAssertTrue(button.accessibilityPerformPress())
+            panel.beginEmptyStateInlineAdd(panel.emptyStateContext)
             try await Task.sleep(for: .milliseconds(80))
             XCTAssertTrue(field.currentEditor() === editor)
             XCTAssertEqual(editor.string, "Keep this draft")
@@ -375,10 +375,10 @@ final class TaskEmptyStateTests: XCTestCase {
         let repo = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         DotistDesign.registerFonts(in: repo.appendingPathComponent(".cache/native-migration/fonts"))
         let samples = [
-            ("zh-CN", "这个日期范围内没有任务", "写下一件小事，或在下方输入栏添加。"),
-            ("en", "No tasks in this date range", "Write down one small thing, or use the input below."),
-            ("fr", "Aucune tâche dans cette période", "Notez une petite chose, ou utilisez le champ ci-dessous."),
-            ("zh-Hant", "這個日期範圍內沒有任務", "寫下一件小事，或在下方輸入欄新增。"),
+            ("zh-CN", "这个日期范围内没有任务", "点下方 + 直接记一件事。"),
+            ("en", "No tasks in this date range", "Click + below to add one right here."),
+            ("fr", "Aucune tâche dans cette période", "Cliquez sur + ci-dessous pour en ajouter une ici."),
+            ("zh-Hant", "這個日期範圍內沒有任務", "點下方 + 直接記一件事。"),
         ]
         _ = NSApplication.shared
         for (language, title, hint) in samples {

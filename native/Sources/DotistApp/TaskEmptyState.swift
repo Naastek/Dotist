@@ -15,7 +15,7 @@ struct TaskEmptyState: Equatable {
          now: Date = Date(), calendar: Calendar = .current) {
         self.groupID = groupID ?? DotistGroup.inboxID
         allowsAdding = customRange != nil || !["done", "overdue"].contains(scope)
-        hint = allowsAdding ? "写下一件小事，或在下方输入栏添加。" : nil
+        hint = allowsAdding ? "点下方 + 直接记一件事。" : nil
         if customRange != nil { title = "这个日期范围内没有任务" }
         else {
             switch scope {
