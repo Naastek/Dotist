@@ -328,6 +328,20 @@ final class TaskTextView: NSTextView {
         super.keyDown(with: event)
     }
 
+    override func doCommand(by selector: Selector) {
+        if !hasMarkedText() {
+            if selector == #selector(NSResponder.insertTab(_:)) {
+                indent(false)
+                return
+            }
+            if selector == #selector(NSResponder.insertBacktab(_:)) {
+                indent(true)
+                return
+            }
+        }
+        super.doCommand(by: selector)
+    }
+
     override func setNeedsDisplay(_ invalidRect: NSRect, avoidAdditionalLayout flag: Bool) {
         var expanded = invalidRect
         expanded.size.width += 3
@@ -349,9 +363,13 @@ final class TaskTextView: NSTextView {
     }
 
     override func resignFirstResponder() -> Bool {
-        let action = blur
         let result = super.resignFirstResponder()
-        if result { DispatchQueue.main.async(execute: action) }
+        if result {
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.window != nil, self.window?.firstResponder !== self else { return }
+                self.blur()
+            }
+        }
         return result
     }
 }

@@ -391,7 +391,7 @@ class DotistPlainButton: NSButton {
 }
 
 /// Pure AppKit horizontal segmented / typographic tab switcher.
-/// - `.glassSlider`: Fluid Liquid Glass sliding pill for primary view switchers (e.g. 日历 / 看板 / 甘特).
+/// - `.glassSlider`: Concentric Liquid Glass pill slider for primary view switchers (e.g. 日历 / 看板 / 甘特).
 /// - `.typographic`: Clean weight & contrast hierarchy for secondary scale/sort switchers (no underlines).
 @MainActor
 final class DotistTabBarView: FlippedView {
@@ -407,6 +407,7 @@ final class DotistTabBarView: FlippedView {
     var onSelect: ((String) -> Void)?
 
     private var buttons: [DotistTabButton] = []
+    private let trackLayer = CALayer()
     private let sliderLayer = CALayer()
     private var hasPositionedIndicator = false
     private var typographyObserver: AnyCancellable?
@@ -415,11 +416,12 @@ final class DotistTabBarView: FlippedView {
         super.init(frame: frameRect)
         wantsLayer = true
         setAccessibilityElement(false)
+        trackLayer.cornerCurve = .continuous
+        layer?.addSublayer(trackLayer)
         sliderLayer.cornerCurve = .continuous
-        sliderLayer.cornerRadius = 8
         sliderLayer.borderWidth = 0.5
         sliderLayer.shadowOffset = CGSize(width: 0, height: -1)
-        sliderLayer.shadowRadius = 2.5
+        sliderLayer.shadowRadius = 3.5
         layer?.addSublayer(sliderLayer)
         typographyObserver = DotistTypography.shared.$preferences.dropFirst().sink { [weak self] _ in
             self?.updateSelectionState(animated: false)
@@ -468,7 +470,10 @@ final class DotistTabBarView: FlippedView {
         window?.makeFirstResponder(buttons[next])
     }
 
-    private var itemPaddingX: CGFloat { style == .glassSlider ? 12 : 2 }
+    /// Strict concentric pill geometry when style == .glassSlider:
+    /// outer pill height = 34 (R = 17), uniform inset P = 3 -> inner slider height = 28 (R = 14 = 17 - 3).
+    private var trackInset: CGFloat { style == .glassSlider ? 3 : 0 }
+    private var itemPaddingX: CGFloat { style == .glassSlider ? 14 : 2 }
     private var itemSpacing: CGFloat { style == .glassSlider ? 2 : 14 }
     private var itemFontSize: CGFloat { style == .glassSlider ? 13.5 : 12.5 }
 
@@ -501,12 +506,26 @@ final class DotistTabBarView: FlippedView {
 
     override func layout() {
         super.layout()
-        var x: CGFloat = 0
-        let h: CGFloat = 28
+        let inset = trackInset
+        let h: CGFloat = max(24, bounds.height - inset * 2)
+        var x: CGFloat = inset
         for button in buttons {
             let w = ceil(button.intrinsicContentSize.width) + itemPaddingX * 2
-            button.frame = CGRect(x: x, y: (bounds.height - h) / 2, width: w, height: h)
+            button.frame = CGRect(x: x, y: inset, width: w, height: h)
             x += w + itemSpacing
+        }
+        DotistMotion.disableActions {
+            if style == .glassSlider {
+                let isDark = DotistColorScheme.from(effectiveAppearance) == .dark
+                trackLayer.isHidden = false
+                trackLayer.frame = bounds
+                trackLayer.cornerRadius = bounds.height / 2
+                trackLayer.backgroundColor = (isDark
+                    ? NSColor.black.withAlphaComponent(0.24)
+                    : NSColor.black.withAlphaComponent(0.055)).cgColor
+            } else {
+                trackLayer.isHidden = true
+            }
         }
         updateSlider(animated: false)
         if !buttons.isEmpty { hasPositionedIndicator = true }
@@ -522,14 +541,16 @@ final class DotistTabBarView: FlippedView {
         let targetBtn = buttons[index]
         let targetFrame = targetBtn.frame
         let isDark = DotistColorScheme.from(effectiveAppearance) == .dark
+        // High-contrast elevated glass pill clearly distinguished from the recessed track in both Light and Dark mode.
         let fillColor = (isDark
-            ? NSColor.white.withAlphaComponent(0.16)
-            : NSColor.white.withAlphaComponent(0.82)).cgColor
+            ? NSColor.white.withAlphaComponent(0.22)
+            : NSColor.white.withAlphaComponent(0.96)).cgColor
         let borderColor = (isDark
-            ? NSColor.white.withAlphaComponent(0.20)
-            : NSColor.white.withAlphaComponent(0.92)).cgColor
+            ? NSColor.white.withAlphaComponent(0.26)
+            : NSColor.black.withAlphaComponent(0.07)).cgColor
         let shadowColor = NSColor.black.cgColor
-        let shadowOpacity: Float = isDark ? 0.26 : 0.08
+        let shadowOpacity: Float = isDark ? 0.34 : 0.14
+        let concentricRadius = max(0, bounds.height / 2 - trackInset)
 
         let apply = {
             self.sliderLayer.opacity = 1
@@ -538,7 +559,7 @@ final class DotistTabBarView: FlippedView {
             self.sliderLayer.shadowColor = shadowColor
             self.sliderLayer.shadowOpacity = shadowOpacity
             self.sliderLayer.frame = targetFrame
-            self.sliderLayer.cornerRadius = min(8, targetFrame.height / 2)
+            self.sliderLayer.cornerRadius = min(concentricRadius, targetFrame.height / 2)
         }
         if animated && !DotistMotion.shouldReduceMotion && window?.isVisible == true {
             CATransaction.begin()
@@ -554,7 +575,8 @@ final class DotistTabBarView: FlippedView {
     override var intrinsicContentSize: NSSize {
         let total = buttons.reduce(CGFloat(0)) { $0 + ceil($1.intrinsicContentSize.width) + itemPaddingX * 2 }
             + CGFloat(max(0, buttons.count - 1)) * itemSpacing
-        return NSSize(width: total, height: 28)
+            + trackInset * 2
+        return NSSize(width: total, height: style == .glassSlider ? 34 : 28)
     }
 
     private final class DotistTabButton: NSButton {

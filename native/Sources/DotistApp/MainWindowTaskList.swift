@@ -120,41 +120,76 @@ extension MainPanelView: NSTableViewDataSource, NSTableViewDelegate {
         let disabledTransition = drag != nil || model.dragId != nil || DotistMotion.shouldReduceMotion
         contentTransitionView.update(state: state, selection: TaskContentSelection(state: state), disabled: disabledTransition)
 
-        if previousEntries.map(\.id) == entries.map(\.id),
+        let oldIDs = previousEntries.map(\.id)
+        let newIDs = entries.map(\.id)
+        let shouldAnimateDrag = drag != nil
+            && !DotistMotion.shouldReduceMotion
+            && window?.isVisible == true
+            && taskTableView.numberOfRows == oldIDs.count
+            && Set(oldIDs).count == oldIDs.count
+            && Set(newIDs).count == newIDs.count
+
+        if oldIDs == newIDs,
            taskTableView.numberOfRows == entries.count {
-            var protectedRows = IndexSet()
-            if let editID = editingTaskID,
-               let editIndex = entries.firstIndex(where: { $0.row?.task.id == editID }),
-               let existingCell = taskTableView.view(atColumn: 0, row: editIndex, makeIfNecessary: false) as? TaskRowCellView,
-               existingCell.hasActiveInlineEditor {
-                protectedRows.insert(editIndex)
-            }
-            for (idx, entry) in entries.enumerated() {
-                switch entry.kind {
-                case .draftRow, .groupDraft:
-                    if let existingDraft = taskTableView.view(atColumn: 0, row: idx, makeIfNecessary: false) as? DraftRowCellView,
-                       existingDraft.hasActiveEditor {
-                        protectedRows.insert(idx)
+            if drag != nil {
+                // During drag when only indent level / placeholder state changed, refresh cells in place without reload flicker.
+                let visible = taskTableView.rows(in: taskTableView.visibleRect)
+                if visible.length > 0 {
+                    for rowIdx in visible.location..<(visible.location + visible.length) {
+                        if let cell = taskTableView.view(atColumn: 0, row: rowIdx, makeIfNecessary: false) as? TaskRowCellView {
+                            cell.refreshVisualState()
+                        }
                     }
-                case .groupHeader(let group, let region, _, let empty, let afterTaskID, let inset, let visible):
-                    if let existingHeader = taskTableView.view(atColumn: 0, row: idx, makeIfNecessary: false) as? GroupHeaderCellView {
-                        existingHeader.configure(panel: self, group: group, region: region, empty: empty, afterTaskID: afterTaskID, topInset: inset, visible: visible)
-                        protectedRows.insert(idx)
-                    }
-                default:
-                    break
                 }
-            }
-            if !protectedRows.isEmpty {
-                var reloadRows = IndexSet(integersIn: 0..<entries.count)
-                reloadRows.subtract(protectedRows)
-                if !reloadRows.isEmpty {
-                    taskTableView.reloadData(forRowIndexes: reloadRows, columnIndexes: IndexSet(integer: 0))
-                }
-                taskTableView.noteHeightOfRows(withIndexesChanged: IndexSet(integersIn: 0..<entries.count))
             } else {
-                taskTableView.reloadData()
+                var protectedRows = IndexSet()
+                if let editID = editingTaskID,
+                   let editIndex = entries.firstIndex(where: { $0.row?.task.id == editID }),
+                   let existingCell = taskTableView.view(atColumn: 0, row: editIndex, makeIfNecessary: false) as? TaskRowCellView,
+                   existingCell.hasActiveInlineEditor {
+                    if let rowInfo = entries[editIndex].row {
+                        existingCell.configure(panel: self, row: rowInfo)
+                    }
+                    protectedRows.insert(editIndex)
+                }
+                for (idx, entry) in entries.enumerated() {
+                    switch entry.kind {
+                    case .draftRow(let afterTask, let depth):
+                        if let existingDraft = taskTableView.view(atColumn: 0, row: idx, makeIfNecessary: false) as? DraftRowCellView,
+                           existingDraft.hasActiveEditor {
+                            existingDraft.configureTaskDraft(panel: self, afterTask: afterTask, depth: depth)
+                            existingDraft.layoutSubtreeIfNeeded()
+                            protectedRows.insert(idx)
+                        }
+                    case .groupDraft(let group):
+                        if let existingDraft = taskTableView.view(atColumn: 0, row: idx, makeIfNecessary: false) as? DraftRowCellView,
+                           existingDraft.hasActiveEditor {
+                            existingDraft.configureGroupDraft(panel: self, group: group)
+                            existingDraft.layoutSubtreeIfNeeded()
+                            protectedRows.insert(idx)
+                        }
+                    case .groupHeader(let group, let region, _, let empty, let afterTaskID, let inset, let visible):
+                        if let existingHeader = taskTableView.view(atColumn: 0, row: idx, makeIfNecessary: false) as? GroupHeaderCellView {
+                            existingHeader.configure(panel: self, group: group, region: region, empty: empty, afterTaskID: afterTaskID, topInset: inset, visible: visible)
+                            protectedRows.insert(idx)
+                        }
+                    default:
+                        break
+                    }
+                }
+                if !protectedRows.isEmpty {
+                    var reloadRows = IndexSet(integersIn: 0..<entries.count)
+                    reloadRows.subtract(protectedRows)
+                    if !reloadRows.isEmpty {
+                        taskTableView.reloadData(forRowIndexes: reloadRows, columnIndexes: IndexSet(integer: 0))
+                    }
+                    taskTableView.noteHeightOfRows(withIndexesChanged: IndexSet(integersIn: 0..<entries.count))
+                } else {
+                    taskTableView.reloadData()
+                }
             }
+        } else if shouldAnimateDrag {
+            applyAnimatedTableDiff(from: oldIDs, to: newIDs)
         } else {
             taskTableView.reloadData()
         }
@@ -164,6 +199,55 @@ extension MainPanelView: NSTableViewDataSource, NSTableViewDelegate {
         refreshCachedFramesFromTable()
         updateGhostFrame()
         updateGuardRowFrames()
+    }
+
+    /// Smoothly animates row/group push-away displacement during drag reorder instead of hard-snapping with reloadData().
+    private func applyAnimatedTableDiff(from oldIDs: [String], to newIDs: [String]) {
+        let newSet = Set(newIDs)
+        let oldSet = Set(oldIDs)
+        var working = oldIDs
+
+        var removed = IndexSet()
+        for (idx, id) in oldIDs.enumerated() where !newSet.contains(id) {
+            removed.insert(idx)
+        }
+        var inserted = IndexSet()
+        for (idx, id) in newIDs.enumerated() where !oldSet.contains(id) {
+            inserted.insert(idx)
+        }
+
+        let targetCommonOrder = newIDs.filter { oldSet.contains($0) }
+
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = 0.16
+            ctx.timingFunction = DotistMotion.snappyEaseOut
+            taskTableView.beginUpdates()
+            if !removed.isEmpty {
+                taskTableView.removeRows(at: removed, withAnimation: .effectFade)
+                for idx in removed.reversed() {
+                    working.remove(at: idx)
+                }
+            }
+            for (targetIdx, id) in targetCommonOrder.enumerated() {
+                if let currentIdx = working.firstIndex(of: id), currentIdx != targetIdx {
+                    taskTableView.moveRow(at: currentIdx, to: targetIdx)
+                    let moved = working.remove(at: currentIdx)
+                    working.insert(moved, at: targetIdx)
+                }
+            }
+            if !inserted.isEmpty {
+                taskTableView.insertRows(at: inserted, withAnimation: .effectFade)
+            }
+            taskTableView.endUpdates()
+        }
+        let visible = taskTableView.rows(in: taskTableView.visibleRect)
+        if visible.length > 0 {
+            for rowIdx in visible.location..<(visible.location + visible.length) {
+                if let cell = taskTableView.view(atColumn: 0, row: rowIdx, makeIfNecessary: false) as? TaskRowCellView {
+                    cell.refreshVisualState()
+                }
+            }
+        }
     }
 
     func groupCollapseMotion(for groupID: String) -> DisclosureMotion {

@@ -212,6 +212,7 @@ final class GroupManagerView: FlippedView, NSTextFieldDelegate {
     private var addingFocused = false
     private var addingHovered = false
     private var rowViews: [GroupRowView] = []
+    private var activeDrag: ManagerDragState?
     private var activePopover: NSPopover?
     private var subscriptions: Set<AnyCancellable> = []
 
@@ -333,6 +334,7 @@ final class GroupManagerView: FlippedView, NSTextFieldDelegate {
 
         rowViews.forEach { $0.removeFromSuperview() }
         rowViews.removeAll()
+        activeDrag = nil
         renameField = nil
 
         let groups = model.visibleGroups
@@ -364,8 +366,11 @@ final class GroupManagerView: FlippedView, NSTextFieldDelegate {
             row.onDelete = { [weak self] in
                 self?.model.deleteGroup(group)
             }
-            row.onMoveTo = { [weak self] targetIndex in
-                self?.model.moveGroup(group.id, toIndex: targetIndex)
+            row.onDragChanged = { [weak self] deltaY in
+                self?.updateRowDrag(id: group.id, sourceIndex: index, deltaY: deltaY)
+            }
+            row.onDragEnded = { [weak self] in
+                self?.finishRowDrag(groupID: group.id)
             }
             documentView.addSubview(row)
             rowViews.append(row)
@@ -468,6 +473,85 @@ final class GroupManagerView: FlippedView, NSTextFieldDelegate {
         }
     }
 
+    private func updateRowDrag(id: String, sourceIndex: Int, deltaY: CGFloat) {
+        guard !rowViews.isEmpty else { return }
+        let rowH: CGFloat = 40
+        let target = min(max(0, sourceIndex + Int((deltaY / rowH).rounded())), rowViews.count - 1)
+        let previousTarget = activeDrag?.target ?? sourceIndex
+        let isStarting = activeDrag == nil
+        activeDrag = ManagerDragState(id: id, source: sourceIndex, target: target, translation: deltaY)
+        if isStarting, rowViews.indices.contains(sourceIndex) {
+            rowViews[sourceIndex].setDragging(true)
+            documentView.addSubview(rowViews[sourceIndex], positioned: .above, relativeTo: nil)
+        }
+        positionDraggedRow(sourceIndex: sourceIndex, deltaY: deltaY)
+        if isStarting || target != previousTarget {
+            layoutSiblingRows(animated: !isStarting)
+        }
+    }
+
+    private func positionDraggedRow(sourceIndex: Int, deltaY: CGFloat) {
+        guard rowViews.indices.contains(sourceIndex) else { return }
+        let rowH: CGFloat = 40
+        let minY: CGFloat = 2
+        let maxY: CGFloat = 2 + CGFloat(max(0, rowViews.count - 1)) * rowH
+        let rawY = 2 + CGFloat(sourceIndex) * rowH + deltaY
+        let clampedY = min(max(minY - 8, rawY), maxY + 8)
+        let row = rowViews[sourceIndex]
+        DotistMotion.disableActions {
+            row.frame.origin.y = clampedY
+        }
+    }
+
+    private func layoutSiblingRows(animated: Bool) {
+        let rowH: CGFloat = 40
+        let contentW = max(100, bounds.width - 28)
+        for (i, row) in rowViews.enumerated() {
+            if let drag = activeDrag, i == drag.source { continue }
+            var slot = i
+            if let drag = activeDrag {
+                if drag.source < drag.target && i > drag.source && i <= drag.target {
+                    slot = i - 1
+                } else if drag.source > drag.target && i >= drag.target && i < drag.source {
+                    slot = i + 1
+                }
+            }
+            let targetFrame = CGRect(x: 14, y: 2 + CGFloat(slot) * rowH, width: contentW, height: rowH)
+            if animated && !DotistMotion.shouldReduceMotion && window?.isVisible == true {
+                DotistMotion.animate(duration: 0.16, timingFunction: DotistMotion.snappyEaseOut) {
+                    row.animator().frame = targetFrame
+                }
+            } else {
+                DotistMotion.disableActions {
+                    row.frame = targetFrame
+                }
+            }
+        }
+    }
+
+    private func finishRowDrag(groupID: String) {
+        guard let drag = activeDrag else { return }
+        activeDrag = nil
+        let source = drag.source
+        let target = drag.target
+        if rowViews.indices.contains(source) {
+            rowViews[source].setDragging(false)
+            let targetY = 2 + CGFloat(target) * 40
+            if !DotistMotion.shouldReduceMotion && window?.isVisible == true {
+                DotistMotion.animate(duration: 0.16, timingFunction: DotistMotion.snappyEaseOut) {
+                    self.rowViews[source].animator().frame.origin.y = targetY
+                }
+            } else {
+                rowViews[source].frame.origin.y = targetY
+            }
+        }
+        if target != source {
+            model.moveGroup(groupID, toIndex: target)
+        } else {
+            layoutSiblingRows(animated: true)
+        }
+    }
+
     override func layout() {
         super.layout()
         let w = bounds.width
@@ -483,9 +567,15 @@ final class GroupManagerView: FlippedView, NSTextFieldDelegate {
         scrollView.frame = CGRect(x: 0, y: 48, width: w, height: max(0, bounds.height - 48))
         let contentW = max(100, w - 28)
         var y: CGFloat = 2
-        for row in rowViews {
-            row.frame = CGRect(x: 14, y: y, width: contentW, height: 40)
-            y += 40
+        if let drag = activeDrag {
+            layoutSiblingRows(animated: false)
+            positionDraggedRow(sourceIndex: drag.source, deltaY: drag.translation)
+            y += CGFloat(rowViews.count) * 40
+        } else {
+            for row in rowViews {
+                row.frame = CGRect(x: 14, y: y, width: contentW, height: 40)
+                y += 40
+            }
         }
         y += 12
         addInputContainer.frame = CGRect(x: 14, y: y, width: contentW, height: 36)
@@ -511,6 +601,24 @@ final class GroupManagerView: FlippedView, NSTextFieldDelegate {
     }
 
     override func cancelOperation(_ sender: Any?) {
+        if let drag = activeDrag {
+            activeDrag = nil
+            if rowViews.indices.contains(drag.source) {
+                rowViews[drag.source].setDragging(false)
+            }
+            layoutSiblingRows(animated: true)
+            if rowViews.indices.contains(drag.source) {
+                let targetY = 2 + CGFloat(drag.source) * 40
+                if !DotistMotion.shouldReduceMotion && window?.isVisible == true {
+                    DotistMotion.animate(duration: 0.16, timingFunction: DotistMotion.snappyEaseOut) {
+                        self.rowViews[drag.source].animator().frame.origin.y = targetY
+                    }
+                } else {
+                    rowViews[drag.source].frame.origin.y = targetY
+                }
+            }
+            return
+        }
         if renamingID != nil {
             renamingID = nil
             reload()
@@ -558,8 +666,10 @@ final class GroupManagerView: FlippedView, NSTextFieldDelegate {
         var onCancelRename: (() -> Void)?
         var onOpenColor: ((NSView) -> Void)?
         var onDelete: (() -> Void)?
-        var onMoveTo: ((Int) -> Void)?
+        var onDragChanged: ((CGFloat) -> Void)?
+        var onDragEnded: (() -> Void)?
 
+        private let dragBgLayer = CALayer()
         private let dragIcon = DotistGripHandleView()
         private let nameBtn = DotistPlainButton()
         private let nameLabel: OpticalTextView
@@ -567,7 +677,8 @@ final class GroupManagerView: FlippedView, NSTextFieldDelegate {
         private let swatchBtn: DotistColorPaletteView.ColorSwatchButton
         private let deleteBtn = DotistPlainButton()
         private var trackingArea: NSTrackingArea?
-        private var dragStartY: CGFloat?
+        private var dragStartScreenY: CGFloat?
+        private var isDraggingRow = false
 
         init(group: DotistGroup, index: Int, totalCount: Int, isRenaming: Bool, language: String, model: AppModel) {
             self.group = group
@@ -576,6 +687,16 @@ final class GroupManagerView: FlippedView, NSTextFieldDelegate {
             self.nameLabel = OpticalTextView(title: group.name, size: 13.5, weight: .regular, serif: true, language: language, color: DotistDesign.ink)
             self.swatchBtn = DotistColorPaletteView.ColorSwatchButton(color: DotistGroupColor(rawValue: group.color), selected: false)
             super.init(frame: NSRect(x: 0, y: 0, width: 320, height: 40))
+            wantsLayer = true
+            layer?.masksToBounds = false
+            dragBgLayer.cornerRadius = 10
+            dragBgLayer.cornerCurve = .continuous
+            dragBgLayer.backgroundColor = NSColor.clear.cgColor
+            dragBgLayer.shadowColor = NSColor.black.cgColor
+            dragBgLayer.shadowRadius = 7
+            dragBgLayer.shadowOffset = CGSize(width: 0, height: -2)
+            dragBgLayer.shadowOpacity = 0
+            layer?.addSublayer(dragBgLayer)
 
             addSubview(dragIcon)
 
@@ -623,26 +744,59 @@ final class GroupManagerView: FlippedView, NSTextFieldDelegate {
             trackingArea = area
         }
 
-        override func mouseEntered(with event: NSEvent) { dragIcon.active = true }
-        override func mouseExited(with event: NSEvent) { dragIcon.active = false }
-
-        override func mouseDown(with event: NSEvent) {
-            let pt = convert(event.locationInWindow, from: nil)
-            if pt.x <= 32 {
-                dragStartY = event.locationInWindow.y
+        func setDragging(_ dragging: Bool) {
+            isDraggingRow = dragging
+            dragIcon.accented = dragging
+            let isDark = DotistColorScheme.from(effectiveAppearance) == .dark
+            let bg = dragging
+                ? (isDark ? NSColor.white.withAlphaComponent(0.14) : NSColor.white.withAlphaComponent(0.92)).cgColor
+                : NSColor.clear.cgColor
+            let shadowOp: Float = dragging ? (isDark ? 0.30 : 0.14) : 0
+            let apply = {
+                self.dragBgLayer.backgroundColor = bg
+                self.dragBgLayer.shadowOpacity = shadowOp
+                self.layer?.zPosition = dragging ? 10 : 0
+            }
+            if !DotistMotion.shouldReduceMotion && window?.isVisible == true {
+                DotistMotion.animate(duration: 0.14, timingFunction: DotistMotion.snappyEaseOut, changes: apply)
+            } else {
+                DotistMotion.disableActions(apply)
             }
         }
 
+        override func mouseEntered(with event: NSEvent) { dragIcon.active = true }
+        override func mouseExited(with event: NSEvent) { if !isDraggingRow { dragIcon.active = false } }
+
+        override func mouseDown(with event: NSEvent) {
+            let pt = convert(event.locationInWindow, from: nil)
+            if pt.x <= 36 {
+                dragStartScreenY = NSEvent.mouseLocation.y
+                isDraggingRow = false
+            }
+        }
+
+        override func mouseDragged(with event: NSEvent) {
+            guard let startY = dragStartScreenY else { return }
+            let deltaY = startY - NSEvent.mouseLocation.y
+            if !isDraggingRow && abs(deltaY) < 3 { return }
+            isDraggingRow = true
+            onDragChanged?(deltaY)
+        }
+
         override func mouseUp(with event: NSEvent) {
-            guard let startY = dragStartY else { return }
-            dragStartY = nil
-            let delta = startY - event.locationInWindow.y
-            let target = min(max(0, index + Int((delta / 40).rounded())), max(0, totalCount - 1))
-            if target != index { onMoveTo?(target) }
+            guard dragStartScreenY != nil else { return }
+            dragStartScreenY = nil
+            if isDraggingRow {
+                isDraggingRow = false
+                onDragEnded?()
+            }
         }
 
         override func layout() {
             super.layout()
+            DotistMotion.disableActions {
+                dragBgLayer.frame = bounds.insetBy(dx: -4, dy: 2)
+            }
             // Center grip directly under header back button (14 + 13 = 27pt)
             // Align group name left edge directly under header "分组" title (14 + 36 = 50pt)
             dragIcon.frame = CGRect(x: 5, y: 10, width: 16, height: 20)

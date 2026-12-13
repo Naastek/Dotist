@@ -727,4 +727,77 @@ final class AstraAuditRegressionTests: XCTestCase {
         let swatch = DotistColorPaletteView.ColorSwatchButton(color: .none, selected: false)
         XCTAssertEqual(swatch.frame.size, CGSize(width: 24, height: 24))
     }
+
+    func testShiftTabInDraftRowUpdatesVisualIndentationImmediately() async throws {
+        let (model, store, _) = try makeModel()
+        let parent = try store.addTask(title: "Parent", category: DotistGroup.inboxID)
+        model.refresh()
+        try await Task.sleep(for: .milliseconds(80))
+
+        let (panel, window) = try makePanel(model)
+        defer { window.close() }
+        panel.reloadListEntries()
+        panel.startDraft(after: parent, asChild: false)
+        try await Task.sleep(for: .milliseconds(60))
+
+        let draftIdx = try XCTUnwrap(panel.presentedEntries.firstIndex {
+            if case .draftRow = $0.kind { return true }
+            return false
+        })
+        let draftCell = try XCTUnwrap(panel.taskTableView.view(atColumn: 0, row: draftIdx, makeIfNecessary: false) as? DraftRowCellView)
+        let editor0 = try XCTUnwrap(draftCell.subviews.compactMap { $0 as? TaskEditorView }.first)
+        XCTAssertEqual(editor0.frame.minX, TaskRowMetrics.textX(0), accuracy: 0.5)
+
+        // Press Tab inside draft -> indents immediately to depth 1
+        editor0.textView.doCommand(by: #selector(NSResponder.insertTab(_:)))
+        XCTAssertEqual(panel.draftParentID, parent.id)
+        XCTAssertEqual(editor0.frame.minX, TaskRowMetrics.textX(1), accuracy: 0.5, "Draft row must visually indent on Tab while protected")
+
+        // Press Shift+Tab inside draft -> outdents immediately back to depth 0
+        editor0.textView.doCommand(by: #selector(NSResponder.insertBacktab(_:)))
+        XCTAssertNil(panel.draftParentID)
+        XCTAssertEqual(editor0.frame.minX, TaskRowMetrics.textX(0), accuracy: 0.5, "Draft row must visually outdent on Shift+Tab while protected")
+    }
+
+    func testShiftTabWhileEditingTaskPreservesTitleOutdentsAndKeepsEditing() async throws {
+        let (model, store, _) = try makeModel()
+        let parent = try store.addTask(title: "Parent", category: DotistGroup.inboxID)
+        let child = try store.addTask(title: "Child", category: DotistGroup.inboxID, parentId: parent.id)
+        _ = try store.addTask(title: "Second Child", category: DotistGroup.inboxID, parentId: parent.id)
+        model.refresh()
+        try await Task.sleep(for: .milliseconds(80))
+
+        let (panel, window) = try makePanel(model)
+        defer { window.close() }
+        panel.reloadListEntries()
+        panel.beginEditing(child)
+        try await Task.sleep(for: .milliseconds(60))
+
+        panel.editedTitle = "Child Renamed"
+        panel.indentEditingTask(child.id, reverse: true)
+        for _ in 0..<100 {
+            if !model.busy && model.tasks.first(where: { $0.id == child.id })?.parentId == nil { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        try await Task.sleep(for: .milliseconds(60))
+
+        let updated = try XCTUnwrap(model.tasks.first(where: { $0.id == child.id }))
+        XCTAssertEqual(updated.title, "Child Renamed", "Shift+Tab while editing must preserve modified title atomically")
+        XCTAssertNil(updated.parentId, "Shift+Tab while editing must outdent child to root")
+        XCTAssertEqual(panel.editingTaskID, child.id, "Shift+Tab while editing must keep inline editing active without stale blur teardown")
+    }
+
+    func testDotistTabBarConcentricPillGeometry() {
+        let bar = DotistTabBarView()
+        bar.style = .glassSlider
+        bar.options = [("calendar", "日历"), ("board", "看板"), ("gantt", "甘特")]
+        bar.selection = "calendar"
+        let size = bar.intrinsicContentSize
+        bar.frame = CGRect(origin: .zero, size: size)
+        bar.layoutSubtreeIfNeeded()
+        XCTAssertEqual(size.height, 34, accuracy: 0.1)
+        let firstButton = bar.subviews.compactMap { $0 as? NSButton }.first
+        XCTAssertEqual(firstButton?.frame.minY ?? -1, 3, accuracy: 0.1, "Uniform 3pt concentric inset")
+        XCTAssertEqual(firstButton?.frame.height ?? -1, 28, accuracy: 0.1, "Inner pill height 28 -> R=14 == 17-3")
+    }
 }

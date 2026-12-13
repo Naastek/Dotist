@@ -192,8 +192,10 @@ final class TaskRowCellView: NSTableCellView {
             titleClipView.isHidden = true
             metadataContainer.isHidden = true
             actionsContainer.isHidden = true
-            if inlineEditor == nil {
-                let minH = TaskRowMetrics.height(depth, titleHeight: 20)
+            let minH = TaskRowMetrics.height(depth, titleHeight: 20)
+            if let existing = inlineEditor {
+                existing.minRowHeight = minH
+            } else {
                 let ed = TaskEditorView(
                     text: panel.editedTitle,
                     font: DotistDesign.nativeFont(13, language: model.language),
@@ -217,9 +219,7 @@ final class TaskRowCellView: NSTableCellView {
                     panel?.cancelEditing()
                 }
                 ed.onIndent = { [weak panel] reverse in
-                    guard let panel else { return }
-                    _ = panel.settleEditing(for: task.id, sealHistory: true, restorePendingDraft: false)
-                    panel.changeIndent(ids: [task.id], reverse: reverse)
+                    panel?.indentEditingTask(task.id, reverse: reverse)
                 }
                 ed.onBlur = { [weak panel] in
                     _ = panel?.settleEditing(for: task.id, sealHistory: true)
@@ -549,6 +549,22 @@ final class TaskRowCellView: NSTableCellView {
         if panel.handleRowKeyDown(event, row: rowInfo) { return }
         super.keyDown(with: event)
     }
+
+    override func insertTab(_ sender: Any?) {
+        guard !paintOnly, let panel, let rowInfo, panel.editingTaskID == nil else { return }
+        let order = panel.displayOrder
+        let ids = panel.selection.value.ids.isEmpty ? [rowInfo.task.id] : order.filter { panel.selection.value.ids.contains($0) }
+        panel.clearInputs()
+        panel.changeIndent(ids: ids, reverse: false)
+    }
+
+    override func insertBacktab(_ sender: Any?) {
+        guard !paintOnly, let panel, let rowInfo, panel.editingTaskID == nil else { return }
+        let order = panel.displayOrder
+        let ids = panel.selection.value.ids.isEmpty ? [rowInfo.task.id] : order.filter { panel.selection.value.ids.contains($0) }
+        panel.clearInputs()
+        panel.changeIndent(ids: ids, reverse: true)
+    }
 }
 
 /// Group header table cell.
@@ -786,11 +802,14 @@ final class DraftRowCellView: NSTableCellView {
         let key = "task:\(afterTask.id)"
         let minH = TaskRowMetrics.height(depth, titleHeight: 20)
         if activeDraftKey == key, let ed = editor {
+            ed.minRowHeight = minH
             ed.onTextChange = { [weak panel] text in panel?.draftTitle = text }
             ed.onCommit = { [weak panel] in panel?.saveDraft(after: afterTask, continueEditing: true) }
             ed.onIndent = { [weak panel] reverse in
                 guard let panel else { return }
                 panel.draftParentID = TaskDraftFlow.parent(reverse: reverse, current: panel.draftParentID, after: afterTask, tasks: panel.model.tasks)
+                let newDepth = panel.draftParentID.flatMap { id in panel.model.tasks.first { $0.id == id } }.map { panel.model.depth(of: $0) + 1 } ?? 0
+                panel.draftHeight = TaskRowMetrics.height(newDepth, titleHeight: 20)
                 panel.reloadListEntries()
             }
             ed.onBlur = { [weak panel] in _ = panel?.settleDraftRow(after: afterTask.id, sealHistory: true) }
@@ -818,6 +837,8 @@ final class DraftRowCellView: NSTableCellView {
         ed.onIndent = { [weak panel] reverse in
             guard let panel else { return }
             panel.draftParentID = TaskDraftFlow.parent(reverse: reverse, current: panel.draftParentID, after: afterTask, tasks: panel.model.tasks)
+            let newDepth = panel.draftParentID.flatMap { id in panel.model.tasks.first { $0.id == id } }.map { panel.model.depth(of: $0) + 1 } ?? 0
+            panel.draftHeight = TaskRowMetrics.height(newDepth, titleHeight: 20)
             panel.reloadListEntries()
         }
         ed.onBlur = { [weak panel] in _ = panel?.settleDraftRow(after: afterTask.id, sealHistory: true) }
@@ -919,17 +940,64 @@ extension MainPanelView {
         }
     }
 
+    func indentEditingTask(_ taskID: String, reverse: Bool) {
+        guard editingTaskID == taskID, !editSaving else { return }
+        guard let task = model.tasks.first(where: { $0.id == taskID }) else { return }
+        if reverse && task.parentId == nil {
+            showNotice("这已经是一级任务")
+            return
+        }
+        let titleToSave = TaskDraftFlow.titleToSave(editedTitle)
+        let shouldUpdateTitle = (titleToSave != nil && titleToSave != task.title)
+        editClickWindowPoint = nil
+        editSaving = true
+        model.change(sealHistory: true, completed: { [weak self] in
+            guard let self else { return }
+            self.editSaving = false
+            self.reloadListEntries()
+            self.scrollToTaskID(taskID)
+        }, failed: { [weak self] in
+            guard let self else { return }
+            self.editSaving = false
+            self.showNotice(self.model.error ?? self.model.text("无法更改任务层级"))
+            self.model.error = nil
+        }) { store in
+            if shouldUpdateTitle, let title = titleToSave {
+                _ = try store.patchTask(id: taskID, title: title)
+            }
+            if reverse {
+                _ = try store.outdent(ids: [taskID])
+            } else {
+                _ = try store.indent(ids: [taskID])
+            }
+        }
+    }
+
     func changeIndent(ids: [String], reverse: Bool) {
+        if reverse, ids.count == 1,
+           let id = ids.first,
+           let task = model.tasks.first(where: { $0.id == id }),
+           task.parentId == nil {
+            showNotice("这已经是一级任务")
+            return
+        }
         if let primaryID = ids.first {
             selection.keepFocus(on: primaryID, assertKeyboardFocus: true, scroll: true)
+        }
+        let completed = { [weak self] in
+            guard let self, let primaryID = ids.first else { return }
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.editingTaskID == nil else { return }
+                self.focusTaskRow(primaryID)
+            }
         }
         let failed = { [weak self] in
             guard let self else { return }
             self.showNotice(self.model.error ?? self.model.text("无法更改任务层级"))
             self.model.error = nil
         }
-        if reverse { model.outdent(ids: ids, completed: {}, failed: failed) }
-        else { model.indent(ids: ids, completed: {}, failed: failed) }
+        if reverse { model.outdent(ids: ids, completed: completed, failed: failed) }
+        else { model.indent(ids: ids, completed: completed, failed: failed) }
     }
 
     func handleUndoShortcut(redo: Bool) -> Bool {

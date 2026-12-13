@@ -26,6 +26,7 @@ final class TagManagerView: FlippedView {
     private var renamingTag: String?
     private var saving = false
     private var rowViews: [TagRowView] = []
+    private var activeDrag: ManagerDragState?
     private var subscriptions: Set<AnyCancellable> = []
 
     init(
@@ -129,6 +130,7 @@ final class TagManagerView: FlippedView {
 
         rowViews.forEach { $0.removeFromSuperview() }
         rowViews.removeAll()
+        activeDrag = nil
 
         var activeRenameField: ComposerTextField?
         for (index, tag) in tags.enumerated() {
@@ -151,8 +153,11 @@ final class TagManagerView: FlippedView {
             row.onDelete = { [weak self] in
                 self?.model.deleteTag(tag.tag)
             }
-            row.onMoveTo = { [weak self] targetIndex in
-                self?.model.moveTag(tag.tag, toIndex: targetIndex)
+            row.onDragChanged = { [weak self] deltaY in
+                self?.updateRowDrag(tag: tag.tag, sourceIndex: index, deltaY: deltaY)
+            }
+            row.onDragEnded = { [weak self] in
+                self?.finishRowDrag(tag: tag.tag)
             }
             documentView.addSubview(row)
             rowViews.append(row)
@@ -189,6 +194,84 @@ final class TagManagerView: FlippedView {
         }, failed: { [weak self] in self?.saving = false }) { try $0.retag(tag, replacement: normalized) }
     }
 
+    private func updateRowDrag(tag: String, sourceIndex: Int, deltaY: CGFloat) {
+        guard !rowViews.isEmpty else { return }
+        let rowH: CGFloat = 40
+        let target = min(max(0, sourceIndex + Int((deltaY / rowH).rounded())), rowViews.count - 1)
+        let previousTarget = activeDrag?.target ?? sourceIndex
+        let isStarting = activeDrag == nil
+        activeDrag = ManagerDragState(id: tag, source: sourceIndex, target: target, translation: deltaY)
+        if isStarting, rowViews.indices.contains(sourceIndex) {
+            rowViews[sourceIndex].setDragging(true)
+            documentView.addSubview(rowViews[sourceIndex], positioned: .above, relativeTo: nil)
+        }
+        positionDraggedRow(sourceIndex: sourceIndex, deltaY: deltaY)
+        if isStarting || target != previousTarget {
+            layoutSiblingRows(animated: !isStarting)
+        }
+    }
+
+    private func positionDraggedRow(sourceIndex: Int, deltaY: CGFloat) {
+        guard rowViews.indices.contains(sourceIndex) else { return }
+        let rowH: CGFloat = 40
+        let minY: CGFloat = 2
+        let maxY: CGFloat = 2 + CGFloat(max(0, rowViews.count - 1)) * rowH
+        let rawY = 2 + CGFloat(sourceIndex) * rowH + deltaY
+        let clampedY = min(max(minY - 8, rawY), maxY + 8)
+        DotistMotion.disableActions {
+            rowViews[sourceIndex].frame.origin.y = clampedY
+        }
+    }
+
+    private func layoutSiblingRows(animated: Bool) {
+        let rowH: CGFloat = 40
+        let contentW = max(100, bounds.width - 28)
+        for (i, row) in rowViews.enumerated() {
+            if let drag = activeDrag, i == drag.source { continue }
+            var slot = i
+            if let drag = activeDrag {
+                if drag.source < drag.target && i > drag.source && i <= drag.target {
+                    slot = i - 1
+                } else if drag.source > drag.target && i >= drag.target && i < drag.source {
+                    slot = i + 1
+                }
+            }
+            let targetFrame = CGRect(x: 14, y: 2 + CGFloat(slot) * rowH, width: contentW, height: rowH)
+            if animated && !DotistMotion.shouldReduceMotion && window?.isVisible == true {
+                DotistMotion.animate(duration: 0.16, timingFunction: DotistMotion.snappyEaseOut) {
+                    row.animator().frame = targetFrame
+                }
+            } else {
+                DotistMotion.disableActions {
+                    row.frame = targetFrame
+                }
+            }
+        }
+    }
+
+    private func finishRowDrag(tag: String) {
+        guard let drag = activeDrag else { return }
+        activeDrag = nil
+        let source = drag.source
+        let target = drag.target
+        if rowViews.indices.contains(source) {
+            rowViews[source].setDragging(false)
+            let targetY = 2 + CGFloat(target) * 40
+            if !DotistMotion.shouldReduceMotion && window?.isVisible == true {
+                DotistMotion.animate(duration: 0.16, timingFunction: DotistMotion.snappyEaseOut) {
+                    self.rowViews[source].animator().frame.origin.y = targetY
+                }
+            } else {
+                rowViews[source].frame.origin.y = targetY
+            }
+        }
+        if target != source {
+            model.moveTag(tag, toIndex: target)
+        } else {
+            layoutSiblingRows(animated: true)
+        }
+    }
+
     override func layout() {
         super.layout()
         let w = bounds.width
@@ -215,9 +298,15 @@ final class TagManagerView: FlippedView {
             documentView.frame = CGRect(x: 0, y: 0, width: w, height: max(scrollView.bounds.height, startY + blockH + 16))
         } else {
             var y: CGFloat = 2
-            for row in rowViews {
-                row.frame = CGRect(x: 14, y: y, width: contentW, height: 40)
-                y += 40
+            if let drag = activeDrag {
+                layoutSiblingRows(animated: false)
+                positionDraggedRow(sourceIndex: drag.source, deltaY: drag.translation)
+                y += CGFloat(rowViews.count) * 40
+            } else {
+                for row in rowViews {
+                    row.frame = CGRect(x: 14, y: y, width: contentW, height: 40)
+                    y += 40
+                }
             }
             y += 12
             footerLabel.preferredMaxLayoutWidth = contentW
@@ -230,6 +319,24 @@ final class TagManagerView: FlippedView {
     }
 
     override func cancelOperation(_ sender: Any?) {
+        if let drag = activeDrag {
+            activeDrag = nil
+            if rowViews.indices.contains(drag.source) {
+                rowViews[drag.source].setDragging(false)
+            }
+            layoutSiblingRows(animated: true)
+            if rowViews.indices.contains(drag.source) {
+                let targetY = 2 + CGFloat(drag.source) * 40
+                if !DotistMotion.shouldReduceMotion && window?.isVisible == true {
+                    DotistMotion.animate(duration: 0.16, timingFunction: DotistMotion.snappyEaseOut) {
+                        self.rowViews[drag.source].animator().frame.origin.y = targetY
+                    }
+                } else {
+                    rowViews[drag.source].frame.origin.y = targetY
+                }
+            }
+            return
+        }
         if renamingTag != nil { renamingTag = nil; reload() }
         else { onClose() }
     }
@@ -242,8 +349,10 @@ final class TagManagerView: FlippedView {
         var onCommitRename: ((String) -> Void)?
         var onCancelRename: (() -> Void)?
         var onDelete: (() -> Void)?
-        var onMoveTo: ((Int) -> Void)?
+        var onDragChanged: ((CGFloat) -> Void)?
+        var onDragEnded: (() -> Void)?
 
+        private let dragBgLayer = CALayer()
         private let dragIcon = DotistGripHandleView()
         private let tagBtn = DotistPlainButton()
         private let tagLabel: OpticalTextView
@@ -253,7 +362,8 @@ final class TagManagerView: FlippedView {
         private let renameBtnLabel: OpticalTextView
         private let deleteBtn = DotistPlainButton()
         private var trackingArea: NSTrackingArea?
-        private var dragStartY: CGFloat?
+        private var dragStartScreenY: CGFloat?
+        private var isDraggingRow = false
 
         init(tag: DotistTagCount, index: Int, totalCount: Int, isRenaming: Bool, language: String, model: AppModel) {
             self.index = index
@@ -262,6 +372,16 @@ final class TagManagerView: FlippedView {
             self.openCountLabel = OpticalTextView(title: "\(tag.open)", size: 11.5, language: language, color: DotistDesign.faint)
             self.renameBtnLabel = OpticalTextView(title: model.text("重命名"), size: 11.5, language: language, color: DotistDesign.faint)
             super.init(frame: NSRect(x: 0, y: 0, width: 320, height: 40))
+            wantsLayer = true
+            layer?.masksToBounds = false
+            dragBgLayer.cornerRadius = 10
+            dragBgLayer.cornerCurve = .continuous
+            dragBgLayer.backgroundColor = NSColor.clear.cgColor
+            dragBgLayer.shadowColor = NSColor.black.cgColor
+            dragBgLayer.shadowRadius = 7
+            dragBgLayer.shadowOffset = CGSize(width: 0, height: -2)
+            dragBgLayer.shadowOpacity = 0
+            layer?.addSublayer(dragBgLayer)
 
             addSubview(dragIcon)
             if isRenaming {
@@ -308,22 +428,58 @@ final class TagManagerView: FlippedView {
             trackingArea = area
         }
 
+        func setDragging(_ dragging: Bool) {
+            isDraggingRow = dragging
+            dragIcon.accented = dragging
+            let isDark = DotistColorScheme.from(effectiveAppearance) == .dark
+            let bg = dragging
+                ? (isDark ? NSColor.white.withAlphaComponent(0.14) : NSColor.white.withAlphaComponent(0.92)).cgColor
+                : NSColor.clear.cgColor
+            let shadowOp: Float = dragging ? (isDark ? 0.30 : 0.14) : 0
+            let apply = {
+                self.dragBgLayer.backgroundColor = bg
+                self.dragBgLayer.shadowOpacity = shadowOp
+                self.layer?.zPosition = dragging ? 10 : 0
+            }
+            if !DotistMotion.shouldReduceMotion && window?.isVisible == true {
+                DotistMotion.animate(duration: 0.14, timingFunction: DotistMotion.snappyEaseOut, changes: apply)
+            } else {
+                DotistMotion.disableActions(apply)
+            }
+        }
+
         override func mouseEntered(with event: NSEvent) { dragIcon.active = true }
-        override func mouseExited(with event: NSEvent) { dragIcon.active = false }
+        override func mouseExited(with event: NSEvent) { if !isDraggingRow { dragIcon.active = false } }
 
         override func mouseDown(with event: NSEvent) {
-            if convert(event.locationInWindow, from: nil).x <= 32 { dragStartY = event.locationInWindow.y }
+            if convert(event.locationInWindow, from: nil).x <= 36 {
+                dragStartScreenY = NSEvent.mouseLocation.y
+                isDraggingRow = false
+            }
+        }
+
+        override func mouseDragged(with event: NSEvent) {
+            guard let startY = dragStartScreenY else { return }
+            let deltaY = startY - NSEvent.mouseLocation.y
+            if !isDraggingRow && abs(deltaY) < 3 { return }
+            isDraggingRow = true
+            onDragChanged?(deltaY)
         }
 
         override func mouseUp(with event: NSEvent) {
-            guard let startY = dragStartY else { return }
-            dragStartY = nil
-            let target = min(max(0, index + Int(((startY - event.locationInWindow.y) / 40).rounded())), max(0, totalCount - 1))
-            if target != index { onMoveTo?(target) }
+            guard dragStartScreenY != nil else { return }
+            dragStartScreenY = nil
+            if isDraggingRow {
+                isDraggingRow = false
+                onDragEnded?()
+            }
         }
 
         override func layout() {
             super.layout()
+            DotistMotion.disableActions {
+                dragBgLayer.frame = bounds.insetBy(dx: -4, dy: 2)
+            }
             dragIcon.frame = CGRect(x: 5, y: 10, width: 16, height: 20)
             deleteBtn.frame = CGRect(x: bounds.width - 24, y: 8, width: 24, height: 24)
             let rw = ceil(renameBtnLabel.intrinsicContentSize.width)

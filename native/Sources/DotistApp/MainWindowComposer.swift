@@ -299,39 +299,35 @@ extension MainPanelView: NSTextFieldDelegate {
     }
 
     private func showComposerGroupMenu() {
-        if let existing = composerGroupMenu {
-            existing.dismiss(animated: true)
-            composerGroupMenu = nil
-            return
-        }
         let selectedID = dropGroupIDs.contains(category) ? category : DotistGroup.inboxID
-        let items = dropGroupIDs.map { id in
-            ComposerGroupMenuController.Item(id: id, title: model.composerGroupDisplayName(id), selected: id == selectedID)
-        }
-        let controller = ComposerGroupMenuController(
-            header: model.text("分组"),
-            items: items,
-            manageTitle: model.text("管理分组…"),
-            language: model.language,
-            groupColor: model.themeColor(forGroup: state.groupID),
-            appearance: effectiveAppearance,
-            onSelect: { [weak self] id in
+        let menu = NSMenu()
+        menu.appearance = effectiveAppearance
+        menu.addItem(NSMenuItem.sectionHeader(title: model.text("分组")))
+
+        for id in dropGroupIDs {
+            let title = model.composerGroupDisplayName(id)
+            let isSelected = (id == selectedID)
+            let item = ContextMenuActionItem(title: title) { [weak self] in
                 guard let self else { return }
                 self.category = id
-                self.composerGroupMenu = nil
                 self.updateComposerBar()
-            },
-            onManage: { [weak self] in
-                guard let self else { return }
-                self.composerGroupMenu = nil
-                self.manageGroups = true
-            },
-            onDismiss: { [weak self] in
-                self?.composerGroupMenu = nil
             }
-        )
-        composerGroupMenu = controller
-        controller.show(relativeTo: composerGroupButton)
+            let font = DotistDesign.nameFont(13, weight: isSelected ? .medium : .regular, language: model.language)
+            item.attributedTitle = NSAttributedString(string: title, attributes: [.font: font])
+            item.state = isSelected ? .on : .off
+            menu.addItem(item)
+        }
+
+        menu.addItem(.separator())
+        let manageTitle = model.text("管理分组…")
+        let manageItem = ContextMenuActionItem(title: manageTitle) { [weak self] in
+            self?.manageGroups = true
+        }
+        let manageFont = DotistDesign.textFont(13, weight: .regular, language: model.language)
+        manageItem.attributedTitle = NSAttributedString(string: manageTitle, attributes: [.font: manageFont])
+        menu.addItem(manageItem)
+
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: composerGroupButton.bounds.maxY + 6), in: composerGroupButton)
     }
 
     private func toggleComposerDuePopover() {
@@ -1052,330 +1048,3 @@ extension MainPanelView: NSTextFieldDelegate {
     }
 }
 
-/// Animated interactive Liquid Glass dropdown menu for choosing the composer group.
-@MainActor
-final class ComposerGroupMenuController {
-    struct Item {
-        let id: String
-        let title: String
-        let selected: Bool
-    }
-
-    private let panel: NSPanel
-    private let glassView = TransientGlassView()
-    private let contentView = FlippedView()
-    private let onDismiss: () -> Void
-    private var localMonitor: Any?
-    private var globalMonitor: Any?
-    private var keyMonitor: Any?
-    private var dismissed = false
-    private var rowButtons: [MenuRowButton] = []
-    private var highlightedIndex: Int = -1
-
-    init(
-        header: String,
-        items: [Item],
-        manageTitle: String,
-        language: String,
-        groupColor: DotistGroupColor,
-        appearance: NSAppearance,
-        onSelect: @escaping (String) -> Void,
-        onManage: @escaping () -> Void,
-        onDismiss: @escaping () -> Void
-    ) {
-        self.onDismiss = onDismiss
-
-        // Compute clean menu width from measured text
-        let headerFont = DotistDesign.textFont(11, weight: .semibold, language: language)
-        let itemFont = DotistDesign.nameFont(13, weight: .regular, language: language)
-        let manageFont = DotistDesign.textFont(13, weight: .regular, language: language)
-        var maxTextW = ceil((header as NSString).size(withAttributes: [.font: headerFont]).width) + 24
-        for item in items {
-            maxTextW = max(maxTextW, ceil((item.title as NSString).size(withAttributes: [.font: itemFont]).width) + 46)
-        }
-        maxTextW = max(maxTextW, ceil((manageTitle as NSString).size(withAttributes: [.font: manageFont]).width) + 46)
-        let menuW = min(240, max(164, maxTextW + 16))
-
-        let padY: CGFloat = 8
-        let headerH: CGFloat = 22
-        let rowH: CGFloat = 28
-        let sepH: CGFloat = 11
-        let totalH = padY + headerH + CGFloat(items.count) * rowH + sepH + rowH + padY
-
-        panel = NSPanel(
-            contentRect: NSRect(x: 0, y: 0, width: menuW, height: totalH),
-            styleMask: [.borderless, .nonactivatingPanel],
-            backing: .buffered,
-            defer: false
-        )
-        panel.isOpaque = false
-        panel.backgroundColor = .clear
-        panel.hasShadow = true
-        panel.appearance = appearance
-        panel.collectionBehavior = [.transient, .ignoresCycle, .fullScreenDisallowsTiling]
-
-        glassView.frame = NSRect(x: 0, y: 0, width: menuW, height: totalH)
-        glassView.cornerRadius = 14
-        glassView.groupColor = groupColor
-        glassView.interactive = true
-        glassView.showsSpecularRim = false
-        glassView.embeddedContentView = contentView
-        glassView.updateAppearance()
-        panel.contentView = glassView
-
-        contentView.frame = glassView.bounds
-
-        var y: CGFloat = padY
-        let headerLbl = OpticalTextView(title: header, size: 11, weight: .semibold, language: language, color: DotistDesign.faint)
-        headerLbl.frame = CGRect(x: 27, y: y, width: menuW - 36, height: headerH)
-        contentView.addSubview(headerLbl)
-        y += headerH
-
-        for (idx, item) in items.enumerated() {
-            let row = MenuRowButton(
-                title: item.title,
-                serif: true,
-                selected: item.selected,
-                language: language
-            )
-            row.frame = CGRect(x: 5, y: y, width: menuW - 10, height: rowH)
-            row.onHover = { [weak self] hovering in
-                if hovering { self?.setHighlighted(idx) }
-            }
-            row.onTrigger = { [weak self] in
-                self?.dismiss(animated: false, notify: false)
-                onSelect(item.id)
-            }
-            contentView.addSubview(row)
-            rowButtons.append(row)
-            y += rowH
-        }
-
-        let sep = CALayer()
-        sep.frame = CGRect(x: 13, y: y + 5, width: menuW - 26, height: 0.5)
-        sep.backgroundColor = DotistDesign.resolve(DotistDesign.rule, opacity: 0.5, in: appearance)
-        contentView.layer?.addSublayer(sep)
-        y += sepH
-
-        let manageRow = MenuRowButton(
-            title: manageTitle,
-            serif: false,
-            selected: false,
-            language: language
-        )
-        let manageIndex = rowButtons.count
-        manageRow.frame = CGRect(x: 5, y: y, width: menuW - 10, height: rowH)
-        manageRow.onHover = { [weak self] hovering in
-            if hovering { self?.setHighlighted(manageIndex) }
-        }
-        manageRow.onTrigger = { [weak self] in
-            self?.dismiss(animated: false, notify: false)
-            onManage()
-        }
-        contentView.addSubview(manageRow)
-        rowButtons.append(manageRow)
-    }
-
-    deinit {
-        if let localMonitor { NSEvent.removeMonitor(localMonitor) }
-        if let globalMonitor { NSEvent.removeMonitor(globalMonitor) }
-        if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
-    }
-
-    func show(relativeTo anchor: NSView) {
-        guard let parentWindow = anchor.window else { return }
-        let rectInWindow = anchor.convert(anchor.bounds, to: nil)
-        let rectOnScreen = parentWindow.convertToScreen(rectInWindow)
-        let size = panel.frame.size
-        let screenFrame = (parentWindow.screen ?? NSScreen.main)?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
-
-        let x = min(max(screenFrame.minX + 8, rectOnScreen.minX - 6), screenFrame.maxX - size.width - 8)
-        // Prefer opening downwards like macOS Menu; flip upward if clipped by bottom of screen.
-        let belowY = rectOnScreen.minY - size.height - 8
-        let opensDown = belowY >= screenFrame.minY + 8
-        let targetY = opensDown ? belowY : min(screenFrame.maxY - size.height - 8, rectOnScreen.maxY + 8)
-        let targetFrame = NSRect(x: x, y: targetY, width: size.width, height: size.height)
-
-        panel.level = NSWindow.Level(rawValue: parentWindow.level.rawValue + 1)
-        installMonitors()
-
-        if DotistMotion.shouldReduceMotion {
-            panel.setFrame(targetFrame, display: true)
-            panel.alphaValue = 1
-            panel.orderFront(nil)
-        } else {
-            let startY = opensDown ? targetY + 6 : targetY - 6
-            panel.setFrame(NSRect(x: x, y: startY, width: size.width, height: size.height), display: true)
-            panel.alphaValue = 0
-            // Origin-aware scale from trigger corner (emil-design-eng: never scale(0), anchor at trigger)
-            let originX: CGFloat = 18
-            let originY: CGFloat = opensDown ? size.height : 0
-            let startScale: CGFloat = 0.95
-            var startTransform = CATransform3DIdentity
-            startTransform = CATransform3DTranslate(startTransform, originX, originY, 0)
-            startTransform = CATransform3DScale(startTransform, startScale, startScale, 1)
-            startTransform = CATransform3DTranslate(startTransform, -originX, -originY, 0)
-            DotistMotion.disableActions {
-                glassView.layer?.transform = startTransform
-            }
-            panel.orderFront(nil)
-            NSAnimationContext.runAnimationGroup { ctx in
-                ctx.duration = 0.165
-                ctx.timingFunction = DotistMotion.snappyEaseOut
-                panel.animator().alphaValue = 1
-                panel.animator().setFrame(targetFrame, display: true)
-                if let layer = glassView.layer {
-                    let anim = CABasicAnimation(keyPath: "transform")
-                    anim.fromValue = startTransform
-                    anim.toValue = CATransform3DIdentity
-                    anim.duration = 0.165
-                    anim.timingFunction = DotistMotion.snappyEaseOut
-                    layer.transform = CATransform3DIdentity
-                    layer.add(anim, forKey: "menuOriginScale")
-                }
-            }
-        }
-    }
-
-    func dismiss(animated: Bool, notify: Bool = true) {
-        guard !dismissed else { return }
-        dismissed = true
-        removeMonitors()
-        if notify { onDismiss() }
-        if animated && !DotistMotion.shouldReduceMotion && panel.isVisible {
-            NSAnimationContext.runAnimationGroup({ ctx in
-                ctx.duration = 0.11
-                ctx.timingFunction = DotistMotion.snappyEaseOut
-                self.panel.animator().alphaValue = 0
-            }, completionHandler: { [weak panel] in
-                MainActor.assumeIsolated { panel?.orderOut(nil) }
-            })
-        } else {
-            panel.orderOut(nil)
-        }
-    }
-
-    private func setHighlighted(_ index: Int) {
-        highlightedIndex = index
-        for (idx, row) in rowButtons.enumerated() {
-            row.setHighlighted(idx == index)
-        }
-    }
-
-    private func installMonitors() {
-        localMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] event in
-            guard let self else { return event }
-            if event.window !== self.panel {
-                self.dismiss(animated: true)
-            }
-            return event
-        }
-        globalMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
-            Task { @MainActor in self?.dismiss(animated: true) }
-        }
-        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            guard let self, !self.dismissed else { return event }
-            switch event.keyCode {
-            case 53: // Esc
-                self.dismiss(animated: true)
-                return nil
-            case 125: // Down
-                let next = self.highlightedIndex < 0 ? 0 : (self.highlightedIndex + 1) % self.rowButtons.count
-                self.setHighlighted(next)
-                return nil
-            case 126: // Up
-                let prev = self.highlightedIndex <= 0 ? self.rowButtons.count - 1 : self.highlightedIndex - 1
-                self.setHighlighted(prev)
-                return nil
-            case 36, 76: // Return
-                if self.rowButtons.indices.contains(self.highlightedIndex) {
-                    self.rowButtons[self.highlightedIndex].trigger()
-                    return nil
-                }
-                return event
-            default:
-                return event
-            }
-        }
-    }
-
-    private func removeMonitors() {
-        if let localMonitor { NSEvent.removeMonitor(localMonitor); self.localMonitor = nil }
-        if let globalMonitor { NSEvent.removeMonitor(globalMonitor); self.globalMonitor = nil }
-        if let keyMonitor { NSEvent.removeMonitor(keyMonitor); self.keyMonitor = nil }
-    }
-
-    private final class MenuRowButton: FlippedView {
-        var onHover: ((Bool) -> Void)?
-        var onTrigger: (() -> Void)?
-        private let bgLayer = CALayer()
-        private let checkView: OpticalSymbolView?
-        private let titleView: OpticalTextView
-        private var trackingArea: NSTrackingArea?
-        private var highlighted = false
-
-        init(title: String, serif: Bool, selected: Bool, language: String) {
-            self.titleView = OpticalTextView(title: title, size: 13, weight: selected ? .medium : .regular, serif: serif, language: language, color: DotistDesign.ink)
-            self.checkView = selected ? OpticalSymbolView(name: "checkmark", size: 10.5, weight: .semibold, color: DotistDesign.accent) : nil
-            super.init(frame: .zero)
-            wantsLayer = true
-            bgLayer.cornerRadius = 9
-            bgLayer.cornerCurve = .continuous
-            bgLayer.backgroundColor = NSColor.clear.cgColor
-            layer?.addSublayer(bgLayer)
-
-            if let checkView { addSubview(checkView) }
-            addSubview(titleView)
-        }
-
-        required init?(coder: NSCoder) { nil }
-        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-
-        override func updateTrackingAreas() {
-            super.updateTrackingAreas()
-            if let trackingArea { removeTrackingArea(trackingArea) }
-            let area = NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self, userInfo: nil)
-            addTrackingArea(area)
-            trackingArea = area
-        }
-
-        override func mouseEntered(with event: NSEvent) { onHover?(true) }
-        override func mouseExited(with event: NSEvent) {
-            setHighlighted(false)
-            onHover?(false)
-        }
-        override func mouseDown(with event: NSEvent) {
-            alphaValue = 0.72
-        }
-        override func mouseUp(with event: NSEvent) {
-            alphaValue = 1
-            if bounds.contains(convert(event.locationInWindow, from: nil)) {
-                trigger()
-            }
-        }
-
-        func trigger() { onTrigger?() }
-
-        func setHighlighted(_ on: Bool) {
-            guard highlighted != on else { return }
-            highlighted = on
-            let color = on ? DotistDesign.resolve(DotistDesign.rule, opacity: 0.75, in: effectiveAppearance) : NSColor.clear.cgColor
-            if DotistMotion.shouldReduceMotion {
-                DotistMotion.disableActions { bgLayer.backgroundColor = color }
-            } else {
-                CATransaction.begin()
-                CATransaction.setAnimationDuration(0.12)
-                CATransaction.setAnimationTimingFunction(CAMediaTimingFunction(name: .easeOut))
-                bgLayer.backgroundColor = color
-                CATransaction.commit()
-            }
-        }
-
-        override func layout() {
-            super.layout()
-            DotistMotion.disableActions { bgLayer.frame = bounds }
-            checkView?.frame = CGRect(x: 6, y: 0, width: 16, height: bounds.height)
-            titleView.frame = CGRect(x: 24, y: 0, width: max(0, bounds.width - 30), height: bounds.height)
-        }
-    }
-}

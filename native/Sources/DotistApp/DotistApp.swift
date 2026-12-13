@@ -42,6 +42,22 @@ final class DotistPanel: NSPanel {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { true }
 
+    // Prevent AppKit's key-view loop from hijacking Tab / Shift+Tab before task rows
+    // or inline task editors can handle indent/outdent.
+    override func sendEvent(_ event: NSEvent) {
+        if event.type == .keyDown, event.keyCode == 48 {
+            if let textView = firstResponder as? TaskTextView, !textView.hasMarkedText() {
+                textView.keyDown(with: event)
+                return
+            }
+            if let rowCell = firstResponder as? TaskRowCellView {
+                rowCell.keyDown(with: event)
+                return
+            }
+        }
+        super.sendEvent(event)
+    }
+
     // AppKit asks this private appearance query when compositing the glass.
     // Keep it local to task panels. Key status and input ownership remain AppKit's.
     @objc(_hasActiveAppearance)

@@ -214,7 +214,6 @@ final class MainPanelView: FlippedView {
 
     var groupManagerView: GroupManagerView?
     var tagManagerView: TagManagerView?
-    var composerGroupMenu: ComposerGroupMenuController?
 
     let autoScrollTimer = OnDemandTimerDriver()
     let toastTimer = OnDemandTimerDriver()

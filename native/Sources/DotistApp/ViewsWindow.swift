@@ -61,7 +61,7 @@ final class ViewsWindowView: FlippedView {
             self.viewMode = mode
             self.rebuildContent(animated: true)
         }
-        modeTabGlass.cornerRadius = 11
+        modeTabGlass.cornerRadius = 17
         modeTabGlass.interactive = true
         modeTabGlass.showsSpecularRim = false
         modeTabGlass.embeddedContentView = modeTabHost
@@ -149,23 +149,18 @@ final class ViewsWindowView: FlippedView {
         }
 
         let tabSize = modeTabBar.intrinsicContentSize
-        let glassPadX: CGFloat = 3
-        let glassW = tabSize.width + glassPadX * 2
-        let glassH: CGFloat = 34
+        let glassW = tabSize.width
+        let glassH = tabSize.height
+        modeTabGlass.cornerRadius = glassH / 2
         modeTabGlass.frame = CGRect(
-            x: max(88, bounds.width - 20 - glassW),
+            x: max(88, bounds.width - 16 - glassW),
             y: (48 - glassH) / 2,
             width: glassW,
             height: glassH
         )
         modeTabGlass.updateAppearance()
         modeTabHost.frame = modeTabGlass.bounds
-        modeTabBar.frame = CGRect(
-            x: glassPadX,
-            y: (glassH - tabSize.height) / 2,
-            width: tabSize.width,
-            height: tabSize.height
-        )
+        modeTabBar.frame = modeTabHost.bounds
 
         scrollView.frame = CGRect(x: 0, y: 48, width: bounds.width, height: max(0, bounds.height - 48))
         if abs(bounds.width - lastContentWidth) > 1 {
@@ -430,26 +425,26 @@ final class ViewsWindowView: FlippedView {
         x += 14
 
         let periodGlass = TransientGlassView()
-        periodGlass.cornerRadius = 8
+        periodGlass.cornerRadius = 15
         periodGlass.interactive = true
         let periodHost = FlippedView()
         periodGlass.embeddedContentView = periodHost
 
-        var px: CGFloat = 4
+        var px: CGFloat = 3
         let prev = makeNavIconButton(symbol: "chevron.left", label: model.text("上一段")) { [weak self] in self?.movePeriod(-1) }
-        prev.frame = CGRect(x: px, y: 1, width: 26, height: 28)
+        prev.frame = CGRect(x: px, y: 3, width: 24, height: 24)
         periodHost.addSubview(prev)
-        px += 28
+        px += 26
 
         let today = makeActionTextButton(title: model.text("今天")) { [weak self] in self?.choose(Date()) }
-        today.frame = CGRect(x: px, y: 1, width: today.frame.width, height: 28)
+        today.frame = CGRect(x: px, y: 3, width: today.frame.width, height: 24)
         periodHost.addSubview(today)
         px += today.frame.width + 2
 
         let next = makeNavIconButton(symbol: "chevron.right", label: model.text("下一段")) { [weak self] in self?.movePeriod(1) }
-        next.frame = CGRect(x: px, y: 1, width: 26, height: 28)
+        next.frame = CGRect(x: px, y: 3, width: 24, height: 24)
         periodHost.addSubview(next)
-        px += 30
+        px += 27
 
         periodGlass.frame = CGRect(x: x, y: 0, width: px, height: 30)
         periodHost.frame = periodGlass.bounds
@@ -1046,26 +1041,26 @@ final class ViewsWindowView: FlippedView {
         x += 14
 
         let periodGlass = TransientGlassView()
-        periodGlass.cornerRadius = 8
+        periodGlass.cornerRadius = 15
         periodGlass.interactive = true
         let periodHost = FlippedView()
         periodGlass.embeddedContentView = periodHost
 
-        var px: CGFloat = 4
+        var px: CGFloat = 3
         let prev = makeNavIconButton(symbol: "chevron.left", label: model.text("上一段")) { [weak self] in
             guard let self else { return }
             self.ganttAnchor = self.ganttScale == "week" ? self.day(self.ganttAnchor, -7) : self.calendar.date(byAdding: .month, value: -1, to: self.ganttAnchor)!
             self.rebuildContent(animated: true)
         }
-        prev.frame = CGRect(x: px, y: 1, width: 26, height: 28)
+        prev.frame = CGRect(x: px, y: 3, width: 24, height: 24)
         periodHost.addSubview(prev)
-        px += 28
+        px += 26
 
         let today = makeActionTextButton(title: model.text("今天")) { [weak self] in
             self?.ganttAnchor = Date()
             self?.rebuildContent(animated: true)
         }
-        today.frame = CGRect(x: px, y: 1, width: today.frame.width, height: 28)
+        today.frame = CGRect(x: px, y: 3, width: today.frame.width, height: 24)
         periodHost.addSubview(today)
         px += today.frame.width + 2
 
@@ -1074,9 +1069,9 @@ final class ViewsWindowView: FlippedView {
             self.ganttAnchor = self.ganttScale == "week" ? self.day(self.ganttAnchor, 7) : self.calendar.date(byAdding: .month, value: 1, to: self.ganttAnchor)!
             self.rebuildContent(animated: true)
         }
-        next.frame = CGRect(x: px, y: 1, width: 26, height: 28)
+        next.frame = CGRect(x: px, y: 3, width: 24, height: 24)
         periodHost.addSubview(next)
-        px += 30
+        px += 27
 
         periodGlass.frame = CGRect(x: x, y: 0, width: px, height: 30)
         periodHost.frame = periodGlass.bounds

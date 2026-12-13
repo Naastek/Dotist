@@ -3,8 +3,8 @@ import DotistCore
 import QuartzCore
 
 enum TaskLiftedSurfaceMetrics {
-    static let horizontalInset: CGFloat = 12
-    static let verticalInset: CGFloat = 4
+    static let horizontalInset: CGFloat = 8
+    static let verticalInset: CGFloat = 1
 }
 
 /// Pure AppKit floating one-line lifted task block following the pointer during drag-reorder.
@@ -22,7 +22,11 @@ final class TaskLiftedBlockView: FlippedView {
         super.init(frame: frameRect)
         wantsLayer = true
         layer?.masksToBounds = false
-        glassBackground.cornerRadius = 12
+        glassBackground.cornerRadius = 10
+        glassBackground.wantsLayer = true
+        glassBackground.layer?.shadowColor = NSColor.black.cgColor
+        glassBackground.layer?.shadowRadius = 7
+        glassBackground.layer?.shadowOffset = CGSize(width: 0, height: -2)
         addSubview(glassBackground)
         addSubview(checkmark)
         addSubview(titleLabel)
@@ -55,6 +59,8 @@ final class TaskLiftedBlockView: FlippedView {
                 dy: -TaskLiftedSurfaceMetrics.verticalInset
             )
         }
+        let isDark = DotistColorScheme.from(effectiveAppearance) == .dark
+        glassBackground.layer?.shadowOpacity = isDark ? 0.30 : 0.13
         glassBackground.updateAppearance()
 
         let depth = row.depth
