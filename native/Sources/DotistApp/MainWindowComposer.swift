@@ -12,8 +12,10 @@ extension MainPanelView: NSTextFieldDelegate {
         composerFocusGlass.interactive = true
         composerFocusGlass.showsSpecularRim = false
         composerFocusGlass.alphaValue = 1
+        composerFocusGlass.embeddedContentView = composerGlassHost
         composerBarView.addSubview(composerFocusGlass)
-        composerBarView.layer?.addSublayer(composerGroupDivider)
+        composerGlassHost.wantsLayer = true
+        composerGlassHost.layer?.addSublayer(composerGroupDivider)
 
         composerGroupButton.title = ""
         composerGroupButton.pressScale = 0.96
@@ -27,7 +29,7 @@ extension MainPanelView: NSTextFieldDelegate {
         composerGroupButton.addSubview(composerGroupChevron)
         composerGroupButton.onAction = { [weak self] in self?.showComposerGroupMenu() }
         composerGroupButton.setAccessibilityIdentifier("composer-group")
-        composerBarView.addSubview(composerGroupButton)
+        composerGlassHost.addSubview(composerGroupButton)
 
         composerField.delegate = self
         composerField.setAccessibilityIdentifier("composer-input")
@@ -36,7 +38,7 @@ extension MainPanelView: NSTextFieldDelegate {
             self?.composerComposing = composing
             self?.updateComposerBar()
         }
-        composerBarView.addSubview(composerField)
+        composerGlassHost.addSubview(composerField)
 
         composerCueLayer.fillColor = NSColor.clear.cgColor
         composerCueLayer.lineWidth = 1
@@ -48,7 +50,7 @@ extension MainPanelView: NSTextFieldDelegate {
         composerDueButton.addSubview(composerCalendarIcon)
         composerDueButton.onAction = { [weak self] in self?.toggleComposerDuePopover() }
         composerDueButton.setAccessibilityIdentifier("composer-due")
-        composerBarView.addSubview(composerDueButton)
+        composerGlassHost.addSubview(composerDueButton)
 
         #if DEBUG
         composerBarView.addSubview(composerLayoutAnchor)
@@ -74,14 +76,16 @@ extension MainPanelView: NSTextFieldDelegate {
         toastContainer.wantsLayer = true
         toastContainer.isHidden = true
         toastGlass.cornerRadius = 18
+        toastGlass.interactive = true
+        toastGlass.embeddedContentView = toastContentHost
         toastContainer.addSubview(toastGlass)
-        toastContainer.addSubview(toastLabel)
+        toastContentHost.addSubview(toastLabel)
 
         toastUndoButton.title = ""
         toastUndoLabel.autoresizingMask = [.width, .height]
         toastUndoButton.addSubview(toastUndoLabel)
         toastUndoButton.onAction = { [weak self] in self?.model.restore() }
-        toastContainer.addSubview(toastUndoButton)
+        toastContentHost.addSubview(toastUndoButton)
 
         toastCloseButton.title = ""
         let xIcon = OpticalSymbolView(name: "xmark", size: 11, color: DotistDesign.muted)
@@ -91,7 +95,7 @@ extension MainPanelView: NSTextFieldDelegate {
             self?.undoToastVisible = false
             self?.updateToastVisibility()
         }
-        toastContainer.addSubview(toastCloseButton)
+        toastContentHost.addSubview(toastCloseButton)
         toastContainer.setAccessibilityIdentifier("undo-toast")
 
         let area = NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self, userInfo: nil)
@@ -203,11 +207,12 @@ extension MainPanelView: NSTextFieldDelegate {
         let dockRect = CGRect(x: dockInset, y: dockInset, width: max(0, w - dockInset * 2), height: dockH)
         composerFocusGlass.frame = dockRect
         composerFocusGlass.updateAppearance()
+        composerGlassHost.frame = composerFocusGlass.bounds
 
-        let innerMinX: CGFloat = dockInset + 10
-        let innerMaxX = max(innerMinX, dockRect.maxX - 4)
+        let innerMinX: CGFloat = 10
+        let innerMaxX = max(innerMinX, dockRect.width - 4)
         let innerW = innerMaxX - innerMinX
-        let rowY = (h - ComposerMetrics.rowHeight) / 2
+        let rowY = (dockH - ComposerMetrics.rowHeight) / 2
 
         let dueLabelW: CGFloat = composerDueLabel.isHidden ? 0 : ceil(composerDueLabel.intrinsicContentSize.width) + 4
         let dateW = dueLabelW + ComposerMetrics.rowHeight
@@ -222,7 +227,7 @@ extension MainPanelView: NSTextFieldDelegate {
 
         let dividerX = composerGroupButton.frame.maxX + 6
         DotistMotion.disableActions {
-            composerGroupDivider.frame = CGRect(x: dividerX, y: (h - 14) / 2, width: 0.5, height: 14)
+            composerGroupDivider.frame = CGRect(x: dividerX, y: (dockH - 14) / 2, width: 0.5, height: 14)
             composerGroupDivider.backgroundColor = DotistDesign.resolve(DotistDesign.rule, opacity: 0.75, in: effectiveAppearance)
         }
 
@@ -401,7 +406,7 @@ extension MainPanelView: NSTextFieldDelegate {
             sub.removeFromSuperview()
         }
         let h = CGFloat(suggestions.count * 28)
-        let inputOrigin = convert(composerField.alignmentRect(forFrame: composerField.frame), from: composerBarView)
+        let inputOrigin = convert(composerField.alignmentRect(forFrame: composerField.frame), from: composerGlassHost)
         let popupFrame = CGRect(x: inputOrigin.minX, y: composerAreaView.frame.minY - h - 6, width: max(140, inputOrigin.width), height: h)
         tagSuggestionsPopup.frame = popupFrame
         tagSuggestionsGlass.frame = tagSuggestionsPopup.bounds
@@ -518,6 +523,7 @@ extension MainPanelView: NSTextFieldDelegate {
             toastContainer.frame = CGRect(x: (bounds.width - totalW) / 2, y: composerAreaView.frame.minY - 48, width: totalW, height: 36)
             toastGlass.frame = toastContainer.bounds
             toastGlass.updateAppearance()
+            toastContentHost.frame = toastGlass.bounds
         }
         if !tagSuggestionsPopup.isHidden {
             updateTagSuggestionsPopup()

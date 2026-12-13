@@ -20,19 +20,24 @@ final class ViewsWindowView: FlippedView {
     private var keyboardDate: String?
     private var lastContentWidth: CGFloat = 0
 
-    private let surfaceView = FloatingSurfaceView()
+    private let backdropView = NSVisualEffectView()
+    private let backdropTintLayer = CALayer()
+    private let windowMaskLayer = CAShapeLayer()
+    private let scrollView = NSScrollView()
+    private let documentView = FlippedView()
+    private let topEdgeFadeLayer = CAGradientLayer()
     private let headerDragHandle = WindowDragHandleView()
-    private let headerRuleLayer = CALayer()
+    private let modeTabContainer = NSGlassEffectContainerView()
+    private let modeTabContainerHost = FlippedView()
     private let modeTabGlass = TransientGlassView()
     private let modeTabHost = FlippedView()
     private let modeTabBar = DotistTabBarView()
-    private let scrollView = NSScrollView()
-    private let documentView = FlippedView()
     private var contentStack: NSView?
     private var activePopover: NSPopover?
     private var cancellables: Set<AnyCancellable> = []
     private var pendingSyncScheduled = false
     private var pendingRebuildAfterDrag = false
+    private var hasInitializedScroll = false
 
     private var calendar: Calendar {
         var value = Calendar(identifier: .gregorian)
@@ -45,15 +50,34 @@ final class ViewsWindowView: FlippedView {
         super.init(frame: NSRect(x: 0, y: 0, width: 980, height: 680))
 
         wantsLayer = true
+        layer?.mask = windowMaskLayer
         setAccessibilityElement(false)
 
-        surfaceView.compact = false
-        surfaceView.material = .regular
-        surfaceView.groupColor = .none
-        addSubview(surfaceView)
+        // Clean native macOS translucent window canvas (no glass-on-glass cancellation)
+        backdropView.material = .windowBackground
+        backdropView.blendingMode = .behindWindow
+        backdropView.state = .active
+        backdropView.wantsLayer = true
+        backdropView.layer?.addSublayer(backdropTintLayer)
+        addSubview(backdropView)
+
+        scrollView.documentView = documentView
+        scrollView.drawsBackground = false
+        scrollView.hasVerticalScroller = true
+        scrollView.hasHorizontalScroller = true
+        scrollView.autohidesScrollers = true
+        scrollView.borderType = .noBorder
+        scrollView.automaticallyAdjustsContentInsets = false
+        scrollView.contentInsets = NSEdgeInsets(top: 52, left: 0, bottom: 0, right: 0)
+        addSubview(scrollView)
+
+        topEdgeFadeLayer.type = .axial
+        topEdgeFadeLayer.startPoint = CGPoint(x: 0.5, y: 0.0)
+        topEdgeFadeLayer.endPoint = CGPoint(x: 0.5, y: 1.0)
+        topEdgeFadeLayer.locations = [0.0, 0.72, 1.0]
+        layer?.addSublayer(topEdgeFadeLayer)
 
         addSubview(headerDragHandle)
-        layer?.addSublayer(headerRuleLayer)
 
         modeTabBar.style = .glassSlider
         modeTabBar.onSelect = { [weak self] mode in
@@ -66,15 +90,11 @@ final class ViewsWindowView: FlippedView {
         modeTabGlass.showsSpecularRim = false
         modeTabGlass.embeddedContentView = modeTabHost
         modeTabHost.addSubview(modeTabBar)
-        addSubview(modeTabGlass)
 
-        scrollView.documentView = documentView
-        scrollView.drawsBackground = false
-        scrollView.hasVerticalScroller = true
-        scrollView.hasHorizontalScroller = true
-        scrollView.autohidesScrollers = true
-        scrollView.borderType = .noBorder
-        addSubview(scrollView)
+        modeTabContainer.spacing = 8
+        modeTabContainer.contentView = modeTabContainerHost
+        modeTabContainerHost.addSubview(modeTabGlass)
+        addSubview(modeTabContainer)
 
         model.$tasks.dropFirst().sink { [weak self] _ in self?.scheduleModelSync() }.store(in: &cancellables)
         model.$groups.dropFirst().sink { [weak self] _ in self?.scheduleModelSync() }.store(in: &cancellables)
@@ -135,35 +155,61 @@ final class ViewsWindowView: FlippedView {
 
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
-        surfaceView.needsLayout = true
+        updateBackdropAppearance()
         rebuildContent()
+    }
+
+    private func updateBackdropAppearance() {
+        let isDark = DotistColorScheme.from(effectiveAppearance) == .dark
+        let solid = NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency || DotistDesign.increasedContrast(effectiveAppearance)
+        DotistMotion.disableActions {
+            backdropView.material = isDark ? .underWindowBackground : .windowBackground
+            backdropTintLayer.backgroundColor = solid
+                ? DotistDesign.resolve(DotistDesign.paper, in: effectiveAppearance)
+                : (isDark
+                    ? NSColor(srgbRed: 24 / 255, green: 24 / 255, blue: 26 / 255, alpha: 0.72).cgColor
+                    : NSColor(srgbRed: 248 / 255, green: 249 / 255, blue: 251 / 255, alpha: 0.78).cgColor)
+            let fadeTop = isDark
+                ? NSColor(srgbRed: 26 / 255, green: 26 / 255, blue: 28 / 255, alpha: 0.72).cgColor
+                : NSColor(srgbRed: 248 / 255, green: 249 / 255, blue: 251 / 255, alpha: 0.78).cgColor
+            let fadeMid = isDark
+                ? NSColor(srgbRed: 26 / 255, green: 26 / 255, blue: 28 / 255, alpha: 0.25).cgColor
+                : NSColor(srgbRed: 248 / 255, green: 249 / 255, blue: 251 / 255, alpha: 0.28).cgColor
+            topEdgeFadeLayer.colors = [fadeTop, fadeMid, NSColor.clear.cgColor]
+        }
     }
 
     override func layout() {
         super.layout()
-        surfaceView.frame = bounds
-        headerDragHandle.frame = CGRect(x: 0, y: 0, width: bounds.width, height: 52)
         DotistMotion.disableActions {
-            headerRuleLayer.frame = CGRect(x: 16, y: 51.5, width: max(0, bounds.width - 32), height: 0.5)
-            headerRuleLayer.backgroundColor = DotistDesign.resolve(DotistDesign.rule, opacity: 0.55, in: effectiveAppearance)
+            windowMaskLayer.frame = bounds
+            windowMaskLayer.path = DotistContinuousPath.roundedRect(in: bounds, cornerRadius: DotistDesign.windowCornerRadius)
+            backdropView.frame = bounds
+            backdropTintLayer.frame = backdropView.bounds
+            topEdgeFadeLayer.frame = CGRect(x: 0, y: 0, width: bounds.width, height: 60)
         }
+        updateBackdropAppearance()
+
+        scrollView.frame = bounds
+        headerDragHandle.frame = CGRect(x: 0, y: 0, width: bounds.width, height: 52)
 
         let tabSize = modeTabBar.intrinsicContentSize
         let glassW = tabSize.width
         let glassH = tabSize.height
         modeTabGlass.cornerRadius = glassH / 2
         let centeredX = round((bounds.width - glassW) / 2)
-        modeTabGlass.frame = CGRect(
+        modeTabContainer.frame = CGRect(
             x: max(88, min(centeredX, bounds.width - 16 - glassW)),
             y: (52 - glassH) / 2,
             width: glassW,
             height: glassH
         )
+        modeTabContainerHost.frame = modeTabContainer.bounds
+        modeTabGlass.frame = modeTabContainerHost.bounds
         modeTabGlass.updateAppearance()
         modeTabHost.frame = modeTabGlass.bounds
         modeTabBar.frame = modeTabHost.bounds
 
-        scrollView.frame = CGRect(x: 0, y: 52, width: bounds.width, height: max(0, bounds.height - 52))
         if abs(bounds.width - lastContentWidth) > 1 {
             lastContentWidth = bounds.width
             rebuildContent()
@@ -282,13 +328,22 @@ final class ViewsWindowView: FlippedView {
         y += bodyView.frame.height + 20
 
         let docW = max(viewportW, bodyView.frame.width + padX * 2)
-        let docH = max(scrollView.bounds.height, y)
+        let docH = max(max(0, scrollView.bounds.height - 52), y)
         container.frame = CGRect(x: 0, y: 0, width: docW, height: docH)
         documentView.frame = container.frame
         documentView.addSubview(container)
         contentStack = container
 
-        scrollView.contentView.scroll(to: NSPoint(x: min(savedScroll.x, max(0, docW - scrollView.bounds.width)), y: min(savedScroll.y, max(0, docH - scrollView.bounds.height))))
+        let minY = -scrollView.contentInsets.top
+        let maxY = max(minY, docH - scrollView.bounds.height)
+        let targetY: CGFloat
+        if !hasInitializedScroll {
+            hasInitializedScroll = true
+            targetY = minY
+        } else {
+            targetY = max(minY, min(savedScroll.y, maxY))
+        }
+        scrollView.contentView.scroll(to: NSPoint(x: min(savedScroll.x, max(0, docW - scrollView.bounds.width)), y: targetY))
         scrollView.reflectScrolledClipView(scrollView.contentView)
     }
 

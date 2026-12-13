@@ -76,7 +76,7 @@ struct ExpandedGlassProfile: Equatable {
         case .clear:
             return ExpandedGlassProfile(
                 glassStyle: .clear,
-                tintAlpha: hasGroupColor ? (dark ? 0.10 : 0.08) : 0.0,
+                tintAlpha: hasGroupColor ? (dark ? 0.035 : 0.025) : 0.0,
                 maskInsetPt: 1.75,
                 maskFeatherPt: 10.0
             )

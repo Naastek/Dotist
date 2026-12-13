@@ -370,11 +370,12 @@ final class SideTabItemView: FlippedView {
             let overlayColor = color == .none ? DotistDesign.ink : DotistTheme.swatch(color)
             if useLiveGlass {
                 let glassWashAlpha: CGFloat = emphasized
-                    ? (isDark ? 0.22 : 0.14)
-                    : hovered ? (isDark ? 0.14 : 0.08) : (isDark ? 0.06 : 0.04)
+                    ? (isDark ? 0.12 : 0.08)
+                    : hovered ? (isDark ? 0.08 : 0.05) : (isDark ? 0.04 : 0.025)
                 fillCG = overlayColor.withAlphaComponent(glassWashAlpha).cgColor
                 if color != .none {
                     glassTintNS = DotistTheme.tint(color, isDark ? .dark : .light)
+                        .withAlphaComponent(emphasized ? (isDark ? 0.34 : 0.30) : (isDark ? 0.16 : 0.14))
                 }
             } else {
                 fillCG = DotistTheme.mix(DotistDesign.paper, with: overlayColor, by: tintFraction).cgColor
@@ -470,6 +471,8 @@ final class SideTabsCanvasView: FlippedView {
     var onPointer: ((String, NSEvent.EventType, CGPoint) -> Void)?
     var onSelect: ((String?) -> Void)?
 
+    private let glassContainer = NSGlassEffectContainerView()
+    private let itemsHost = FlippedView()
     private var itemViews: [String: SideTabItemView] = [:]
     private var previousY: [String: CGFloat] = [:]
 
@@ -478,11 +481,21 @@ final class SideTabsCanvasView: FlippedView {
         wantsLayer = true
         layer?.backgroundColor = NSColor.clear.cgColor
         layer?.masksToBounds = false
+
+        glassContainer.spacing = 8
+        glassContainer.contentView = itemsHost
+        addSubview(glassContainer)
     }
 
     required init?(coder: NSCoder) { nil }
     override var isOpaque: Bool { false }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override func layout() {
+        super.layout()
+        glassContainer.frame = bounds
+        itemsHost.frame = glassContainer.bounds
+    }
 
     override func hitTest(_ point: NSPoint) -> NSView? {
         if let screenHitRects, let window {
@@ -512,6 +525,8 @@ final class SideTabsCanvasView: FlippedView {
     ) {
         if let appearanceOverride { appearance = appearanceOverride }
         setAccessibilityHidden(!visible)
+        glassContainer.frame = CGRect(origin: .zero, size: size)
+        itemsHost.frame = glassContainer.bounds
 
         let visibleRows = rows.filter { $0.opacity > 0 }
         let activeIDs = Set(visibleRows.map(\.id))
@@ -528,7 +543,7 @@ final class SideTabsCanvasView: FlippedView {
                 item = existing
             } else {
                 item = SideTabItemView(id: row.id)
-                addSubview(item)
+                itemsHost.addSubview(item)
                 itemViews[row.id] = item
             }
             item.onPointer = onPointer

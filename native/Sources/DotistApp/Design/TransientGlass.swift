@@ -5,9 +5,9 @@ import QuartzCore
 /// Shared material strengths preserving optical glass, tint density, and accessibility fallback.
 enum GlassTintMaterial {
     static let accessibilityTint = 0.08
-    static let compactTintScale = 1.0 / 3
-    static let expandedLightTint = 0.16
-    static let expandedDarkTint = 0.18
+    static let compactTintScale = 0.72
+    static let expandedLightTint = 0.045
+    static let expandedDarkTint = 0.055
     static let tabUnselectedTint = 0.06
     static let tabSelectedTint = 0.30
     static let tabHighContrastSelectedTint = 0.42
@@ -24,18 +24,19 @@ enum GlassTintMaterial {
 }
 
 /// Pure AppKit native optical surface for small floating controls, lifted drag blocks, and popovers.
+/// Relies on macOS 26/27 `NSGlassEffectView` (`effectIsInteractive` + chromatic `tintColor`) with zero fake gradient overlays.
 final class TransientGlassView: NSView {
     var cornerRadius: CGFloat = 12 { didSet { if cornerRadius != oldValue { needsLayout = true; updateAppearance() } } }
     var groupColor: DotistGroupColor = .none { didSet { if groupColor != oldValue { updateAppearance() } } }
-    var interactive: Bool = false { didSet { if interactive != oldValue { updateAppearance(); updateSheenTracking() } } }
+    var interactive: Bool = false { didSet { if interactive != oldValue { updateAppearance() } } }
     var compact: Bool = false { didSet { if compact != oldValue { updateAppearance() } } }
     var clearStyle: Bool = false { didSet { if clearStyle != oldValue { updateAppearance() } } }
     var showsSpecularRim: Bool = false { didSet { if showsSpecularRim != oldValue { updateAppearance() } } }
-    var activeGlow: Bool = false { didSet { if activeGlow != oldValue { updateSheenAppearance(animated: true) } } }
+    var activeGlow: Bool = false { didSet { if activeGlow != oldValue { updateAppearance() } } }
     var solidOverride: Bool? = nil { didSet { if solidOverride != oldValue { updateAppearance() } } }
     var schemeOverride: DotistColorScheme? = nil { didSet { if schemeOverride != oldValue { updateAppearance() } } }
-    /// Optional content view embedded inside `NSGlassEffectView.contentView` so macOS 27 interactive
-    /// Liquid Glass receives real pointer/focus interaction directly through its native host.
+    /// Content view embedded inside `NSGlassEffectView.contentView` so macOS 27 interactive
+    /// Liquid Glass receives real pointer/click interaction directly through Apple's GPU compositor.
     var embeddedContentView: NSView? {
         didSet {
             guard oldValue !== embeddedContentView else { return }
@@ -48,13 +49,9 @@ final class TransientGlassView: NSView {
     #endif
 
     private let glassView = NSGlassEffectView()
-    private let sheenOverlayView = GlassSheenOverlayView()
     private let rimView = PhysicalLiquidGlassRimView()
     private let solidLayer = CALayer()
     private let solidTintLayer = CALayer()
-    private var sheenTrackingArea: NSTrackingArea?
-    private var pointerHovering = false
-    private var pointerNormalized = CGPoint(x: 0.5, y: 0.5)
     private var workspaceObserver: NSObjectProtocol?
 
     override init(frame frameRect: NSRect) {
@@ -68,7 +65,6 @@ final class TransientGlassView: NSView {
         layer?.addSublayer(solidTintLayer)
 
         addSubview(glassView)
-        addSubview(sheenOverlayView)
         addSubview(rimView)
 
         workspaceObserver = NSWorkspace.shared.notificationCenter.addObserver(
@@ -125,83 +121,11 @@ final class TransientGlassView: NSView {
         updateAppearance()
     }
 
-    override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        updateSheenTracking()
-    }
-
-    private func updateSheenTracking() {
-        if let sheenTrackingArea {
-            removeTrackingArea(sheenTrackingArea)
-            self.sheenTrackingArea = nil
-        }
-        guard interactive else {
-            pointerHovering = false
-            updateSheenAppearance(animated: false)
-            return
-        }
-        let area = NSTrackingArea(
-            rect: .zero,
-            options: [.mouseEnteredAndExited, .mouseMoved, .activeAlways, .inVisibleRect],
-            owner: self,
-            userInfo: nil
-        )
-        addTrackingArea(area)
-        sheenTrackingArea = area
-    }
-
-    override func mouseEntered(with event: NSEvent) {
-        super.mouseEntered(with: event)
-        guard interactive else { return }
-        pointerHovering = true
-        updatePointerLocation(from: event)
-        updateSheenAppearance(animated: true)
-    }
-
-    override func mouseMoved(with event: NSEvent) {
-        super.mouseMoved(with: event)
-        guard interactive, pointerHovering else { return }
-        updatePointerLocation(from: event)
-    }
-
-    override func mouseExited(with event: NSEvent) {
-        super.mouseExited(with: event)
-        guard interactive else { return }
-        pointerHovering = false
-        updateSheenAppearance(animated: true)
-    }
-
-    private func updatePointerLocation(from event: NSEvent) {
-        guard bounds.width > 1, bounds.height > 1 else { return }
-        let pt = convert(event.locationInWindow, from: nil)
-        let nx = min(max(0, pt.x / bounds.width), 1)
-        let ny = min(max(0, pt.y / bounds.height), 1)
-        pointerNormalized = CGPoint(x: nx, y: ny)
-        sheenOverlayView.updatePointer(normalized: pointerNormalized, animated: !DotistMotion.shouldReduceMotion)
-    }
-
-    private func updateSheenAppearance(animated: Bool) {
-        let scheme = schemeOverride ?? DotistColorScheme.from(effectiveAppearance)
-        let solid = solidOverride ?? (NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency || DotistDesign.increasedContrast(effectiveAppearance))
-        let showSheen = !solid && (interactive || activeGlow)
-        sheenOverlayView.isHidden = !showSheen
-        guard showSheen else { return }
-        sheenOverlayView.configure(
-            cornerRadius: bounds.isEmpty ? cornerRadius : min(cornerRadius, min(bounds.width, bounds.height) * 0.5),
-            isDark: scheme == .dark,
-            hovering: interactive && pointerHovering && !DotistMotion.shouldReduceMotion,
-            activeGlow: activeGlow,
-            appearance: schemeOverride?.nsAppearance ?? effectiveAppearance,
-            animated: animated
-        )
-    }
-
     override func layout() {
         super.layout()
         let clamped = min(cornerRadius, min(bounds.width, bounds.height) * 0.5)
         DotistMotion.disableActions {
             glassView.frame = bounds
-            sheenOverlayView.frame = bounds
             rimView.frame = bounds
             solidLayer.frame = bounds
             solidTintLayer.frame = bounds
@@ -213,7 +137,6 @@ final class TransientGlassView: NSView {
             }
         }
         rimView.cornerRadius = clamped
-        updateSheenAppearance(animated: false)
     }
 
     func updateAppearance() {
@@ -225,7 +148,6 @@ final class TransientGlassView: NSView {
         DotistMotion.disableActions {
             if solid {
                 glassView.isHidden = true
-                sheenOverlayView.isHidden = true
                 rimView.isHidden = true
                 solidLayer.isHidden = false
                 solidTintLayer.isHidden = false
@@ -264,10 +186,13 @@ final class TransientGlassView: NSView {
     private func applyProductionGlass(scheme: DotistColorScheme, clamped: CGFloat) {
         glassView.style = (compact || clearStyle) ? .clear : .regular
         if groupColor == .none {
-            glassView.tintColor = nil
+            glassView.tintColor = activeGlow
+                ? DotistDesign.accent.withAlphaComponent(scheme == .dark ? 0.08 : 0.045)
+                : nil
         } else {
             let base = DotistTheme.tint(groupColor, scheme)
-            glassView.tintColor = compact ? base.withAlphaComponent(base.alphaComponent * GlassTintMaterial.compactTintScale) : base
+            let alphaScale: CGFloat = compact ? GlassTintMaterial.compactTintScale : (activeGlow ? 1.15 : 1.0)
+            glassView.tintColor = base.withAlphaComponent(min(0.36, base.alphaComponent * alphaScale))
         }
         if #available(macOS 27.0, *) {
             glassView.effectIsInteractive = interactive
@@ -279,105 +204,6 @@ final class TransientGlassView: NSView {
             rimView.compact = compact
             rimView.isDark = scheme == .dark
             rimView.transitioning = false
-        }
-        updateSheenAppearance(animated: false)
-    }
-}
-
-/// GPU-only specular gloss and flowing pointer-reactive sheen overlay for Liquid Glass surfaces.
-private final class GlassSheenOverlayView: NSView {
-    private let topGlossLayer = CAGradientLayer()
-    private let pointerSheenLayer = CAGradientLayer()
-    private let accentSweepLayer = CAGradientLayer()
-
-    override init(frame frameRect: NSRect) {
-        super.init(frame: frameRect)
-        wantsLayer = true
-        layer?.masksToBounds = true
-        layer?.cornerCurve = .continuous
-
-        topGlossLayer.type = .axial
-        topGlossLayer.startPoint = CGPoint(x: 0.5, y: 1.0)
-        topGlossLayer.endPoint = CGPoint(x: 0.5, y: 0.0)
-        topGlossLayer.locations = [0.0, 0.42, 1.0]
-        layer?.addSublayer(topGlossLayer)
-
-        pointerSheenLayer.type = .radial
-        pointerSheenLayer.startPoint = CGPoint(x: 0.5, y: 0.5)
-        pointerSheenLayer.endPoint = CGPoint(x: 1.0, y: 1.0)
-        pointerSheenLayer.opacity = 0
-        layer?.addSublayer(pointerSheenLayer)
-
-        accentSweepLayer.type = .axial
-        accentSweepLayer.startPoint = CGPoint(x: 0.0, y: 0.5)
-        accentSweepLayer.endPoint = CGPoint(x: 1.0, y: 0.5)
-        accentSweepLayer.opacity = 0
-        layer?.addSublayer(accentSweepLayer)
-    }
-
-    required init?(coder: NSCoder) { nil }
-    override func hitTest(_ point: NSPoint) -> NSView? { nil }
-    override func isAccessibilityElement() -> Bool { false }
-
-    override func layout() {
-        super.layout()
-        DotistMotion.disableActions {
-            topGlossLayer.frame = bounds
-            pointerSheenLayer.frame = bounds
-            accentSweepLayer.frame = bounds
-        }
-    }
-
-    func updatePointer(normalized: CGPoint, animated: Bool) {
-        let radiusX: CGFloat = 0.55
-        let radiusY: CGFloat = 0.85
-        let apply = {
-            self.pointerSheenLayer.startPoint = normalized
-            self.pointerSheenLayer.endPoint = CGPoint(x: normalized.x + radiusX, y: normalized.y + radiusY)
-        }
-        if animated {
-            CATransaction.begin()
-            CATransaction.setAnimationDuration(0.16)
-            CATransaction.setAnimationTimingFunction(DotistMotion.snappyEaseOut)
-            apply()
-            CATransaction.commit()
-        } else {
-            DotistMotion.disableActions(apply)
-        }
-    }
-
-    func configure(
-        cornerRadius: CGFloat,
-        isDark: Bool,
-        hovering: Bool,
-        activeGlow: Bool,
-        appearance: NSAppearance,
-        animated: Bool
-    ) {
-        let topHighlight = NSColor.white.withAlphaComponent(isDark ? 0.06 : 0.28).cgColor
-        let midClear = NSColor.white.withAlphaComponent(isDark ? 0.01 : 0.04).cgColor
-        let bottomTint = NSColor.white.withAlphaComponent(0.0).cgColor
-        let pointerCore = NSColor.white.withAlphaComponent(isDark ? 0.15 : 0.40).cgColor
-        let pointerEdge = NSColor.white.withAlphaComponent(0.0).cgColor
-        let accentMid = DotistDesign.resolve(DotistDesign.accent, opacity: isDark ? 0.035 : 0.055, in: appearance)
-        let accentEdge = DotistDesign.resolve(DotistDesign.accent, opacity: 0.0, in: appearance)
-
-        let apply = {
-            self.layer?.cornerRadius = cornerRadius
-            self.topGlossLayer.colors = [topHighlight, midClear, bottomTint]
-            self.pointerSheenLayer.colors = [pointerCore, pointerEdge]
-            self.pointerSheenLayer.opacity = hovering ? 1.0 : 0.0
-            self.accentSweepLayer.colors = [accentEdge, accentMid, accentEdge]
-            self.accentSweepLayer.opacity = activeGlow ? 1.0 : 0.0
-        }
-        if animated && !DotistMotion.shouldReduceMotion {
-            CATransaction.begin()
-            CATransaction.setAnimationDuration(0.16)
-            CATransaction.setAnimationTimingFunction(DotistMotion.snappyEaseOut)
-            apply()
-            CATransaction.commit()
-        } else {
-            DotistMotion.disableActions(apply)
         }
     }
 }

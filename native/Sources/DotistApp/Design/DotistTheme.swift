@@ -1,7 +1,8 @@
 import AppKit
 import DotistCore
 
-/// Soft color in the glass material, independent of selection and text colors.
+/// Luminous chromatic pigments tuned for native macOS 26/27 `NSGlassEffectView.tintColor`.
+/// High-clarity chromatic values refract cleanly through Apple's Liquid Glass shader without turning muddy/gray.
 enum DotistTheme {
     static func tint(_ color: DotistGroupColor, _ scheme: DotistColorScheme) -> NSColor {
         guard color != .none else { return .clear }
@@ -9,16 +10,16 @@ enum DotistTheme {
         let dark: UInt32
         switch color {
         case .none: return .clear
-        case .red: (light, dark) = (0xe4c3c0, 0x9a6463)
-        case .orange: (light, dark) = (0xead0b4, 0xa17b57)
-        case .yellow: (light, dark) = (0xe8dfb7, 0x9c925d)
-        case .green: (light, dark) = (0xcbdcc6, 0x6e8a67)
-        case .teal: (light, dark) = (0xc2dcd7, 0x608c83)
-        case .blue: (light, dark) = (0xc8d8e8, 0x6783a1)
-        case .purple: (light, dark) = (0xd7cee6, 0x87739e)
-        case .pink: (light, dark) = (0xe7ccd9, 0xa0748b)
+        case .red: (light, dark) = (0xeb6b68, 0xd45b59)
+        case .orange: (light, dark) = (0xf09b46, 0xd98636)
+        case .yellow: (light, dark) = (0xe5b83b, 0xc99e2c)
+        case .green: (light, dark) = (0x46be73, 0x3ca362)
+        case .teal: (light, dark) = (0x2eb5a8, 0x289d92)
+        case .blue: (light, dark) = (0x4496f2, 0x3b82d6)
+        case .purple: (light, dark) = (0x966ceb, 0x845cd6)
+        case .pink: (light, dark) = (0xea6aa6, 0xd15892)
         }
-        return rgb(scheme == .dark ? dark : light).withAlphaComponent(scheme == .dark ? 0.18 : 0.24)
+        return rgb(scheme == .dark ? dark : light).withAlphaComponent(scheme == .dark ? 0.24 : 0.22)
     }
 
     static func tint(_ color: DotistGroupColor, scheme: DotistColorScheme) -> NSColor {

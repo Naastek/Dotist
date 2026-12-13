@@ -291,7 +291,7 @@ enum LiquidGlassOpticsRenderer {
             glareStrength = dark ? 0.44 : 0.72
             oppositeBias = dark ? 0.36 : 0.40
             dispersionStrength = dark ? 0.07 : 0.09
-            meniscusStrength = dark ? 0.26 : 0.09
+            meniscusStrength = dark ? 0.10 : 0.035
         }
 
         let maxActiveDepth = max(bezelW, glareR * 3.2) + 1.5

@@ -182,6 +182,7 @@ final class MainPanelView: FlippedView {
     let composerBarView = FlippedView()
     let composerTopRule = CALayer()
     let composerFocusGlass = TransientGlassView()
+    let composerGlassHost = FlippedView()
     let composerGroupDivider = CALayer()
     let composerCueLayer = CAShapeLayer()
     let composerGroupButton = DotistPlainButton()
@@ -203,6 +204,7 @@ final class MainPanelView: FlippedView {
 
     let toastContainer = FlippedView()
     let toastGlass = TransientGlassView()
+    let toastContentHost = FlippedView()
     let toastLabel = OpticalTextView(title: "", size: 13, language: "en", color: DotistDesign.muted)
     let toastUndoButton = DotistPlainButton()
     let toastUndoLabel = OpticalTextView(title: "", size: 13, weight: .medium, language: "en", color: DotistDesign.accent)
