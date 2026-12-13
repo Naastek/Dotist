@@ -210,16 +210,15 @@ final class TaskRowCellView: NSTableCellView {
                 ed.onCaretMove = { [weak panel] in panel?.checkpointEditingForCaretMove(for: task.id) }
                 ed.onCommit = { [weak panel] in
                     guard let panel else { return }
-                    _ = panel.settleEditing(for: task.id, sealHistory: true)
+                    _ = panel.settleEditing(for: task.id, sealHistory: true, restorePendingDraft: false)
                     panel.startDraft(after: task)
                 }
                 ed.onCancel = { [weak panel] in
-                    panel?.clearEditing()
-                    panel?.reloadListEntries()
+                    panel?.cancelEditing()
                 }
                 ed.onIndent = { [weak panel] reverse in
                     guard let panel else { return }
-                    _ = panel.settleEditing(for: task.id, sealHistory: true)
+                    _ = panel.settleEditing(for: task.id, sealHistory: true, restorePendingDraft: false)
                     panel.changeIndent(ids: [task.id], reverse: reverse)
                 }
                 ed.onBlur = { [weak panel] in
@@ -910,8 +909,8 @@ extension MainPanelView {
     }
 
     func focusTaskRow(_ id: String) {
-        selection.row(id).focusRequest.send()
         guard let idx = presentedEntries.firstIndex(where: { $0.expanded && $0.row?.task.id == id }) else { return }
+        selection.row(id).focusRequest.send()
         taskTableView.scrollRowToVisible(idx)
         taskScrollView.layoutSubtreeIfNeeded()
         taskTableView.layoutSubtreeIfNeeded()

@@ -336,7 +336,11 @@ extension MainPanelView: NSTextFieldDelegate {
             return
         }
         tagPopupVisibilityToken += 1
-        let wasHidden = tagSuggestionsPopup.isHidden || tagSuggestionsPopup.alphaValue < 0.99
+        let wasFullyHidden = tagSuggestionsPopup.isHidden
+        let wasHidden = wasFullyHidden || tagSuggestionsPopup.alphaValue < 0.99
+        if wasFullyHidden && !DotistMotion.shouldReduceMotion && window?.isVisible == true {
+            tagSuggestionsPopup.alphaValue = 0
+        }
         tagSuggestionsPopup.isHidden = false
         if wasHidden {
             if !DotistMotion.shouldReduceMotion && window?.isVisible == true {
@@ -415,7 +419,11 @@ extension MainPanelView: NSTextFieldDelegate {
             return
         }
         toastVisibilityToken += 1
-        let wasHidden = toastContainer.isHidden || toastContainer.alphaValue < 0.99
+        let wasFullyHidden = toastContainer.isHidden
+        let wasHidden = wasFullyHidden || toastContainer.alphaValue < 0.99
+        if wasFullyHidden && !DotistMotion.shouldReduceMotion && window?.isVisible == true {
+            toastContainer.alphaValue = 0
+        }
         toastContainer.isHidden = false
         if wasHidden {
             if !DotistMotion.shouldReduceMotion && window?.isVisible == true {
@@ -535,6 +543,7 @@ extension MainPanelView: NSTextFieldDelegate {
             startDraft(after: task)
         } else {
             clearInputs()
+            draftSessionToken &+= 1
             addingToGroup = group.id
             groupTitles[group.id] = ""
             reloadListEntries()
@@ -546,13 +555,16 @@ extension MainPanelView: NSTextFieldDelegate {
         let rawTitle = groupTitles[group.id] ?? ""
         guard let title = TaskDraftFlow.titleToSave(rawTitle) else { clearInputs(); reloadListEntries(); return }
         groupSubmitting = true
+        let sessionToken = draftSessionToken
         let snapshot = FailedDraftSnapshot(anchorID: nil, groupID: group.id, title: rawTitle, parentID: nil, plan: nil, height: 32)
         var created: DotistTask?
         model.change(completed: { [weak self] in
             guard let self else { return }
             self.groupSubmitting = false
-            self.failedDraftRecovery = nil
-            guard self.addingToGroup == group.id else { return }
+            guard self.addingToGroup == group.id,
+                  self.editingTaskID == nil,
+                  self.draftAfterTaskID == nil,
+                  self.draftSessionToken == sessionToken else { return }
             self.clearInputs()
             if continuing, let created { self.startDraft(after: created) }
             else { self.reloadListEntries() }
@@ -560,6 +572,8 @@ extension MainPanelView: NSTextFieldDelegate {
             guard let self else { return }
             self.groupSubmitting = false
             self.preserveFailedDraft(snapshot)
+            self.showNotice(self.model.error ?? self.model.text("无法保存任务"))
+            self.model.error = nil
         }) {
             created = try $0.addTask(title: title, category: group.id)
         }
@@ -581,44 +595,66 @@ extension MainPanelView: NSTextFieldDelegate {
     }
 
     @discardableResult
-    func settleEditing(for taskID: String, sealHistory: Bool = true) -> Bool {
+    func settleEditing(for taskID: String, sealHistory: Bool = true, restorePendingDraft: Bool = true) -> Bool {
         guard editingTaskID == taskID else { return false }
         let alreadySaving = editSaving
         let titleToSave = TaskDraftFlow.titleToSave(editedTitle)
         let task = model.tasks.first(where: { $0.id == taskID })
         clearEditing()
         reloadListEntries()
+        let dispatched: Bool
         if !alreadySaving, let task, let titleToSave, titleToSave != task.title {
             model.patchTaskTitleOptimistically(id: task.id, title: titleToSave, sealHistory: sealHistory)
-            return true
+            dispatched = true
+        } else {
+            if sealHistory { model.sealUndoHistory() }
+            dispatched = false
         }
-        if sealHistory { model.sealUndoHistory() }
-        return false
+        if restorePendingDraft {
+            restorePendingFailedDraftIfIdle()
+        }
+        return dispatched
+    }
+
+    func cancelEditing() {
+        clearEditing()
+        reloadListEntries()
+        restorePendingFailedDraftIfIdle()
     }
 
     private func preserveFailedDraft(_ snapshot: FailedDraftSnapshot) {
-        failedDraftRecovery = snapshot
         if draftAfterTaskID == nil && editingTaskID == nil && addingToGroup == nil {
-            restoreDraftSnapshot(snapshot)
             failedDraftRecovery = nil
-        } else if composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            composerText = snapshot.title
-            composerField.stringValue = snapshot.title
-            updateComposerBar()
+            restoreDraftSnapshot(snapshot)
+            return
         }
+        failedDraftRecovery = snapshot
+    }
+
+    func restorePendingFailedDraftIfIdle() {
+        guard draftAfterTaskID == nil && editingTaskID == nil && addingToGroup == nil,
+              let snapshot = failedDraftRecovery else { return }
+        failedDraftRecovery = nil
+        restoreDraftSnapshot(snapshot)
     }
 
     private func restoreDraftSnapshot(_ snapshot: FailedDraftSnapshot) {
-        if let anchorID = snapshot.anchorID {
+        draftSessionToken &+= 1
+        if let anchorID = snapshot.anchorID, model.tasks.contains(where: { $0.id == anchorID }) {
             draftAfterTaskID = anchorID
             draftTitle = snapshot.title
             draftParentID = snapshot.parentID
             draftPlan = snapshot.plan
             draftHeight = snapshot.height
             reloadListEntries()
-        } else if let groupID = snapshot.groupID {
+        } else if let groupID = snapshot.groupID, model.groups.contains(where: { $0.id == groupID }) {
+            state.setGroupCollapsed(false, id: groupID)
             addingToGroup = groupID
             groupTitles[groupID] = snapshot.title
+            reloadListEntries()
+        } else {
+            addingToGroup = DotistGroup.inboxID
+            groupTitles[DotistGroup.inboxID] = snapshot.title
             reloadListEntries()
         }
     }
@@ -640,9 +676,7 @@ extension MainPanelView: NSTextFieldDelegate {
         clearDraft()
         reloadListEntries()
         if let task, let titleToSave {
-            model.change(sealHistory: sealHistory, completed: { [weak self] in
-                if self?.failedDraftRecovery?.title == rawDraft { self?.failedDraftRecovery = nil }
-            }, failed: { [weak self] in
+            model.change(sealHistory: sealHistory, failed: { [weak self] in
                 self?.preserveFailedDraft(snapshot)
             }) { store in
                 let newTask = try store.addTask(title: titleToSave, category: task.category, parentId: parent,
@@ -671,9 +705,7 @@ extension MainPanelView: NSTextFieldDelegate {
         groupTitles.removeValue(forKey: groupID)
         reloadListEntries()
         if let titleToSave, model.groups.contains(where: { $0.id == groupID }) {
-            model.change(sealHistory: sealHistory, completed: { [weak self] in
-                if self?.failedDraftRecovery?.title == rawTitle { self?.failedDraftRecovery = nil }
-            }, failed: { [weak self] in
+            model.change(sealHistory: sealHistory, failed: { [weak self] in
                 self?.preserveFailedDraft(snapshot)
             }) { _ = try $0.addTask(title: titleToSave, category: groupID) }
             return true
@@ -682,10 +714,10 @@ extension MainPanelView: NSTextFieldDelegate {
         return false
     }
 
-    func settleDraft(sealHistory: Bool = true) {
+    func settleDraft(sealHistory: Bool = true, restorePendingDraft: Bool = true) {
         var dispatchedPersistence = false
         if let id = editingTaskID {
-            dispatchedPersistence = settleEditing(for: id, sealHistory: sealHistory) || dispatchedPersistence
+            dispatchedPersistence = settleEditing(for: id, sealHistory: sealHistory, restorePendingDraft: restorePendingDraft) || dispatchedPersistence
         }
         if let id = draftAfterTaskID {
             dispatchedPersistence = settleDraftRow(after: id, sealHistory: sealHistory) || dispatchedPersistence
@@ -721,7 +753,7 @@ extension MainPanelView: NSTextFieldDelegate {
         let editableIDs = Set(entries.compactMap { $0.expanded ? $0.row?.task.id : nil })
         if let id = editingTaskID, !editableIDs.contains(id) {
             if model.tasks.contains(where: { $0.id == id }) {
-                _ = settleEditing(for: id, sealHistory: true)
+                _ = settleEditing(for: id, sealHistory: true, restorePendingDraft: false)
             } else {
                 clearEditing()
             }
@@ -752,6 +784,7 @@ extension MainPanelView: NSTextFieldDelegate {
 
     func startDraft(after task: DotistTask, asChild: Bool = false) {
         clearInputs()
+        draftSessionToken &+= 1
         draftAfterTaskID = task.id
         draftParentID = asChild && model.depth(of: task) < 4 ? task.id : task.parentId
         draftPlan = state.planScope
@@ -765,6 +798,7 @@ extension MainPanelView: NSTextFieldDelegate {
         let rawDraft = draftTitle
         guard let title = TaskDraftFlow.titleToSave(rawDraft) else { clearDraft(); reloadListEntries(); return }
         draftSaving = true
+        let sessionToken = draftSessionToken
         let parent = draftParentID
         let plan = draftPlan
         let savedHeight = draftHeight
@@ -773,8 +807,10 @@ extension MainPanelView: NSTextFieldDelegate {
         model.change(completed: { [weak self] in
             guard let self else { return }
             self.draftSaving = false
-            self.failedDraftRecovery = nil
-            guard self.draftAfterTaskID == task.id else { return }
+            guard self.draftAfterTaskID == task.id,
+                  self.editingTaskID == nil,
+                  self.addingToGroup == nil,
+                  self.draftSessionToken == sessionToken else { return }
             self.clearDraft()
             if continueEditing, let created { self.startDraft(after: created) }
             else { self.reloadListEntries() }
@@ -798,10 +834,15 @@ extension MainPanelView: NSTextFieldDelegate {
         guard editingTaskID != task.id else { return }
         if editSaving { pendingEdit = task; return }
         if editingTaskID != nil || draftAfterTaskID != nil || addingToGroup != nil {
-            settleDraft(sealHistory: true)
+            settleDraft(sealHistory: true, restorePendingDraft: false)
         } else {
             model.sealUndoHistory()
         }
+        // Detach any in-flight draft UI so it does not linger beside the new editor,
+        // and advance draftSessionToken so its async completion cannot clobber this session.
+        if draftSaving { clearDraft() }
+        if groupSubmitting { addingToGroup = nil; groupTitles.removeAll() }
+        draftSessionToken &+= 1
         editingTaskID = task.id
         editedTitle = task.title
         editHeight = TaskRowMetrics.height(model.depth(of: task), titleHeight: 20)

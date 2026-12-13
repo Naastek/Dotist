@@ -107,6 +107,7 @@ final class MainPanelView: FlippedView {
         let height: CGFloat
     }
     var failedDraftRecovery: FailedDraftSnapshot?
+    var draftSessionToken: UInt64 = 0
     var tagPopupVisibilityToken = 0
     var toastVisibilityToken = 0
 
@@ -525,6 +526,7 @@ final class MainPanelView: FlippedView {
             self.contentClickObserver.enabled = open
             self.composerClickObserver.enabled = open
             self.updateToolbarButtonStates(filterOpenOverride: open)
+            self.updateToolbarVisibility(animated: !DotistMotion.shouldReduceMotion, filterOpenOverride: open)
             self.needsLayout = true
         }.store(in: &subscriptions)
 

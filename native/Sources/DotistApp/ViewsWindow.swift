@@ -1821,6 +1821,9 @@ final class TaskAdjustmentPopoverController: NSViewController, NSTextFieldDelega
             guard let self, let root else { return }
             self.relayout(root)
         }
+        startField.onSubmitRange = { [weak self] in
+            self?.commitPendingDateRange()
+        }
         root.addSubview(startField)
         y += 40
 
@@ -1828,6 +1831,9 @@ final class TaskAdjustmentPopoverController: NSViewController, NSTextFieldDelega
         dueField.onHeightChanged = { [weak self, weak root] in
             guard let self, let root else { return }
             self.relayout(root)
+        }
+        dueField.onSubmitRange = { [weak self] in
+            self?.commitPendingDateRange()
         }
         root.addSubview(dueField)
         y += 44
@@ -1874,7 +1880,9 @@ final class TaskAdjustmentPopoverController: NSViewController, NSTextFieldDelega
     override func viewDidDisappear() {
         super.viewDidDisappear()
         startField.onHeightChanged = nil
+        startField.onSubmitRange = nil
         dueField.onHeightChanged = nil
+        dueField.onSubmitRange = nil
         titleObservation?.cancel()
         titleObservation = nil
     }
@@ -1895,6 +1903,10 @@ final class TaskAdjustmentPopoverController: NSViewController, NSTextFieldDelega
         preferredContentSize = CGSize(width: 280, height: totalH)
     }
 
+    private var dateRangeCommitInFlight = false
+    private var pendingDateRangeRetry = false
+    private var titleCommitInFlight: String?
+
     private func commitPendingChanges() {
         commitEditedTitle()
         commitPendingDateRange()
@@ -1904,28 +1916,82 @@ final class TaskAdjustmentPopoverController: NSViewController, NSTextFieldDelega
         let startDirty = startField.isDirty
         let dueDirty = dueField.isDirty
         guard startDirty || dueDirty else { return }
+        if startField.hasConflict { startField.markConflict() }
+        if dueField.hasConflict { dueField.markConflict() }
         if startField.hasConflict || dueField.hasConflict { return }
-        let startVal = startField.requestedValue
-        let dueVal = dueField.requestedValue
+        if dateRangeCommitInFlight {
+            pendingDateRangeRetry = true
+            return
+        }
         let taskID = task.id
+        let startBase = startField.baselineValue
+        let dueBase = dueField.baselineValue
+        let requestedStart = startField.requestedValue
+        let requestedDue = dueField.requestedValue
+
+        dateRangeCommitInFlight = true
+        var resolvedStart: String? = startBase
+        var resolvedDue: String? = dueBase
+        var startConflicted = false
+        var dueConflicted = false
+        var didCommit = false
+
         model.change(completed: { [weak self] in
-            self?.startField.markCommitted(startVal)
-            self?.dueField.markCommitted(dueVal)
+            guard let self else { return }
+            self.dateRangeCommitInFlight = false
+            if startConflicted { self.startField.markConflict() }
+            if dueConflicted { self.dueField.markConflict() }
+            if didCommit {
+                if startDirty { self.startField.markCommitted(resolvedStart) }
+                else { self.startField.syncUneditedValue(resolvedStart) }
+                if dueDirty { self.dueField.markCommitted(resolvedDue) }
+                else { self.dueField.syncUneditedValue(resolvedDue) }
+            }
+            if self.pendingDateRangeRetry {
+                self.pendingDateRangeRetry = false
+                if self.startField.isDirty || self.dueField.isDirty {
+                    self.commitPendingDateRange()
+                }
+            }
+        }, failed: { [weak self] in
+            guard let self else { return }
+            self.dateRangeCommitInFlight = false
+            self.pendingDateRangeRetry = false
         }) { store in
-            _ = try store.setDateRange(taskID, start: startVal, due: dueVal)
+            // Read live dates inside the write transaction so unmodified fields preserve
+            // external concurrent updates, while modified fields verify baseline conflict atomically.
+            guard let live = try store.listTasks().first(where: { $0.id == taskID }) else { return }
+            if startDirty && live.startDate != startBase && requestedStart != live.startDate {
+                startConflicted = true
+            }
+            if dueDirty && live.dueDate != dueBase && requestedDue != live.dueDate {
+                dueConflicted = true
+            }
+            guard !startConflicted && !dueConflicted else { return }
+            let finalStart = startDirty ? requestedStart : live.startDate
+            let finalDue = dueDirty ? requestedDue : live.dueDate
+            resolvedStart = finalStart
+            resolvedDue = finalDue
+            _ = try store.setDateRange(taskID, start: finalStart, due: finalDue)
+            didCommit = true
         }
     }
 
     private func commitEditedTitle() {
         let trimmed = titleField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, trimmed != savedTitleBaseline else { return }
+        guard !trimmed.isEmpty, trimmed != savedTitleBaseline, titleCommitInFlight != trimmed else { return }
         let taskID = task.id
         let expectedBaseline = savedTitleBaseline
         let latestTitle = model.tasks.first(where: { $0.id == taskID })?.title ?? expectedBaseline
         guard latestTitle == expectedBaseline || trimmed == latestTitle else { return }
+        titleCommitInFlight = trimmed
         var committed = false
         model.change(completed: { [weak self] in
-            if committed { self?.savedTitleBaseline = trimmed }
+            guard let self else { return }
+            if self.titleCommitInFlight == trimmed { self.titleCommitInFlight = nil }
+            if committed { self.savedTitleBaseline = trimmed }
+        }, failed: { [weak self] in
+            if self?.titleCommitInFlight == trimmed { self?.titleCommitInFlight = nil }
         }) { store in
             // Verify live SQLite title inside the write transaction to prevent overwriting external concurrent writes.
             let live = try store.listTasks().first(where: { $0.id == taskID })
@@ -1984,6 +2050,7 @@ private final class TaskDateFieldView: FlippedView, NSTextFieldDelegate {
     private var pendingSave: String?
     private var cancellable: AnyCancellable?
     var onHeightChanged: (() -> Void)?
+    var onSubmitRange: (() -> Void)?
 
     private var current: String {
         let latest = model.tasks.first { $0.id == task.id } ?? task
@@ -2080,7 +2147,11 @@ private final class TaskDateFieldView: FlippedView, NSTextFieldDelegate {
 
     func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
         if selector == #selector(NSResponder.insertNewline(_:)) {
-            submit(field.stringValue)
+            if let onSubmitRange {
+                onSubmitRange()
+            } else {
+                submit(field.stringValue)
+            }
             return true
         }
         return false
@@ -2088,6 +2159,10 @@ private final class TaskDateFieldView: FlippedView, NSTextFieldDelegate {
 
     var isDirty: Bool {
         field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines) != base
+    }
+
+    var baselineValue: String? {
+        base.isEmpty ? nil : base
     }
 
     var hasConflict: Bool {
@@ -2100,8 +2175,24 @@ private final class TaskDateFieldView: FlippedView, NSTextFieldDelegate {
         return trimmed.isEmpty ? nil : trimmed
     }
 
+    func markConflict() {
+        conflict = true
+        needsLayout = true
+        onHeightChanged?()
+    }
+
     func markCommitted(_ value: String?) {
         base = value ?? ""
+        conflict = false
+        needsLayout = true
+        onHeightChanged?()
+    }
+
+    func syncUneditedValue(_ value: String?) {
+        guard !isDirty else { return }
+        let next = value ?? ""
+        field.stringValue = next
+        base = next
         conflict = false
         needsLayout = true
         onHeightChanged?()

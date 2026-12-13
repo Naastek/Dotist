@@ -285,6 +285,7 @@ final class AstraAuditRegressionTests: XCTestCase {
         NotificationCenter.default.post(name: NSWindow.didResignKeyNotification, object: window)
         try await Task.sleep(for: .milliseconds(380))
 
+        XCTAssertNil(panel.activePointerHoldTimer, "Hold timer must be invalidated on window resignKey")
         XCTAssertNil(panel.drag, "Hold timer must be cancelled on window resignKey before 300ms")
         XCTAssertNil(model.dragId, "Model dragId must remain nil after pre-threshold interruption")
     }
@@ -328,8 +329,11 @@ final class AstraAuditRegressionTests: XCTestCase {
         let (panel, window) = try makePanel(model)
         defer { window.close() }
         panel.reloadListEntries()
-        panel.startDraft(after: t1)
+        // Pre-populate bottom composer so recovery cannot rely on composer being empty.
+        panel.composerText = "Existing bottom draft"
+        panel.composerField.stringValue = "Existing bottom draft"
 
+        panel.startDraft(after: t1)
         let overlong = String(repeating: "文", count: 501)
         panel.draftTitle = overlong
         _ = panel.settleDraftRow(after: t1.id, sealHistory: true)
@@ -340,14 +344,87 @@ final class AstraAuditRegressionTests: XCTestCase {
             try await Task.sleep(for: .milliseconds(20))
         }
         XCTAssertEqual(panel.editingTaskID, t2.id, "New editing session must remain undisturbed")
+        XCTAssertEqual(panel.composerText, "Existing bottom draft", "Non-empty bottom composer must not be clobbered")
         XCTAssertEqual(panel.failedDraftRecovery?.title, overlong, "Failed draft text must be preserved in recovery storage")
-        XCTAssertEqual(panel.composerText, overlong, "Failed draft text must also be preserved in empty composer")
+
+        // An unrelated save completing must not clear the pending failed draft snapshot.
+        panel.addTaskFromComposer()
+        for _ in 0..<50 where !model.tasks.contains(where: { $0.title == "Existing bottom draft" }) {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertEqual(panel.failedDraftRecovery?.title, overlong, "Unrelated save must not discard pending failed draft")
+
+        // Once the competing edit finishes, the failed draft must restore inline for the user.
+        _ = panel.settleEditing(for: t2.id, sealHistory: true)
+        XCTAssertEqual(panel.draftAfterTaskID, t1.id, "Failed draft must restore inline after competing edit ends")
+        XCTAssertEqual(panel.draftTitle, overlong, "Restored inline draft must retain full failed text")
+        XCTAssertNil(panel.failedDraftRecovery, "Recovery snapshot clears once restored into live draft editor")
+    }
+
+    func testGroupDraftFailureRestoresAfterCompetingEditEnds() async throws {
+        let (model, store, _) = try makeModel()
+        let workGroup = try XCTUnwrap(model.groups.first { $0.id == "work" })
+        let otherTask = try store.addTask(title: "Inbox task", category: DotistGroup.inboxID)
+        model.refresh()
+        try await Task.sleep(for: .milliseconds(80))
+
+        let (panel, window) = try makePanel(model)
+        defer { window.close() }
+        panel.reloadListEntries()
+        panel.composerText = "Keep composer"
+        panel.composerField.stringValue = "Keep composer"
+
+        panel.beginGroupDraft(workGroup, after: nil)
+        let overlong = String(repeating: "组", count: 501)
+        panel.groupTitles[workGroup.id] = overlong
+        panel.saveGroupDraft(workGroup, continuing: true)
+        panel.beginEditing(otherTask)
+
+        for _ in 0..<50 where panel.failedDraftRecovery == nil {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertEqual(panel.editingTaskID, otherTask.id)
+        XCTAssertEqual(panel.composerText, "Keep composer")
+        XCTAssertEqual(panel.failedDraftRecovery?.title, overlong)
+
+        panel.cancelEditing()
+        XCTAssertEqual(panel.addingToGroup, workGroup.id, "Failed group draft must restore after competing edit cancels")
+        XCTAssertEqual(panel.groupTitles[workGroup.id], overlong)
+        XCTAssertNil(panel.failedDraftRecovery)
+    }
+
+    func testInFlightDraftSuccessDoesNotClobberNewTaskEditingSession() async throws {
+        let (model, store, _) = try makeModel()
+        let t1 = try store.addTask(title: "Anchor 1", category: "work")
+        let t2 = try store.addTask(title: "Task B", category: "work")
+        model.refresh()
+        try await Task.sleep(for: .milliseconds(80))
+
+        let (panel, window) = try makePanel(model)
+        defer { window.close() }
+        panel.reloadListEntries()
+
+        panel.startDraft(after: t1)
+        panel.draftTitle = "Draft A Valid"
+        panel.saveDraft(after: t1, continueEditing: true)
+        // Before Draft A finishes saving, user switches to edit Task B and types unsaved text.
+        panel.beginEditing(t2)
+        panel.editedTitle = "Unsaved edit on B"
+
+        for _ in 0..<60 where !model.tasks.contains(where: { $0.title == "Draft A Valid" }) {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        try await Task.sleep(for: .milliseconds(40))
+
+        XCTAssertEqual(panel.editingTaskID, t2.id, "Old draft completion must not clear active Task B editor")
+        XCTAssertEqual(panel.editedTitle, "Unsaved edit on B", "Old draft completion must not wipe Task B unsaved text")
+        XCTAssertNil(panel.draftAfterTaskID, "Old draft continueEditing must not open a new draft over Task B")
     }
 
     func testTaskAdjustmentPopoverCommitsShiftedStartAndDueRangeAtomically() async throws {
         let (model, store, _) = try makeModel()
         let task = try store.addTask(title: "Range task", category: "work")
-        _ = try store.setDateRange(task.id, start: "2026-12-01", due: "2026-12-05")
+        let seeded = try store.setDateRange(task.id, start: "2026-12-01", due: "2026-12-05")
         model.refresh()
         try await Task.sleep(for: .milliseconds(80))
 
@@ -372,8 +449,12 @@ final class AstraAuditRegressionTests: XCTestCase {
         startField.stringValue = "2026-12-10"
         dueField.stringValue = "2026-12-15"
 
+        // Press Enter directly inside startField (previously triggered single-field conflict) AND immediately disappear.
+        let handled = startField.delegate?.control?(startField, textView: NSTextView(), doCommandBy: #selector(NSResponder.insertNewline(_:))) ?? false
+        XCTAssertTrue(handled, "Enter in startField must be handled by unified range submit")
         controller.viewWillDisappear()
         controller.viewDidDisappear()
+
         for _ in 0..<50 {
             if let updated = model.tasks.first(where: { $0.id == task.id }),
                updated.startDate == "2026-12-10", updated.dueDate == "2026-12-15" { break }
@@ -382,9 +463,100 @@ final class AstraAuditRegressionTests: XCTestCase {
         let updated = try XCTUnwrap(model.tasks.first { $0.id == task.id })
         XCTAssertEqual(updated.startDate, "2026-12-10", "Shifted startDate must commit atomically with new dueDate")
         XCTAssertEqual(updated.dueDate, "2026-12-15", "Shifted dueDate must commit atomically with new startDate")
+        XCTAssertEqual(updated.revision, seeded.revision + 1, "Shifted range + disappear must perform exactly ONE atomic DB write")
+
+        // A single undo must revert BOTH dates together.
+        model.undoLast()
+        for _ in 0..<50 {
+            if let reverted = model.tasks.first(where: { $0.id == task.id }),
+               reverted.startDate == "2026-12-01", reverted.dueDate == "2026-12-05" { break }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        let reverted = try XCTUnwrap(model.tasks.first { $0.id == task.id })
+        XCTAssertEqual(reverted.startDate, "2026-12-01")
+        XCTAssertEqual(reverted.dueDate, "2026-12-05")
     }
 
-    func testClosingGroupRowsExcludedFromDisplayOrderDuringAnimation() async throws {
+    func testTaskAdjustmentPopoverPreservesConcurrentExternalUpdateToUnmodifiedDate() async throws {
+        let (model, store, _) = try makeModel()
+        let task = try store.addTask(title: "Concurrent date task", category: "work")
+        _ = try store.setDateRange(task.id, start: "2026-12-01", due: "2026-12-05")
+        model.refresh()
+        try await Task.sleep(for: .milliseconds(80))
+
+        let latestTask = try XCTUnwrap(model.tasks.first { $0.id == task.id })
+        let controller = TaskAdjustmentPopoverController(
+            model: model,
+            task: latestTask,
+            previous: nil,
+            next: nil,
+            dismiss: {}
+        )
+        let root = controller.view
+        func allTextFields(in view: NSView) -> [NSTextField] {
+            var list: [NSTextField] = []
+            if let f = view as? NSTextField, f.isEditable { list.append(f) }
+            for sub in view.subviews { list.append(contentsOf: allTextFields(in: sub)) }
+            return list
+        }
+        let fields = allTextFields(in: root)
+        let startField = try XCTUnwrap(fields.first { $0.stringValue == "2026-12-01" })
+        // User edits ONLY startDate; dueField remains untouched.
+        startField.stringValue = "2026-12-02"
+
+        // External write updates dueDate directly in SQLite before model.tasks refreshes.
+        _ = try store.setDueDate(task.id, date: "2026-12-20")
+
+        controller.viewWillDisappear()
+        controller.viewDidDisappear()
+
+        for _ in 0..<50 {
+            if let live = try store.listTasks().first(where: { $0.id == task.id }),
+               live.startDate == "2026-12-02" { break }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        let live = try XCTUnwrap(try store.listTasks().first(where: { $0.id == task.id }))
+        XCTAssertEqual(live.startDate, "2026-12-02", "Edited startDate must be saved")
+        XCTAssertEqual(live.dueDate, "2026-12-20", "Unmodified dueDate must preserve concurrent external update in SQLite")
+    }
+
+    func testTaskAdjustmentPopoverDetectsInTransactionDateConflict() async throws {
+        let (model, store, _) = try makeModel()
+        let task = try store.addTask(title: "Conflict date task", category: "work")
+        _ = try store.setDateRange(task.id, start: "2026-12-01", due: "2026-12-05")
+        model.refresh()
+        try await Task.sleep(for: .milliseconds(80))
+
+        let latestTask = try XCTUnwrap(model.tasks.first { $0.id == task.id })
+        let controller = TaskAdjustmentPopoverController(
+            model: model,
+            task: latestTask,
+            previous: nil,
+            next: nil,
+            dismiss: {}
+        )
+        let root = controller.view
+        func allTextFields(in view: NSView) -> [NSTextField] {
+            var list: [NSTextField] = []
+            if let f = view as? NSTextField, f.isEditable { list.append(f) }
+            for sub in view.subviews { list.append(contentsOf: allTextFields(in: sub)) }
+            return list
+        }
+        let fields = allTextFields(in: root)
+        let startField = try XCTUnwrap(fields.first { $0.stringValue == "2026-12-01" })
+        startField.stringValue = "2026-12-02"
+
+        // External write mutates startDate directly in SQLite without refreshing model.tasks.
+        _ = try store.setStartDate(task.id, date: "2026-12-03")
+
+        _ = startField.delegate?.control?(startField, textView: NSTextView(), doCommandBy: #selector(NSResponder.insertNewline(_:)))
+        try await Task.sleep(for: .milliseconds(150))
+
+        let live = try XCTUnwrap(try store.listTasks().first(where: { $0.id == task.id }))
+        XCTAssertEqual(live.startDate, "2026-12-03", "In-transaction baseline conflict must prevent stale startDate overwrite")
+    }
+
+    func testClosingGroupRowsExcludedFromDisplayOrderAndFocusDuringAnimation() async throws {
         let (model, store, _) = try makeModel()
         let workTask = try store.addTask(title: "Work item", category: "work")
         let inboxTask = try store.addTask(title: "Inbox item", category: DotistGroup.inboxID)
@@ -396,9 +568,21 @@ final class AstraAuditRegressionTests: XCTestCase {
         panel.reloadListEntries()
         XCTAssertTrue(panel.displayOrder.contains(workTask.id))
 
+        var focusRequested = false
+        let sub = panel.selection.row(workTask.id).focusRequest.sink { focusRequested = true }
+        defer { sub.cancel() }
+
         panel.state.setGroupCollapsed(true, id: "work")
-        try await Task.sleep(for: .milliseconds(30))
+        panel.reloadAll()
+        // Verify even while the closing row is still presented as paint-only (expanded == false),
+        // it is excluded from displayOrder and focusTaskRow does not emit focusRequest.
+        if !DotistMotion.shouldReduceMotion {
+            let closingEntry = panel.presentedEntries.first { $0.row?.task.id == workTask.id }
+            XCTAssertEqual(closingEntry?.expanded, false, "Closing row should be in paint-only collapsed state during animation")
+        }
         XCTAssertFalse(panel.displayOrder.contains(workTask.id), "Closing paint-only rows must not stay in keyboard displayOrder")
+        panel.focusTaskRow(workTask.id)
+        XCTAssertFalse(focusRequested, "focusTaskRow must not emit focusRequest for a closing/collapsed row")
         XCTAssertTrue(panel.displayOrder.contains(inboxTask.id))
     }
 }

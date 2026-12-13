@@ -65,9 +65,9 @@ extension MainPanelView {
         filterStripClipView.addSubview(filterStripHoverView)
     }
 
-    private func isToolbarItemActive(_ item: ToolbarItem) -> Bool {
+    private func isToolbarItemActive(_ item: ToolbarItem, filterOpenOverride: Bool? = nil) -> Bool {
         switch item {
-        case .filter: return filterPresentation.isOpen
+        case .filter: return filterOpenOverride ?? filterPresentation.isOpen
         case .completion: return hideCompleted
         case .calendar: return activePopoverKind == .calendar
         default: return false
@@ -292,14 +292,14 @@ extension MainPanelView {
         }
     }
 
-    func updateToolbarVisibility(animated: Bool) {
+    func updateToolbarVisibility(animated: Bool, filterOpenOverride: Bool? = nil) {
         let apply = {
             for item in self.sortableToolbarItems {
                 guard let view = self.toolbarItemViews[item] else { continue }
                 let visible = self.toolbarConfig.visibility(of: item) == .always
                     || self.panelHovered
                     || self.toolbarDrag != nil
-                    || self.isToolbarItemActive(item)
+                    || self.isToolbarItemActive(item, filterOpenOverride: filterOpenOverride)
                 let alpha: CGFloat = visible ? 1 : 0
                 if animated && !DotistMotion.shouldReduceMotion {
                     view.animator().alphaValue = alpha
