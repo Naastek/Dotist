@@ -100,7 +100,9 @@ final class BubbleGroupSelectionTests: XCTestCase {
         XCTAssertNil(view.bubbleContent.group)
         XCTAssertNil(view.bubbleContent.due)
         XCTAssertEqual(view.bubbleContent.remaining, 0)
-        XCTAssertEqual(view.bubbleContent.title, model.groupDisplayName("life"))
+        XCTAssertEqual(view.bubbleContent.title, model.text("没有待办"))
+        XCTAssertNotEqual(view.bubbleContent.title, model.groupDisplayName("life"),
+                          "Empty group hover strip must not repeat the group name beside the filter label")
         XCTAssertEqual(view.filter, [model.groupDisplayName("life")])
     }
 

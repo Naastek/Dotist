@@ -36,8 +36,9 @@ struct BubbleContent {
         }
         task = next
         remaining = open.count
-        // A selected empty group must not borrow the global next task's title.
-        let emptyTitle = groupID.map { model.groupDisplayName($0) } ?? Self.clean(fallbackTitle) ?? model.bubbleTitle
+        // A selected empty group must not borrow the global next task's title,
+        // nor duplicate the group name already shown in the collapsed filter label.
+        let emptyTitle = groupID != nil ? model.text("没有待办") : (Self.clean(fallbackTitle) ?? model.bubbleTitle)
         title = filteredEmpty ? model.text("没有符合筛选的任务") : Self.clean(next?.title) ?? (next == nil ? emptyTitle : model.text("未命名任务"))
         group = next.flatMap { model.group(for: $0) }.flatMap { Self.clean($0.name) }
         due = next?.dueDate.flatMap(Self.clean).flatMap { Self.clean(model.dueLabel($0)) }

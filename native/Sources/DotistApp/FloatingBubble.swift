@@ -142,16 +142,21 @@ final class FloatingBubbleView: FlippedView {
     }
 
     private var textLines: [NSAttributedString] {
-        let title = label(details.title, size: 13, weight: .medium, color: DotistDesign.ink)
-        guard !details.subtitle.isEmpty else { return [title] }
+        let displayTitle = (details.task == nil && filter.contains(details.title))
+            ? model.text("没有待办")
+            : details.title
+        let title = label(displayTitle, size: 13, weight: .medium, color: DotistDesign.ink)
+        let visibleGroup = details.group.flatMap { filter.contains($0) ? nil : $0 }
+        let visibleDue = details.due
+        guard visibleGroup != nil || visibleDue != nil else { return [title] }
         let metadata = NSMutableAttributedString(string: "")
-        if let group = details.group {
+        if let group = visibleGroup {
             metadata.append(label(group, size: 12, weight: .semibold, serif: true, color: DotistDesign.muted))
         }
-        if details.group != nil && details.due != nil {
+        if visibleGroup != nil && visibleDue != nil {
             metadata.append(label(" · ", size: 12, color: DotistDesign.muted))
         }
-        if let due = details.due {
+        if let due = visibleDue {
             metadata.append(label(due, size: 12, color: DotistDesign.muted))
         }
         return [title, metadata]
