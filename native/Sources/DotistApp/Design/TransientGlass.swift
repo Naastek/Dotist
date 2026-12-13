@@ -29,8 +29,18 @@ final class TransientGlassView: NSView {
     var groupColor: DotistGroupColor = .none { didSet { if groupColor != oldValue { updateAppearance() } } }
     var interactive: Bool = false { didSet { if interactive != oldValue { updateAppearance() } } }
     var compact: Bool = false { didSet { if compact != oldValue { updateAppearance() } } }
+    var clearStyle: Bool = false { didSet { if clearStyle != oldValue { updateAppearance() } } }
     var solidOverride: Bool? = nil { didSet { if solidOverride != oldValue { updateAppearance() } } }
     var schemeOverride: DotistColorScheme? = nil { didSet { if schemeOverride != oldValue { updateAppearance() } } }
+    /// Optional content view embedded inside `NSGlassEffectView.contentView` so macOS 27 interactive
+    /// Liquid Glass receives real pointer/focus interaction directly through its native host.
+    var embeddedContentView: NSView? {
+        didSet {
+            guard oldValue !== embeddedContentView else { return }
+            oldValue?.removeFromSuperview()
+            attachEmbeddedContent()
+        }
+    }
     #if DEBUG
     var debugParameters: GlassDebugParameters? = nil { didSet { if debugParameters != oldValue { updateAppearance() } } }
     #endif
@@ -72,8 +82,36 @@ final class TransientGlassView: NSView {
         }
     }
 
-    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        guard embeddedContentView != nil else { return nil }
+        return super.hitTest(point)
+    }
     override func isAccessibilityElement() -> Bool { false }
+
+    private func attachEmbeddedContent() {
+        guard let content = embeddedContentView else {
+            glassView.contentView = nil
+            return
+        }
+        let solid = solidOverride ?? (NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency || DotistDesign.increasedContrast(effectiveAppearance))
+        if solid {
+            if glassView.contentView === content {
+                glassView.contentView = nil
+            }
+            if content.superview !== self {
+                addSubview(content)
+            }
+            content.frame = bounds
+        } else {
+            if content.superview === self {
+                content.removeFromSuperview()
+            }
+            if glassView.contentView !== content {
+                glassView.contentView = content
+            }
+            content.frame = glassView.bounds
+        }
+    }
 
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
@@ -91,6 +129,9 @@ final class TransientGlassView: NSView {
             solidLayer.cornerRadius = clamped
             solidTintLayer.cornerRadius = clamped
             glassView.cornerRadius = clamped
+            if let content = embeddedContentView {
+                content.frame = glassView.isHidden ? bounds : glassView.bounds
+            }
         }
         rimView.cornerRadius = clamped
     }
@@ -135,11 +176,12 @@ final class TransientGlassView: NSView {
                 applyProductionGlass(scheme: scheme, clamped: clamped)
                 #endif
             }
+            attachEmbeddedContent()
         }
     }
 
     private func applyProductionGlass(scheme: DotistColorScheme, clamped: CGFloat) {
-        glassView.style = compact ? .clear : .regular
+        glassView.style = (compact || clearStyle) ? .clear : .regular
         if groupColor == .none {
             glassView.tintColor = nil
         } else {
@@ -147,10 +189,7 @@ final class TransientGlassView: NSView {
             glassView.tintColor = compact ? base.withAlphaComponent(base.alphaComponent * GlassTintMaterial.compactTintScale) : base
         }
         if #available(macOS 27.0, *) {
-            let selector = NSSelectorFromString("setEffectIsInteractive:")
-            if glassView.responds(to: selector) {
-                glassView.setValue(interactive, forKey: "effectIsInteractive")
-            }
+            glassView.effectIsInteractive = interactive
         }
         rimView.isHidden = !compact
         if compact {

@@ -50,12 +50,24 @@ final class DotistColorPaletteView: FlippedView {
     final class ColorSwatchButton: DotistPlainButton {
         let swatchColor: DotistGroupColor
         let isSelectedSwatch: Bool
+        private var noneSymbolView: OpticalSymbolView?
 
         init(color: DotistGroupColor, selected: Bool) {
             self.swatchColor = color
             self.isSelectedSwatch = selected
             super.init(frame: NSRect(x: 0, y: 0, width: 24, height: 24))
             self.title = ""
+            if color == .none {
+                let sym = OpticalSymbolView(name: "circle.slash", size: 13, weight: .light, color: DotistDesign.faint)
+                sym.frame = bounds
+                sym.autoresizingMask = [.width, .height]
+                addSubview(sym)
+                noneSymbolView = sym
+            }
+            onHoverChange = { [weak self] hovering in
+                guard let self else { return }
+                self.noneSymbolView?.tintColor = hovering ? DotistDesign.ink : DotistDesign.faint
+            }
         }
 
         required init?(coder: NSCoder) { nil }
@@ -64,23 +76,17 @@ final class DotistColorPaletteView: FlippedView {
             guard let ctx = NSGraphicsContext.current?.cgContext else { return }
             ctx.saveGState()
             defer { ctx.restoreGState() }
-            let diameter: CGFloat = 16
-            let circleRect = CGRect(x: (bounds.width - diameter) / 2, y: (bounds.height - diameter) / 2, width: diameter, height: diameter)
-            if swatchColor == .none {
-                ctx.setStrokeColor(DotistDesign.resolve(DotistDesign.faint, in: effectiveAppearance))
-                ctx.setLineWidth(1)
-                ctx.strokeEllipse(in: circleRect.insetBy(dx: 0.5, dy: 0.5))
-                ctx.move(to: CGPoint(x: circleRect.minX + 3, y: circleRect.maxY - 3))
-                ctx.addLine(to: CGPoint(x: circleRect.maxX - 3, y: circleRect.minY + 3))
-                ctx.strokePath()
-            } else {
+            if swatchColor != .none {
+                let diameter: CGFloat = 14
+                let circleRect = CGRect(x: (bounds.width - diameter) / 2, y: (bounds.height - diameter) / 2, width: diameter, height: diameter)
                 ctx.setFillColor(DotistDesign.resolve(DotistTheme.swatch(swatchColor), in: effectiveAppearance))
                 ctx.fillEllipse(in: circleRect)
             }
             if isSelectedSwatch {
-                let ringRect = bounds.insetBy(dx: 1, dy: 1)
+                let ringDiameter: CGFloat = 20
+                let ringRect = CGRect(x: (bounds.width - ringDiameter) / 2, y: (bounds.height - ringDiameter) / 2, width: ringDiameter, height: ringDiameter)
                 ctx.setStrokeColor(DotistDesign.resolve(DotistDesign.accent, in: effectiveAppearance))
-                ctx.setLineWidth(2)
+                ctx.setLineWidth(1.75)
                 ctx.strokeEllipse(in: ringRect)
             }
         }
@@ -134,7 +140,9 @@ final class GroupManagerView: FlippedView, NSTextFieldDelegate {
     private let documentView = FlippedView()
     private let addInputContainer = FlippedView()
     private let addInputGlass = TransientGlassView()
+    private let addInputHost = FlippedView()
     private let addInputBorderLayer = CAShapeLayer()
+    private var addInputTrackingArea: NSTrackingArea?
     let addInputField = ComposerTextField()
     private let footerLabel = NSTextField(wrappingLabelWithString: "")
 
@@ -143,6 +151,7 @@ final class GroupManagerView: FlippedView, NSTextFieldDelegate {
     private var renameSaving = false
     private var addingGroup = false
     private var addingFocused = false
+    private var addingHovered = false
     private var rowViews: [GroupRowView] = []
     private var activePopover: NSPopover?
     private var subscriptions: Set<AnyCancellable> = []
@@ -203,6 +212,8 @@ final class GroupManagerView: FlippedView, NSTextFieldDelegate {
         addInputContainer.wantsLayer = true
         addInputGlass.cornerRadius = 12
         addInputGlass.interactive = true
+        addInputGlass.clearStyle = true
+        addInputGlass.embeddedContentView = addInputHost
         addInputContainer.addSubview(addInputGlass)
 
         addInputBorderLayer.fillColor = NSColor.clear.cgColor
@@ -212,8 +223,13 @@ final class GroupManagerView: FlippedView, NSTextFieldDelegate {
         addInputField.rowHeight = 36
         addInputField.delegate = self
         addInputField.setAccessibilityIdentifier("group-manager-add-input")
-        addInputContainer.addSubview(addInputField)
+        addInputHost.addSubview(addInputField)
         documentView.addSubview(addInputContainer)
+
+        let inputArea = NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self, userInfo: ["target": "addInput"])
+        addInputContainer.addTrackingArea(inputArea)
+        addInputTrackingArea = inputArea
+        updateAddInputAppearance(animated: false)
 
         footerLabel.isEditable = false
         footerLabel.isSelectable = false
@@ -345,12 +361,41 @@ final class GroupManagerView: FlippedView, NSTextFieldDelegate {
         }, failed: { [weak self] in self?.addingGroup = false }) { _ = try $0.addGroup(name: value) }
     }
 
-    private func updateAddInputBorder() {
-        let color = addingFocused
-            ? DotistDesign.accent.withAlphaComponent(0.45)
-            : NSColor.clear
-        DotistMotion.animate(duration: 0.15) {
-            self.addInputBorderLayer.strokeColor = DotistDesign.resolve(color, in: self.effectiveAppearance)
+    override func mouseEntered(with event: NSEvent) {
+        if (event.trackingArea?.userInfo?["target"] as? String) == "addInput" {
+            addingHovered = true
+            updateAddInputAppearance(animated: true)
+        } else {
+            super.mouseEntered(with: event)
+        }
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        if (event.trackingArea?.userInfo?["target"] as? String) == "addInput" {
+            addingHovered = false
+            updateAddInputAppearance(animated: true)
+        } else {
+            super.mouseExited(with: event)
+        }
+    }
+
+    private func updateAddInputAppearance(animated: Bool) {
+        let shouldUseClear = !addingFocused && !addingHovered
+        if addInputGlass.clearStyle != shouldUseClear {
+            addInputGlass.clearStyle = shouldUseClear
+        }
+        let strokeColor: CGColor = addingFocused
+            ? DotistDesign.resolve(DotistDesign.accent, opacity: 0.55, in: effectiveAppearance)
+            : addingHovered
+                ? DotistDesign.resolve(DotistDesign.rule, opacity: 0.9, in: effectiveAppearance)
+                : DotistDesign.resolve(DotistDesign.rule, opacity: 0.55, in: effectiveAppearance)
+        let apply = {
+            self.addInputBorderLayer.strokeColor = strokeColor
+        }
+        if animated && !DotistMotion.shouldReduceMotion && window?.isVisible == true {
+            DotistMotion.animate(duration: 0.15, timing: .easeOut, changes: apply)
+        } else {
+            DotistMotion.disableActions(apply)
         }
     }
 
@@ -377,12 +422,14 @@ final class GroupManagerView: FlippedView, NSTextFieldDelegate {
         addInputContainer.frame = CGRect(x: 16, y: y, width: contentW, height: 36)
         addInputGlass.frame = addInputContainer.bounds
         addInputGlass.updateAppearance()
+        addInputHost.frame = addInputContainer.bounds
         DotistMotion.disableActions {
             addInputBorderLayer.frame = addInputContainer.bounds
             addInputBorderLayer.path = DotistContinuousPath.roundedRect(in: addInputContainer.bounds.insetBy(dx: 0.5, dy: 0.5), cornerRadius: 11.5)
         }
         let fieldAlign = CGRect(x: 12, y: 0, width: max(0, contentW - 24), height: 36)
         addInputField.frame = addInputField.frame(forAlignmentRect: fieldAlign)
+        updateAddInputAppearance(animated: false)
         y += 36 + 12
 
         footerLabel.preferredMaxLayoutWidth = contentW
@@ -410,12 +457,12 @@ final class GroupManagerView: FlippedView, NSTextFieldDelegate {
             editor.insertionPointColor = DotistDesign.accent
         }
         addingFocused = true
-        updateAddInputBorder()
+        updateAddInputAppearance(animated: true)
     }
 
     func controlTextDidEndEditing(_ notification: Notification) {
         addingFocused = false
-        updateAddInputBorder()
+        updateAddInputAppearance(animated: true)
     }
 
     func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {

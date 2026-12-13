@@ -251,7 +251,7 @@ class DotistPlainButton: NSButton {
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
         if let trackingArea { removeTrackingArea(trackingArea) }
-        let area = NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect], owner: self, userInfo: nil)
+        let area = NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self, userInfo: nil)
         addTrackingArea(area)
         trackingArea = area
     }
@@ -310,6 +310,14 @@ class DotistPlainButton: NSButton {
     }
 
     private func updatePressedLayer() {
+        let targetAlpha: CGFloat = isPressed ? 0.68 : 1.0
+        if DotistMotion.shouldReduceMotion || window?.isVisible != true {
+            alphaValue = targetAlpha
+        } else {
+            DotistMotion.animate(duration: isPressed ? 0.08 : 0.14, timing: .easeOut) {
+                self.animator().alphaValue = targetAlpha
+            }
+        }
         guard let pressedBackground else { return }
         DotistMotion.disableActions {
             layer?.cornerRadius = pressedCornerRadius
@@ -319,31 +327,43 @@ class DotistPlainButton: NSButton {
     }
 }
 
-/// Pure AppKit horizontal text tab bar (replaces DotistGlassTabs).
-/// Uses typography weight and ink color without pill/capsule backgrounds.
+/// Pure AppKit horizontal text tab bar with animated 2px sliding underline and hover states.
+/// Uses typography weight, ink/accent color, and 2px bottom indicator (no capsule/filled plates).
 @MainActor
 final class DotistTabBarView: FlippedView {
     var options: [(String, String)] = [] { didSet { rebuild() } }
-    var selection: String = "" { didSet { if selection != oldValue { updateSelectionState() } } }
-    var language: String = "en" { didSet { if language != oldValue { updateSelectionState() } } }
+    var selection: String = "" { didSet { if selection != oldValue { updateSelectionState(animated: true) } } }
+    var language: String = "en" { didSet { if language != oldValue { updateSelectionState(animated: false) } } }
+    var accentUnderline: Bool = true { didSet { if accentUnderline != oldValue { updateSelectionState(animated: false) } } }
     var onSelect: ((String) -> Void)?
 
-    private var buttons: [NSButton] = []
+    private var buttons: [DotistTabButton] = []
+    private let indicatorLayer = CALayer()
+    private var hasPositionedIndicator = false
     private var typographyObserver: AnyCancellable?
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
+        wantsLayer = true
         setAccessibilityElement(false)
+        indicatorLayer.cornerRadius = 1
+        layer?.addSublayer(indicatorLayer)
         typographyObserver = DotistTypography.shared.$preferences.dropFirst().sink { [weak self] _ in
-            self?.updateSelectionState()
+            self?.updateSelectionState(animated: false)
         }
     }
 
     required init?(coder: NSCoder) { nil }
 
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateSelectionState(animated: false)
+    }
+
     private func rebuild() {
         buttons.forEach { $0.removeFromSuperview() }
         buttons.removeAll()
+        hasPositionedIndicator = false
         for (index, option) in options.enumerated() {
             let button = DotistTabButton(id: option.0, title: option.1)
             button.tag = index
@@ -355,10 +375,13 @@ final class DotistTabBarView: FlippedView {
             button.onMove = { [weak self] delta in
                 self?.moveSelection(by: delta)
             }
+            button.onHoverChanged = { [weak self] in
+                self?.updateSelectionState(animated: false)
+            }
             addSubview(button)
             buttons.append(button)
         }
-        updateSelectionState()
+        updateSelectionState(animated: false)
         needsLayout = true
         invalidateIntrinsicContentSize()
     }
@@ -372,19 +395,30 @@ final class DotistTabBarView: FlippedView {
         window?.makeFirstResponder(buttons[next])
     }
 
-    private func updateSelectionState() {
+    private func updateSelectionState(animated: Bool = false) {
         for (index, button) in buttons.enumerated() where options.indices.contains(index) {
             let (id, title) = options[index]
             let isSelected = id == selection
             let font = DotistDesign.textFont(13, weight: isSelected ? .medium : .regular, language: language)
             let isFocused = window?.firstResponder === button
-            let color: NSColor = isFocused ? DotistDesign.accent : isSelected ? DotistDesign.ink : DotistDesign.faint
+            let color: NSColor
+            if isFocused {
+                color = DotistDesign.accent
+            } else if isSelected {
+                color = accentUnderline ? DotistDesign.ink : DotistDesign.ink
+            } else if button.isHovered {
+                color = DotistDesign.ink
+            } else {
+                color = DotistDesign.faint
+            }
             button.attributedTitle = NSAttributedString(string: title, attributes: [.font: font, .foregroundColor: color])
             button.setAccessibilitySelected(isSelected)
             button.sizeToFit()
         }
         needsLayout = true
         invalidateIntrinsicContentSize()
+        layout()
+        updateIndicator(animated: animated && hasPositionedIndicator)
     }
 
     override func layout() {
@@ -394,6 +428,33 @@ final class DotistTabBarView: FlippedView {
             let w = ceil(button.intrinsicContentSize.width)
             button.frame = CGRect(x: x, y: (bounds.height - 28) / 2, width: w, height: 28)
             x += w + 16
+        }
+        updateIndicator(animated: false)
+        if !buttons.isEmpty { hasPositionedIndicator = true }
+    }
+
+    private func updateIndicator(animated: Bool) {
+        guard let index = options.firstIndex(where: { $0.0 == selection }), buttons.indices.contains(index) else {
+            DotistMotion.disableActions { indicatorLayer.opacity = 0 }
+            return
+        }
+        let targetBtn = buttons[index]
+        let targetFrame = CGRect(x: targetBtn.frame.minX, y: max(0, bounds.height - 2), width: targetBtn.frame.width, height: 2)
+        let indicatorColor = DotistDesign.resolve(accentUnderline ? DotistDesign.accent : DotistDesign.ink, in: effectiveAppearance)
+        if animated && !DotistMotion.shouldReduceMotion && window?.isVisible == true {
+            CATransaction.begin()
+            CATransaction.setAnimationDuration(0.16)
+            CATransaction.setAnimationTimingFunction(CAMediaTimingFunction(name: .easeOut))
+            indicatorLayer.opacity = 1
+            indicatorLayer.backgroundColor = indicatorColor
+            indicatorLayer.frame = targetFrame
+            CATransaction.commit()
+        } else {
+            DotistMotion.disableActions {
+                indicatorLayer.opacity = 1
+                indicatorLayer.backgroundColor = indicatorColor
+                indicatorLayer.frame = targetFrame
+            }
         }
     }
 
@@ -407,10 +468,14 @@ final class DotistTabBarView: FlippedView {
         let optionID: String
         var onSelect: ((String) -> Void)?
         var onMove: ((Int) -> Void)?
+        var onHoverChanged: (() -> Void)?
+        private(set) var isHovered = false
+        private var trackingArea: NSTrackingArea?
 
         init(id: String, title: String) {
             self.optionID = id
             super.init(frame: .zero)
+            wantsLayer = true
             self.title = title
             isBordered = false
             focusRingType = .none
@@ -422,6 +487,24 @@ final class DotistTabBarView: FlippedView {
         required init?(coder: NSCoder) { nil }
         override var acceptsFirstResponder: Bool { true }
         override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+        override func updateTrackingAreas() {
+            super.updateTrackingAreas()
+            if let trackingArea { removeTrackingArea(trackingArea) }
+            let area = NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self, userInfo: nil)
+            addTrackingArea(area)
+            trackingArea = area
+        }
+
+        override func mouseEntered(with event: NSEvent) {
+            isHovered = true
+            onHoverChanged?()
+        }
+
+        override func mouseExited(with event: NSEvent) {
+            isHovered = false
+            onHoverChanged?()
+        }
 
         @objc private func clicked() {
             window?.makeFirstResponder(self)

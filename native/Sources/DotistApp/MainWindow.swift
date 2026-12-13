@@ -59,7 +59,7 @@ final class MainPanelView: FlippedView {
 
     // MARK: - Panel State
     var panelHovered = false { didSet { if panelHovered != oldValue { updateToolbarVisibility(animated: true) } } }
-    var composerHovered = false { didSet { if composerHovered != oldValue { updateComposerBar() } } }
+    var composerHovered = false { didSet { if composerHovered != oldValue { updateComposerBar(); updateComposerGlassState(animated: true) } } }
     var composerFocused = false { didSet { if composerFocused != oldValue { handleComposerFocusChanged() } } }
     var composerCueVisible = false { didSet { updateComposerCue() } }
     var composerCueGeneration = UUID()
@@ -212,6 +212,7 @@ final class MainPanelView: FlippedView {
 
     var groupManagerView: GroupManagerView?
     var tagManagerView: TagManagerView?
+    var composerGroupMenu: ComposerGroupMenuController?
 
     let autoScrollTimer = OnDemandTimerDriver()
     let toastTimer = OnDemandTimerDriver()

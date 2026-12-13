@@ -22,6 +22,9 @@ final class ViewsWindowView: FlippedView {
 
     private let surfaceView = FloatingSurfaceView()
     private let headerDragHandle = WindowDragHandleView()
+    private let headerRuleLayer = CALayer()
+    private let modeTabGlass = TransientGlassView()
+    private let modeTabHost = FlippedView()
     private let modeTabBar = DotistTabBarView()
     private let scrollView = NSScrollView()
     private let documentView = FlippedView()
@@ -50,13 +53,19 @@ final class ViewsWindowView: FlippedView {
         addSubview(surfaceView)
 
         addSubview(headerDragHandle)
+        layer?.addSublayer(headerRuleLayer)
 
+        modeTabBar.accentUnderline = true
         modeTabBar.onSelect = { [weak self] mode in
             guard let self, self.viewMode != mode else { return }
             self.viewMode = mode
-            self.rebuildContent()
+            self.rebuildContent(animated: true)
         }
-        addSubview(modeTabBar)
+        modeTabGlass.cornerRadius = 10
+        modeTabGlass.interactive = true
+        modeTabGlass.embeddedContentView = modeTabHost
+        modeTabHost.addSubview(modeTabBar)
+        addSubview(modeTabGlass)
 
         scrollView.documentView = documentView
         scrollView.drawsBackground = false
@@ -114,7 +123,7 @@ final class ViewsWindowView: FlippedView {
         guard ["calendar", "board", "gantt"].contains(mode), viewMode != mode else { return }
         viewMode = mode
         modeTabBar.selection = mode
-        rebuildContent()
+        rebuildContent(animated: true)
     }
 
     override func viewDidMoveToWindow() {
@@ -133,11 +142,26 @@ final class ViewsWindowView: FlippedView {
         super.layout()
         surfaceView.frame = bounds
         headerDragHandle.frame = CGRect(x: 0, y: 0, width: bounds.width, height: 48)
+        DotistMotion.disableActions {
+            headerRuleLayer.frame = CGRect(x: 16, y: 47.5, width: max(0, bounds.width - 32), height: 0.5)
+            headerRuleLayer.backgroundColor = DotistDesign.resolve(DotistDesign.rule, opacity: 0.55, in: effectiveAppearance)
+        }
 
         let tabSize = modeTabBar.intrinsicContentSize
+        let glassPadX: CGFloat = 14
+        let glassW = tabSize.width + glassPadX * 2
+        let glassH: CGFloat = 34
+        modeTabGlass.frame = CGRect(
+            x: max(88, bounds.width - 20 - glassW),
+            y: (48 - glassH) / 2,
+            width: glassW,
+            height: glassH
+        )
+        modeTabGlass.updateAppearance()
+        modeTabHost.frame = modeTabGlass.bounds
         modeTabBar.frame = CGRect(
-            x: max(88, bounds.width - 20 - tabSize.width),
-            y: (48 - tabSize.height) / 2,
+            x: glassPadX,
+            y: (glassH - tabSize.height) / 2,
             width: tabSize.width,
             height: tabSize.height
         )
@@ -182,7 +206,7 @@ final class ViewsWindowView: FlippedView {
     private func choose(_ date: Date) {
         selectedDate = date
         visibleMonth = startOfMonth(date)
-        rebuildContent()
+        rebuildContent(animated: true)
     }
 
     private func movePeriod(_ direction: Int) {
@@ -191,7 +215,7 @@ final class ViewsWindowView: FlippedView {
         case "week": choose(day(selectedDate, direction * 7))
         default:
             visibleMonth = calendar.date(byAdding: .month, value: direction, to: startOfMonth(visibleMonth))!
-            rebuildContent()
+            rebuildContent(animated: true)
         }
     }
 
@@ -200,7 +224,7 @@ final class ViewsWindowView: FlippedView {
         selectedDate = target
         visibleMonth = startOfMonth(target)
         keyboardDate = target.dotistDay
-        rebuildContent()
+        rebuildContent(animated: true)
     }
 
     private func dateText(_ date: Date, format: String) -> String {
@@ -219,7 +243,15 @@ final class ViewsWindowView: FlippedView {
 
     // MARK: - Content Builder
 
-    private func rebuildContent() {
+    private func rebuildContent(animated: Bool = false) {
+        if animated && !DotistMotion.shouldReduceMotion && window?.isVisible == true {
+            scrollView.contentView.wantsLayer = true
+            let transition = CATransition()
+            transition.type = .fade
+            transition.duration = 0.16
+            transition.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            scrollView.contentView.layer?.add(transition, forKey: "viewsContentTransition")
+        }
         let savedScroll = scrollView.contentView.bounds.origin
         contentStack?.removeFromSuperview()
 
@@ -328,23 +360,41 @@ final class ViewsWindowView: FlippedView {
             root.addSubview(unscheduled)
             y += unscheduled.frame.height
         } else {
-            let agendaW: CGFloat = 260
-            let gridW = max(320, width - agendaW - 24)
+            let agendaW: CGFloat = 276
+            let gridW = max(320, width - agendaW - 20)
             let grid = buildCalendarGrid(width: gridW)
             grid.frame.origin = CGPoint(x: 0, y: y)
             root.addSubview(grid)
 
-            let side = FlippedView()
-            let selectedAgenda = buildSelectedAgenda(width: agendaW)
-            selectedAgenda.frame.origin = .zero
-            side.addSubview(selectedAgenda)
-            let unscheduled = buildUnscheduledSection(width: agendaW)
-            unscheduled.frame.origin = CGPoint(x: 0, y: selectedAgenda.frame.maxY + 12)
-            side.addSubview(unscheduled)
-            side.frame = CGRect(x: gridW + 24, y: y, width: agendaW, height: unscheduled.frame.maxY)
-            root.addSubview(side)
+            let sidePad: CGFloat = 16
+            let innerAgendaW = agendaW - sidePad * 2
+            let sideContainer = FlippedView()
+            let sideGlass = TransientGlassView()
+            sideGlass.cornerRadius = 12
+            let sideContent = FlippedView()
+            sideGlass.embeddedContentView = sideContent
 
-            y += max(grid.frame.height, side.frame.height)
+            let selectedAgenda = buildSelectedAgenda(width: innerAgendaW)
+            selectedAgenda.frame.origin = CGPoint(x: sidePad, y: sidePad)
+            sideContent.addSubview(selectedAgenda)
+
+            let sideDivider = RuleLineView(horizontal: true, alpha: 0.65)
+            sideDivider.frame = CGRect(x: sidePad, y: selectedAgenda.frame.maxY + 12, width: innerAgendaW, height: 0.5)
+            sideContent.addSubview(sideDivider)
+
+            let unscheduled = buildUnscheduledSection(width: innerAgendaW)
+            unscheduled.frame.origin = CGPoint(x: sidePad, y: sideDivider.frame.maxY + 10)
+            sideContent.addSubview(unscheduled)
+
+            let sideH = max(grid.frame.height, unscheduled.frame.maxY + sidePad)
+            sideContainer.frame = CGRect(x: gridW + 20, y: y, width: agendaW, height: sideH)
+            sideGlass.frame = sideContainer.bounds
+            sideContent.frame = sideGlass.bounds
+            sideGlass.updateAppearance()
+            sideContainer.addSubview(sideGlass)
+            root.addSubview(sideContainer)
+
+            y += max(grid.frame.height, sideContainer.frame.height)
         }
 
         root.frame = CGRect(x: 0, y: 0, width: width, height: y)
@@ -356,6 +406,7 @@ final class ViewsWindowView: FlippedView {
         var x: CGFloat = 0
 
         let scaleTabs = DotistTabBarView()
+        scaleTabs.accentUnderline = false
         scaleTabs.language = model.language
         scaleTabs.options = [("day", model.text("日")), ("week", model.text("周")), ("month", model.text("月"))]
         scaleTabs.selection = scale
@@ -365,29 +416,47 @@ final class ViewsWindowView: FlippedView {
                 self.selectedDate = self.startOfMonth(self.visibleMonth)
             }
             self.scale = value
-            self.rebuildContent()
+            self.rebuildContent(animated: true)
         }
         let stSize = scaleTabs.intrinsicContentSize
-        scaleTabs.frame = CGRect(x: x, y: 0, width: stSize.width, height: 28)
+        scaleTabs.frame = CGRect(x: x, y: 1, width: stSize.width, height: 28)
         bar.addSubview(scaleTabs)
-        x += stSize.width + 12
+        x += stSize.width + 14
 
+        let divider = RuleLineView(horizontal: false, alpha: 0.7)
+        divider.frame = CGRect(x: x, y: 8, width: 0.5, height: 14)
+        bar.addSubview(divider)
+        x += 14
+
+        let periodGlass = TransientGlassView()
+        periodGlass.cornerRadius = 8
+        periodGlass.interactive = true
+        let periodHost = FlippedView()
+        periodGlass.embeddedContentView = periodHost
+
+        var px: CGFloat = 4
         let prev = makeNavIconButton(symbol: "chevron.left", label: model.text("上一段")) { [weak self] in self?.movePeriod(-1) }
-        prev.frame = CGRect(x: x, y: 0, width: 28, height: 28)
-        bar.addSubview(prev)
-        x += 34
+        prev.frame = CGRect(x: px, y: 1, width: 26, height: 28)
+        periodHost.addSubview(prev)
+        px += 28
 
         let today = makeActionTextButton(title: model.text("今天")) { [weak self] in self?.choose(Date()) }
-        today.frame = CGRect(x: x, y: 0, width: today.frame.width, height: 28)
-        bar.addSubview(today)
-        x += today.frame.width + 6
+        today.frame = CGRect(x: px, y: 1, width: today.frame.width, height: 28)
+        periodHost.addSubview(today)
+        px += today.frame.width + 2
 
         let next = makeNavIconButton(symbol: "chevron.right", label: model.text("下一段")) { [weak self] in self?.movePeriod(1) }
-        next.frame = CGRect(x: x, y: 0, width: 28, height: 28)
-        bar.addSubview(next)
-        x += 28
+        next.frame = CGRect(x: px, y: 1, width: 26, height: 28)
+        periodHost.addSubview(next)
+        px += 30
 
-        bar.frame = CGRect(x: 0, y: 0, width: x, height: 28)
+        periodGlass.frame = CGRect(x: x, y: 0, width: px, height: 30)
+        periodHost.frame = periodGlass.bounds
+        periodGlass.updateAppearance()
+        bar.addSubview(periodGlass)
+        x += px
+
+        bar.frame = CGRect(x: 0, y: 0, width: x, height: 30)
         return bar
     }
 
@@ -514,7 +583,7 @@ final class ViewsWindowView: FlippedView {
         let isSelected = dateKey == selectedDate.dotistDay
         let inMonth = calendar.isDate(date, equalTo: visibleMonth, toGranularity: .month)
 
-        let cell = CalendarDropZoneView(model: model, dateKey: dateKey, showTrailingRule: false, showTopRule: true)
+        let cell = CalendarDropZoneView(model: model, dateKey: dateKey, showTrailingRule: false, showTopRule: true, isSelected: isSelected)
         cell.onTap = { [weak self] in
             self?.keyboardDate = dateKey
             self?.choose(date)
@@ -531,12 +600,23 @@ final class ViewsWindowView: FlippedView {
             self?.choose(date)
         }
         dayBtn.setAccessibilitySelected(isSelected)
-        let dayColor = isToday ? DotistDesign.accent : inMonth ? DotistDesign.ink : DotistDesign.faint
+        if isToday {
+            dayBtn.layer?.cornerRadius = 11
+            dayBtn.layer?.borderWidth = 1.5
+            dayBtn.layer?.borderColor = DotistDesign.resolve(DotistDesign.accent, in: effectiveAppearance)
+        } else if isSelected {
+            let underline = CALayer()
+            underline.frame = CGRect(x: 5, y: 21, width: 16, height: 2)
+            underline.cornerRadius = 1
+            underline.backgroundColor = DotistDesign.resolve(DotistDesign.accent, in: effectiveAppearance)
+            dayBtn.layer?.addSublayer(underline)
+        }
+        let dayColor = isToday ? DotistDesign.accent : isSelected ? DotistDesign.ink : inMonth ? DotistDesign.ink : DotistDesign.faint
         let dayLbl = makeLabel("\(calendar.component(.day, from: date))", size: 12, weight: isToday || isSelected ? .semibold : .regular, color: dayColor)
         dayLbl.alignment = .center
-        dayLbl.frame = CGRect(x: 0, y: 4, width: 26, height: 18)
+        dayLbl.frame = CGRect(x: 0, y: 3, width: 26, height: 18)
         dayBtn.addSubview(dayLbl)
-        dayBtn.frame = CGRect(x: 4, y: 6, width: 26, height: 24)
+        dayBtn.frame = CGRect(x: 5, y: 6, width: 26, height: 22)
         cell.addSubview(dayBtn)
 
         var y: CGFloat = 32
@@ -633,7 +713,7 @@ final class ViewsWindowView: FlippedView {
         toggleBtn.onAction = { [weak self] in
             guard let self else { return }
             self.showUnscheduled.toggle()
-            self.rebuildContent()
+            self.rebuildContent(animated: true)
         }
         let chevron = OpticalSymbolView()
         chevron.configure(name: showUnscheduled ? "chevron.down" : "chevron.right", size: 9, weight: .semibold, color: DotistDesign.ink)
@@ -715,35 +795,42 @@ final class ViewsWindowView: FlippedView {
     private func buildBoardColumn(status: TaskStatus, label: String, symbol: String, width: CGFloat) -> BoardDropColumnView {
         let values = model.ordered(model.tasks.filter { $0.parentId == nil && $0.status == status })
         let col = BoardDropColumnView(model: model, status: status)
+        let pad: CGFloat = 12
+        let innerW = max(120, width - pad * 2)
+
+        let laneGlass = TransientGlassView()
+        laneGlass.cornerRadius = 12
+        laneGlass.autoresizingMask = [.width, .height]
+        col.addSubview(laneGlass)
 
         let sym = OpticalSymbolView()
-        sym.configure(name: symbol, size: 11, weight: .regular, color: DotistDesign.ink)
-        sym.frame = CGRect(x: 0, y: 5, width: 14, height: 16)
+        sym.configure(name: symbol, size: 11, weight: .regular, color: status == .doing ? DotistDesign.accent : DotistDesign.muted)
+        sym.frame = CGRect(x: pad, y: pad + 5, width: 14, height: 16)
         col.addSubview(sym)
 
         let title = OpticalTextView()
-        title.configure(title: model.text(label), size: 16, weight: .medium, serif: false, language: model.language, color: DotistDesign.ink)
+        title.configure(title: model.text(label), size: 15, weight: .semibold, serif: false, language: model.language, color: DotistDesign.ink)
         let titleSize = title.intrinsicContentSize
-        title.frame = CGRect(x: 20, y: 0, width: ceil(titleSize.width), height: ceil(titleSize.height))
+        title.frame = CGRect(x: pad + 20, y: pad, width: ceil(titleSize.width), height: ceil(titleSize.height))
         col.addSubview(title)
 
         let count = OpticalTextView()
-        count.configure(title: "\(values.count)", size: 12, weight: .regular, serif: false, language: model.language, color: DotistDesign.muted)
+        count.configure(title: "\(values.count)", size: 12, weight: .medium, serif: false, language: model.language, color: DotistDesign.muted)
         let countSize = count.intrinsicContentSize
-        count.frame = CGRect(x: width - ceil(countSize.width), y: 4, width: ceil(countSize.width), height: ceil(countSize.height))
+        count.frame = CGRect(x: width - pad - ceil(countSize.width), y: pad + 4, width: ceil(countSize.width), height: ceil(countSize.height))
         col.addSubview(count)
 
-        let headerH = max(24, ceil(titleSize.height)) + 12
-        let rule = RuleLineView(horizontal: true, alpha: 1.0)
-        rule.frame = CGRect(x: 0, y: headerH - 1, width: width, height: 1)
+        let headerH = pad + max(24, ceil(titleSize.height)) + 10
+        let rule = RuleLineView(horizontal: true, alpha: 0.65)
+        rule.frame = CGRect(x: pad, y: headerH - 0.5, width: innerW, height: 0.5)
         col.addSubview(rule)
 
-        var y = headerH + 8
+        var y = headerH + 10
         if values.isEmpty {
             let empty = makeLabel(model.text("暂无任务"), size: 12, color: DotistDesign.muted)
             empty.alignment = .center
             let bandH: CGFloat = 64
-            empty.frame = CGRect(x: 0, y: y + (bandH - 18) / 2, width: width, height: 18)
+            empty.frame = CGRect(x: pad, y: y + (bandH - 18) / 2, width: innerW, height: 18)
             col.addSubview(empty)
             y += bandH
         }
@@ -753,14 +840,16 @@ final class ViewsWindowView: FlippedView {
                 previous: idx > 0 ? values[idx - 1].id : nil,
                 next: idx + 1 < values.count ? values[idx + 1].id : nil,
                 scope: "board",
-                width: width
+                width: innerW
             )
-            card.frame.origin = CGPoint(x: 0, y: y)
+            card.frame.origin = CGPoint(x: pad, y: y)
             col.addSubview(card)
             y += card.frame.height + 8
         }
 
-        col.frame = CGRect(x: 0, y: 0, width: width, height: max(400, y))
+        col.frame = CGRect(x: 0, y: 0, width: width, height: max(400, y + pad))
+        laneGlass.frame = col.bounds
+        laneGlass.updateAppearance()
         return col
     }
 
@@ -810,12 +899,13 @@ final class ViewsWindowView: FlippedView {
         root.addSubview(sortLabel)
 
         let sortTabs = DotistTabBarView()
+        sortTabs.accentUnderline = false
         sortTabs.language = model.language
         sortTabs.options = [("manual", model.text("手动排序")), ("grouped", model.text("按分组"))]
         sortTabs.selection = grouped ? "grouped" : "manual"
         sortTabs.onSelect = { [weak self] mode in
             self?.grouped = (mode == "grouped")
-            self?.rebuildContent()
+            self?.rebuildContent(animated: true)
         }
         let stSize = sortTabs.intrinsicContentSize
         sortTabs.frame = CGRect(x: sortLabel.frame.maxX + 12, y: y, width: stSize.width, height: 28)
@@ -856,7 +946,7 @@ final class ViewsWindowView: FlippedView {
                     guard let self else { return }
                     if self.collapsedGroups.contains(group.id) { self.collapsedGroups.remove(group.id) }
                     else { self.collapsedGroups.insert(group.id) }
-                    self.rebuildContent()
+                    self.rebuildContent(animated: true)
                 }
                 toggleBtn.frame = CGRect(x: 0, y: 0, width: labelColW, height: 38)
 
@@ -936,45 +1026,64 @@ final class ViewsWindowView: FlippedView {
         var x: CGFloat = 0
 
         let scaleTabs = DotistTabBarView()
+        scaleTabs.accentUnderline = false
         scaleTabs.language = model.language
         scaleTabs.options = [("week", model.text("周")), ("month", model.text("月"))]
         scaleTabs.selection = ganttScale
         scaleTabs.onSelect = { [weak self] value in
             self?.ganttScale = value
-            self?.rebuildContent()
+            self?.rebuildContent(animated: true)
         }
         let stSize = scaleTabs.intrinsicContentSize
-        scaleTabs.frame = CGRect(x: x, y: 0, width: stSize.width, height: 28)
+        scaleTabs.frame = CGRect(x: x, y: 1, width: stSize.width, height: 28)
         bar.addSubview(scaleTabs)
-        x += stSize.width + 12
+        x += stSize.width + 14
 
+        let divider = RuleLineView(horizontal: false, alpha: 0.7)
+        divider.frame = CGRect(x: x, y: 8, width: 0.5, height: 14)
+        bar.addSubview(divider)
+        x += 14
+
+        let periodGlass = TransientGlassView()
+        periodGlass.cornerRadius = 8
+        periodGlass.interactive = true
+        let periodHost = FlippedView()
+        periodGlass.embeddedContentView = periodHost
+
+        var px: CGFloat = 4
         let prev = makeNavIconButton(symbol: "chevron.left", label: model.text("上一段")) { [weak self] in
             guard let self else { return }
             self.ganttAnchor = self.ganttScale == "week" ? self.day(self.ganttAnchor, -7) : self.calendar.date(byAdding: .month, value: -1, to: self.ganttAnchor)!
-            self.rebuildContent()
+            self.rebuildContent(animated: true)
         }
-        prev.frame = CGRect(x: x, y: 0, width: 28, height: 28)
-        bar.addSubview(prev)
-        x += 34
+        prev.frame = CGRect(x: px, y: 1, width: 26, height: 28)
+        periodHost.addSubview(prev)
+        px += 28
 
         let today = makeActionTextButton(title: model.text("今天")) { [weak self] in
             self?.ganttAnchor = Date()
-            self?.rebuildContent()
+            self?.rebuildContent(animated: true)
         }
-        today.frame = CGRect(x: x, y: 0, width: today.frame.width, height: 28)
-        bar.addSubview(today)
-        x += today.frame.width + 6
+        today.frame = CGRect(x: px, y: 1, width: today.frame.width, height: 28)
+        periodHost.addSubview(today)
+        px += today.frame.width + 2
 
         let next = makeNavIconButton(symbol: "chevron.right", label: model.text("下一段")) { [weak self] in
             guard let self else { return }
             self.ganttAnchor = self.ganttScale == "week" ? self.day(self.ganttAnchor, 7) : self.calendar.date(byAdding: .month, value: 1, to: self.ganttAnchor)!
-            self.rebuildContent()
+            self.rebuildContent(animated: true)
         }
-        next.frame = CGRect(x: x, y: 0, width: 28, height: 28)
-        bar.addSubview(next)
-        x += 28
+        next.frame = CGRect(x: px, y: 1, width: 26, height: 28)
+        periodHost.addSubview(next)
+        px += 30
 
-        bar.frame = CGRect(x: 0, y: 0, width: x, height: 28)
+        periodGlass.frame = CGRect(x: x, y: 0, width: px, height: 30)
+        periodHost.frame = periodGlass.bounds
+        periodGlass.updateAppearance()
+        bar.addSubview(periodGlass)
+        x += px
+
+        bar.frame = CGRect(x: 0, y: 0, width: x, height: 30)
         return bar
     }
 
@@ -1214,18 +1323,26 @@ private final class CalendarDropZoneView: FlippedView {
     private let dateKey: String
     private let showTrailingRule: Bool
     private let showTopRule: Bool
+    private let isSelected: Bool
     private let ruleLayer = CALayer()
+    private let highlightLayer = CALayer()
+    private var tracking: NSTrackingArea?
+    private var hovered = false
 
     var onTap: (() -> Void)?
     var onMoveDate: ((Int) -> Void)?
 
-    init(model: AppModel, dateKey: String, showTrailingRule: Bool, showTopRule: Bool) {
+    init(model: AppModel, dateKey: String, showTrailingRule: Bool, showTopRule: Bool, isSelected: Bool = false) {
         self.model = model
         self.dateKey = dateKey
         self.showTrailingRule = showTrailingRule
         self.showTopRule = showTopRule
+        self.isSelected = isSelected
         super.init(frame: .zero)
         wantsLayer = true
+        highlightLayer.cornerRadius = 8
+        highlightLayer.cornerCurve = .continuous
+        layer?.addSublayer(highlightLayer)
         if showTrailingRule || showTopRule {
             layer?.addSublayer(ruleLayer)
         }
@@ -1234,6 +1351,24 @@ private final class CalendarDropZoneView: FlippedView {
 
     required init?(coder: NSCoder) { nil }
     override var acceptsFirstResponder: Bool { true }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let tracking { removeTrackingArea(tracking) }
+        let area = NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self, userInfo: nil)
+        addTrackingArea(area)
+        tracking = area
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        hovered = true
+        updateHighlight(animated: true)
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        hovered = false
+        updateHighlight(animated: true)
+    }
 
     override func mouseDown(with event: NSEvent) {
         window?.makeFirstResponder(self)
@@ -1253,11 +1388,38 @@ private final class CalendarDropZoneView: FlippedView {
     override func layout() {
         super.layout()
         updateRule()
+        updateHighlight(animated: false)
     }
 
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
         updateRule()
+        updateHighlight(animated: false)
+    }
+
+    private func updateHighlight(animated: Bool) {
+        let color: CGColor
+        if isSelected {
+            color = DotistDesign.resolve(DotistDesign.accent, opacity: hovered ? 0.11 : 0.075, in: effectiveAppearance)
+        } else if hovered {
+            color = DotistDesign.resolve(DotistDesign.rule, opacity: 0.45, in: effectiveAppearance)
+        } else {
+            color = NSColor.clear.cgColor
+        }
+        let targetFrame = bounds.insetBy(dx: 2, dy: 2)
+        if animated && !DotistMotion.shouldReduceMotion {
+            CATransaction.begin()
+            CATransaction.setAnimationDuration(0.14)
+            CATransaction.setAnimationTimingFunction(CAMediaTimingFunction(name: .easeOut))
+            highlightLayer.frame = targetFrame
+            highlightLayer.backgroundColor = color
+            CATransaction.commit()
+        } else {
+            DotistMotion.disableActions {
+                highlightLayer.frame = targetFrame
+                highlightLayer.backgroundColor = color
+            }
+        }
     }
 
     private func updateRule() {
@@ -1267,7 +1429,11 @@ private final class CalendarDropZoneView: FlippedView {
                 ruleLayer.backgroundColor = DotistDesign.resolve(DotistDesign.rule, opacity: 0.55, in: effectiveAppearance)
             } else if showTopRule {
                 ruleLayer.frame = CGRect(x: 0, y: 0, width: bounds.width, height: 0.5)
-                ruleLayer.backgroundColor = DotistDesign.resolve(DotistDesign.rule, in: effectiveAppearance)
+                ruleLayer.backgroundColor = DotistDesign.resolve(
+                    isSelected ? DotistDesign.accent : DotistDesign.rule,
+                    opacity: isSelected ? 0.55 : 0.75,
+                    in: effectiveAppearance
+                )
             }
         }
     }
@@ -1457,11 +1623,13 @@ private final class ViewTaskCardView: ViewReorderDropZoneView {
 
     override func mouseEntered(with event: NSEvent) {
         hovered = true
+        updateSurface(animated: true)
         updateAdjustmentTint()
     }
 
     override func mouseExited(with event: NSEvent) {
         hovered = false
+        updateSurface(animated: true)
         updateAdjustmentTint()
     }
 
@@ -1515,17 +1683,39 @@ private final class ViewTaskCardView: ViewReorderDropZoneView {
         updateAdjustmentTint()
     }
 
-    private func updateSurface() {
-        DotistMotion.disableActions {
-            layer?.cornerRadius = calendarColumn ? 6 : 8
-            layer?.cornerCurve = .continuous
-            if compact {
-                layer?.backgroundColor = NSColor.clear.cgColor
-            } else if calendarColumn {
-                layer?.backgroundColor = DotistDesign.resolve(DotistDesign.muted.withAlphaComponent(0.07), in: effectiveAppearance)
-            } else {
-                layer?.backgroundColor = DotistDesign.resolve(DotistDesign.surface, in: effectiveAppearance)
-            }
+    private func updateSurface(animated: Bool = false) {
+        let isDark = effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+        let bgColor: CGColor
+        let borderColor: CGColor
+        let borderWidth: CGFloat
+        if compact {
+            bgColor = NSColor.clear.cgColor
+            borderColor = NSColor.clear.cgColor
+            borderWidth = 0
+        } else if calendarColumn {
+            bgColor = DotistDesign.resolve(DotistDesign.muted, opacity: hovered ? 0.13 : 0.08, in: effectiveAppearance)
+            borderColor = NSColor.white.withAlphaComponent(isDark ? (hovered ? 0.14 : 0.08) : (hovered ? 0.55 : 0.35)).cgColor
+            borderWidth = 0.5
+        } else {
+            bgColor = DotistDesign.resolve(DotistDesign.surface, opacity: hovered ? 1.0 : 0.88, in: effectiveAppearance)
+            borderColor = NSColor.white.withAlphaComponent(isDark ? (hovered ? 0.18 : 0.10) : (hovered ? 0.65 : 0.42)).cgColor
+            borderWidth = 0.5
+        }
+        let apply = {
+            self.layer?.cornerRadius = self.calendarColumn ? 6 : 8
+            self.layer?.cornerCurve = .continuous
+            self.layer?.backgroundColor = bgColor
+            self.layer?.borderWidth = borderWidth
+            self.layer?.borderColor = borderColor
+        }
+        if animated && !DotistMotion.shouldReduceMotion {
+            CATransaction.begin()
+            CATransaction.setAnimationDuration(0.14)
+            CATransaction.setAnimationTimingFunction(CAMediaTimingFunction(name: .easeOut))
+            apply()
+            CATransaction.commit()
+        } else {
+            DotistMotion.disableActions(apply)
         }
     }
 

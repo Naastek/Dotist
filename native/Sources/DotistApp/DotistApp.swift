@@ -701,7 +701,9 @@ final class DotistDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, N
         }
         NSApp.setActivationPolicy(.regular)
         viewsWindow?.level = panel.level
-        viewsWindow?.makeKeyAndOrderFront(nil)
+        if let win = viewsWindow {
+            presentWindowWithEntrance(win)
+        }
         viewsShadow?.synchronize()
         viewsWindow?.makeFirstResponder(nil)
         NSApp.activate(ignoringOtherApps: true)
@@ -761,8 +763,47 @@ final class DotistDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, N
             window.center()
             settingsWindow = window
         }
-        settingsWindow?.makeKeyAndOrderFront(nil)
+        if let win = settingsWindow {
+            presentWindowWithEntrance(win)
+        }
         NSApp.activate(ignoringOtherApps: true)
+    }
+
+    private func presentWindowWithEntrance(_ window: NSWindow) {
+        let wasVisible = window.isVisible
+        guard !wasVisible, !DotistMotion.shouldReduceMotion else {
+            window.alphaValue = 1
+            window.makeKeyAndOrderFront(nil)
+            return
+        }
+        window.alphaValue = 0
+        if let content = window.contentView {
+            content.wantsLayer = true
+            let b = content.bounds
+            let scale: CGFloat = 0.975
+            var start = CATransform3DIdentity
+            start = CATransform3DTranslate(start, b.midX, b.midY, 0)
+            start = CATransform3DScale(start, scale, scale, 1)
+            start = CATransform3DTranslate(start, -b.midX, -b.midY, 0)
+            DotistMotion.disableActions {
+                content.layer?.transform = start
+            }
+        }
+        window.makeKeyAndOrderFront(nil)
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = 0.18
+            ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            window.animator().alphaValue = 1
+            if let layer = window.contentView?.layer {
+                let anim = CABasicAnimation(keyPath: "transform")
+                anim.fromValue = layer.transform
+                anim.toValue = CATransform3DIdentity
+                anim.duration = 0.18
+                anim.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                layer.transform = CATransform3DIdentity
+                layer.add(anim, forKey: "windowEntranceScale")
+            }
+        }
     }
 
     private func installAppKitContent(_ content: NSView, in window: NSWindow) {
