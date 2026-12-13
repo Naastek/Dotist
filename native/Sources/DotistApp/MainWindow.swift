@@ -98,6 +98,17 @@ final class MainPanelView: FlippedView {
     var editHeight: CGFloat = 32
     var editClickWindowPoint: CGPoint?
     var pendingEdit: DotistTask?
+    struct FailedDraftSnapshot {
+        let anchorID: String?
+        let groupID: String?
+        let title: String
+        let parentID: String?
+        let plan: TaskPlanScope?
+        let height: CGFloat
+    }
+    var failedDraftRecovery: FailedDraftSnapshot?
+    var tagPopupVisibilityToken = 0
+    var toastVisibilityToken = 0
 
     var manageGroups = false { didSet { if manageGroups != oldValue { updateManagerOverlay() } } }
     var manageTags = false { didSet { if manageTags != oldValue { updateManagerOverlay() } } }
@@ -513,7 +524,7 @@ final class MainPanelView: FlippedView {
             self.filterStripHoverView.enabled = open
             self.contentClickObserver.enabled = open
             self.composerClickObserver.enabled = open
-            self.updateToolbarButtonStates()
+            self.updateToolbarButtonStates(filterOpenOverride: open)
             self.needsLayout = true
         }.store(in: &subscriptions)
 

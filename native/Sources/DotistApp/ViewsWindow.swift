@@ -1897,18 +1897,42 @@ final class TaskAdjustmentPopoverController: NSViewController, NSTextFieldDelega
 
     private func commitPendingChanges() {
         commitEditedTitle()
-        startField.commitPendingInput()
-        dueField.commitPendingInput()
+        commitPendingDateRange()
+    }
+
+    private func commitPendingDateRange() {
+        let startDirty = startField.isDirty
+        let dueDirty = dueField.isDirty
+        guard startDirty || dueDirty else { return }
+        if startField.hasConflict || dueField.hasConflict { return }
+        let startVal = startField.requestedValue
+        let dueVal = dueField.requestedValue
+        let taskID = task.id
+        model.change(completed: { [weak self] in
+            self?.startField.markCommitted(startVal)
+            self?.dueField.markCommitted(dueVal)
+        }) { store in
+            _ = try store.setDateRange(taskID, start: startVal, due: dueVal)
+        }
     }
 
     private func commitEditedTitle() {
         let trimmed = titleField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, trimmed != savedTitleBaseline else { return }
         let taskID = task.id
-        let latestTitle = model.tasks.first(where: { $0.id == taskID })?.title ?? savedTitleBaseline
-        guard latestTitle == savedTitleBaseline || trimmed == latestTitle else { return }
-        savedTitleBaseline = trimmed
-        model.change { _ = try $0.patchTask(id: taskID, title: trimmed) }
+        let expectedBaseline = savedTitleBaseline
+        let latestTitle = model.tasks.first(where: { $0.id == taskID })?.title ?? expectedBaseline
+        guard latestTitle == expectedBaseline || trimmed == latestTitle else { return }
+        var committed = false
+        model.change(completed: { [weak self] in
+            if committed { self?.savedTitleBaseline = trimmed }
+        }) { store in
+            // Verify live SQLite title inside the write transaction to prevent overwriting external concurrent writes.
+            let live = try store.listTasks().first(where: { $0.id == taskID })
+            guard live == nil || live?.title == expectedBaseline || live?.title == trimmed else { return }
+            _ = try store.patchTask(id: taskID, title: trimmed)
+            committed = true
+        }
     }
 
     @objc private func statusChanged() {
@@ -2060,6 +2084,27 @@ private final class TaskDateFieldView: FlippedView, NSTextFieldDelegate {
             return true
         }
         return false
+    }
+
+    var isDirty: Bool {
+        field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines) != base
+    }
+
+    var hasConflict: Bool {
+        let requested = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        return current != base && requested != current
+    }
+
+    var requestedValue: String? {
+        let trimmed = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
+    func markCommitted(_ value: String?) {
+        base = value ?? ""
+        conflict = false
+        needsLayout = true
+        onHeightChanged?()
     }
 
     func commitPendingInput() {

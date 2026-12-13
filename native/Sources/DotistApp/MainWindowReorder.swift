@@ -95,9 +95,11 @@ extension MainPanelView {
             return
         }
         guard let task, !hold.suppressesClick else { return }
-        let currentInPanel = convert(windowPoint, from: nil)
-        if let rowFrame = rowFrames.first(where: { $0.task.id == task.id })?.frame,
-           rowFrame.insetBy(dx: -16, dy: -2).contains(currentInPanel) {
+        let ptInTable = taskTableView.convert(windowPoint, from: nil)
+        let hitRowIndex = taskTableView.row(at: ptInTable)
+        if presentedEntries.indices.contains(hitRowIndex),
+           presentedEntries[hitRowIndex].expanded,
+           presentedEntries[hitRowIndex].row?.task.id == task.id {
             clickRow(task, edit: true, clickWindowPoint: startWindowPoint)
         }
     }

@@ -95,8 +95,8 @@ final class TaskRowCellView: NSTableCellView {
     required init?(coder: NSCoder) { nil }
 
     override var isFlipped: Bool { true }
-    override var acceptsFirstResponder: Bool { true }
-    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override var acceptsFirstResponder: Bool { !paintOnly }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { !paintOnly }
     override var mouseDownCanMoveWindow: Bool { false }
 
     override func hitTest(_ point: NSPoint) -> NSView? {
@@ -543,7 +543,7 @@ final class TaskRowCellView: NSTableCellView {
     }
 
     override func keyDown(with event: NSEvent) {
-        guard let panel, let rowInfo, panel.editingTaskID == nil else {
+        guard !paintOnly, let panel, let rowInfo, panel.editingTaskID == nil else {
             super.keyDown(with: event)
             return
         }
@@ -887,7 +887,7 @@ extension MainPanelView {
     var displayOrder: [String] {
         var seen: Set<String> = []
         return presentedEntries.compactMap { entry in
-            guard let id = entry.row?.task.id, seen.insert(id).inserted else { return nil }
+            guard entry.expanded, let id = entry.row?.task.id, seen.insert(id).inserted else { return nil }
             return id
         }
     }
@@ -911,7 +911,7 @@ extension MainPanelView {
 
     func focusTaskRow(_ id: String) {
         selection.row(id).focusRequest.send()
-        guard let idx = presentedEntries.firstIndex(where: { $0.row?.task.id == id }) else { return }
+        guard let idx = presentedEntries.firstIndex(where: { $0.expanded && $0.row?.task.id == id }) else { return }
         taskTableView.scrollRowToVisible(idx)
         taskScrollView.layoutSubtreeIfNeeded()
         taskTableView.layoutSubtreeIfNeeded()

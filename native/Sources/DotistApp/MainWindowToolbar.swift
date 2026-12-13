@@ -264,7 +264,8 @@ extension MainPanelView {
         }
     }
 
-    func updateToolbarButtonStates() {
+    func updateToolbarButtonStates(filterOpenOverride: Bool? = nil) {
+        let isFilterOpen = filterOpenOverride ?? filterPresentation.isOpen
         for (item, view) in toolbarItemViews {
             guard let btn = view as? ToolbarIconButton else { continue }
             let label = model.text(toolbarLabelKey(for: item))
@@ -277,7 +278,7 @@ extension MainPanelView {
             }
             switch item {
             case .filter:
-                let active = state.dateFilterActive || filterPresentation.isOpen
+                let active = state.dateFilterActive || isFilterOpen
                 btn.iconColor = active ? DotistDesign.accent : DotistDesign.muted
                 btn.setAccessibilityValue(currentScopeLabel)
             case .completion:

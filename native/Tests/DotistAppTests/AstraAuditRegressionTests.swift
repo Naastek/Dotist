@@ -265,4 +265,140 @@ final class AstraAuditRegressionTests: XCTestCase {
         let pickerAfter = try XCTUnwrap(findSegmented(in: settings))
         XCTAssertEqual(pickerAfter.selectedSegment, 1, "Unrelated task mutation must not reset MCP client choice")
     }
+
+    // MARK: - Second-pass Astra audit blockers
+
+    func testHoldTimerCancelledWhenWindowResignsKeyBeforeThreshold() async throws {
+        let (model, store, _) = try makeModel()
+        let task = try store.addTask(title: "Hold target", category: "work")
+        model.refresh()
+        try await Task.sleep(for: .milliseconds(80))
+
+        let (panel, window) = try makePanel(model)
+        defer { window.close() }
+        panel.reloadListEntries()
+        let row = try XCTUnwrap(panel.rowFrames.first { $0.task.id == task.id })
+        let pt = panel.convert(CGPoint(x: row.frame.midX, y: row.frame.midY), to: nil)
+
+        panel.beginRowPointerDown(task: task, windowPoint: pt)
+        try await Task.sleep(for: .milliseconds(50))
+        NotificationCenter.default.post(name: NSWindow.didResignKeyNotification, object: window)
+        try await Task.sleep(for: .milliseconds(380))
+
+        XCTAssertNil(panel.drag, "Hold timer must be cancelled on window resignKey before 300ms")
+        XCTAssertNil(model.dragId, "Model dragId must remain nil after pre-threshold interruption")
+    }
+
+    func testClickToEditWorksAfterScrollingLongList() async throws {
+        let (model, store, _) = try makeModel()
+        var tasks: [DotistTask] = []
+        for i in 0..<35 {
+            tasks.append(try store.addTask(title: "Scroll item \(i)", category: "work"))
+        }
+        model.refresh()
+        try await Task.sleep(for: .milliseconds(100))
+
+        let (panel, window) = try makePanel(model)
+        defer { window.close() }
+        panel.reloadListEntries()
+        panel.layoutSubtreeIfNeeded()
+
+        let target = tasks[28]
+        panel.scrollToTaskID(target.id)
+        panel.taskScrollView.layoutSubtreeIfNeeded()
+        panel.taskTableView.layoutSubtreeIfNeeded()
+
+        let rowIdx = try XCTUnwrap(panel.presentedEntries.firstIndex(where: { $0.row?.task.id == target.id }))
+        let rectInTable = panel.taskTableView.rect(ofRow: rowIdx)
+        let ptInWindow = panel.taskTableView.convert(CGPoint(x: rectInTable.midX, y: rectInTable.midY), to: nil)
+
+        panel.beginRowPointerDown(task: target, windowPoint: ptInWindow)
+        panel.handleRowPointerUp(windowPoint: ptInWindow)
+
+        XCTAssertEqual(panel.editingTaskID, target.id, "Clicking a scrolled row must still enter inline edit mode")
+    }
+
+    func testDraftFailurePreservesTextEvenWhenSwitchingToAnotherTask() async throws {
+        let (model, store, _) = try makeModel()
+        let t1 = try store.addTask(title: "Anchor 1", category: "work")
+        let t2 = try store.addTask(title: "Other task", category: "work")
+        model.refresh()
+        try await Task.sleep(for: .milliseconds(80))
+
+        let (panel, window) = try makePanel(model)
+        defer { window.close() }
+        panel.reloadListEntries()
+        panel.startDraft(after: t1)
+
+        let overlong = String(repeating: "文", count: 501)
+        panel.draftTitle = overlong
+        _ = panel.settleDraftRow(after: t1.id, sealHistory: true)
+        // User immediately clicks another task to edit before the async failure returns.
+        panel.beginEditing(t2)
+
+        for _ in 0..<50 where panel.failedDraftRecovery == nil {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertEqual(panel.editingTaskID, t2.id, "New editing session must remain undisturbed")
+        XCTAssertEqual(panel.failedDraftRecovery?.title, overlong, "Failed draft text must be preserved in recovery storage")
+        XCTAssertEqual(panel.composerText, overlong, "Failed draft text must also be preserved in empty composer")
+    }
+
+    func testTaskAdjustmentPopoverCommitsShiftedStartAndDueRangeAtomically() async throws {
+        let (model, store, _) = try makeModel()
+        let task = try store.addTask(title: "Range task", category: "work")
+        _ = try store.setDateRange(task.id, start: "2026-12-01", due: "2026-12-05")
+        model.refresh()
+        try await Task.sleep(for: .milliseconds(80))
+
+        let latestTask = try XCTUnwrap(model.tasks.first { $0.id == task.id })
+        let controller = TaskAdjustmentPopoverController(
+            model: model,
+            task: latestTask,
+            previous: nil,
+            next: nil,
+            dismiss: {}
+        )
+        let root = controller.view
+        func allTextFields(in view: NSView) -> [NSTextField] {
+            var list: [NSTextField] = []
+            if let f = view as? NSTextField, f.isEditable { list.append(f) }
+            for sub in view.subviews { list.append(contentsOf: allTextFields(in: sub)) }
+            return list
+        }
+        let fields = allTextFields(in: root)
+        let startField = try XCTUnwrap(fields.first { $0.stringValue == "2026-12-01" })
+        let dueField = try XCTUnwrap(fields.first { $0.stringValue == "2026-12-05" })
+        startField.stringValue = "2026-12-10"
+        dueField.stringValue = "2026-12-15"
+
+        controller.viewWillDisappear()
+        controller.viewDidDisappear()
+        for _ in 0..<50 {
+            if let updated = model.tasks.first(where: { $0.id == task.id }),
+               updated.startDate == "2026-12-10", updated.dueDate == "2026-12-15" { break }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        let updated = try XCTUnwrap(model.tasks.first { $0.id == task.id })
+        XCTAssertEqual(updated.startDate, "2026-12-10", "Shifted startDate must commit atomically with new dueDate")
+        XCTAssertEqual(updated.dueDate, "2026-12-15", "Shifted dueDate must commit atomically with new startDate")
+    }
+
+    func testClosingGroupRowsExcludedFromDisplayOrderDuringAnimation() async throws {
+        let (model, store, _) = try makeModel()
+        let workTask = try store.addTask(title: "Work item", category: "work")
+        let inboxTask = try store.addTask(title: "Inbox item", category: DotistGroup.inboxID)
+        model.refresh()
+        try await Task.sleep(for: .milliseconds(80))
+
+        let (panel, window) = try makePanel(model)
+        defer { window.close() }
+        panel.reloadListEntries()
+        XCTAssertTrue(panel.displayOrder.contains(workTask.id))
+
+        panel.state.setGroupCollapsed(true, id: "work")
+        try await Task.sleep(for: .milliseconds(30))
+        XCTAssertFalse(panel.displayOrder.contains(workTask.id), "Closing paint-only rows must not stay in keyboard displayOrder")
+        XCTAssertTrue(panel.displayOrder.contains(inboxTask.id))
+    }
 }

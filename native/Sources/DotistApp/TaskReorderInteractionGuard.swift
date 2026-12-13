@@ -51,7 +51,7 @@ final class TaskReorderInteractionGuardView: NSView {
     }
 
     private func handleSessionInterrupted() {
-        if dragging { cancel() }
+        cancel()
         restoreWindowMovement()
     }
 

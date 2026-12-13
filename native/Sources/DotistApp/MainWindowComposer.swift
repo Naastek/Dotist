@@ -319,11 +319,13 @@ extension MainPanelView: NSTextFieldDelegate {
         let suggestions = tagSuggestions
         guard !suggestions.isEmpty && !tagSuggestionsDismissed && composerFocused else {
             if !tagSuggestionsPopup.isHidden {
+                tagPopupVisibilityToken += 1
+                let token = tagPopupVisibilityToken
                 if !DotistMotion.shouldReduceMotion && window?.isVisible == true {
                     DotistMotion.animate(duration: 0.14, timing: .easeOut, changes: {
                         self.tagSuggestionsPopup.animator().alphaValue = 0
                     }, completion: { [weak self] in
-                        guard let self, self.tagSuggestionsPopup.alphaValue < 0.01 else { return }
+                        guard let self, self.tagPopupVisibilityToken == token else { return }
                         self.tagSuggestionsPopup.isHidden = true
                     })
                 } else {
@@ -333,11 +335,11 @@ extension MainPanelView: NSTextFieldDelegate {
             }
             return
         }
-        let wasHidden = tagSuggestionsPopup.isHidden
+        tagPopupVisibilityToken += 1
+        let wasHidden = tagSuggestionsPopup.isHidden || tagSuggestionsPopup.alphaValue < 0.99
         tagSuggestionsPopup.isHidden = false
         if wasHidden {
             if !DotistMotion.shouldReduceMotion && window?.isVisible == true {
-                tagSuggestionsPopup.alphaValue = 0
                 DotistMotion.animate(duration: 0.14, timing: .easeOut) {
                     self.tagSuggestionsPopup.animator().alphaValue = 1
                 }
@@ -396,11 +398,13 @@ extension MainPanelView: NSTextFieldDelegate {
         toastTimer.setActive(active, every: 0.1)
         if !active {
             if !toastContainer.isHidden {
+                toastVisibilityToken += 1
+                let token = toastVisibilityToken
                 if !DotistMotion.shouldReduceMotion && window?.isVisible == true {
                     DotistMotion.animate(duration: 0.15, timing: .easeOut, changes: {
                         self.toastContainer.animator().alphaValue = 0
                     }, completion: { [weak self] in
-                        guard let self, self.toastContainer.alphaValue < 0.01 else { return }
+                        guard let self, self.toastVisibilityToken == token else { return }
                         self.toastContainer.isHidden = true
                     })
                 } else {
@@ -410,11 +414,11 @@ extension MainPanelView: NSTextFieldDelegate {
             }
             return
         }
-        let wasHidden = toastContainer.isHidden
+        toastVisibilityToken += 1
+        let wasHidden = toastContainer.isHidden || toastContainer.alphaValue < 0.99
         toastContainer.isHidden = false
         if wasHidden {
             if !DotistMotion.shouldReduceMotion && window?.isVisible == true {
-                toastContainer.alphaValue = 0
                 DotistMotion.animate(duration: 0.15, timing: .easeOut) {
                     self.toastContainer.animator().alphaValue = 1
                 }
@@ -539,17 +543,24 @@ extension MainPanelView: NSTextFieldDelegate {
 
     func saveGroupDraft(_ group: DotistGroup, continuing: Bool) {
         guard addingToGroup == group.id, !groupSubmitting else { return }
-        guard let title = TaskDraftFlow.titleToSave(groupTitles[group.id] ?? "") else { clearInputs(); reloadListEntries(); return }
+        let rawTitle = groupTitles[group.id] ?? ""
+        guard let title = TaskDraftFlow.titleToSave(rawTitle) else { clearInputs(); reloadListEntries(); return }
         groupSubmitting = true
+        let snapshot = FailedDraftSnapshot(anchorID: nil, groupID: group.id, title: rawTitle, parentID: nil, plan: nil, height: 32)
         var created: DotistTask?
         model.change(completed: { [weak self] in
             guard let self else { return }
             self.groupSubmitting = false
+            self.failedDraftRecovery = nil
             guard self.addingToGroup == group.id else { return }
             self.clearInputs()
             if continuing, let created { self.startDraft(after: created) }
             else { self.reloadListEntries() }
-        }, failed: { [weak self] in self?.groupSubmitting = false }) {
+        }, failed: { [weak self] in
+            guard let self else { return }
+            self.groupSubmitting = false
+            self.preserveFailedDraft(snapshot)
+        }) {
             created = try $0.addTask(title: title, category: group.id)
         }
     }
@@ -585,29 +596,54 @@ extension MainPanelView: NSTextFieldDelegate {
         return false
     }
 
+    private func preserveFailedDraft(_ snapshot: FailedDraftSnapshot) {
+        failedDraftRecovery = snapshot
+        if draftAfterTaskID == nil && editingTaskID == nil && addingToGroup == nil {
+            restoreDraftSnapshot(snapshot)
+            failedDraftRecovery = nil
+        } else if composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            composerText = snapshot.title
+            composerField.stringValue = snapshot.title
+            updateComposerBar()
+        }
+    }
+
+    private func restoreDraftSnapshot(_ snapshot: FailedDraftSnapshot) {
+        if let anchorID = snapshot.anchorID {
+            draftAfterTaskID = anchorID
+            draftTitle = snapshot.title
+            draftParentID = snapshot.parentID
+            draftPlan = snapshot.plan
+            draftHeight = snapshot.height
+            reloadListEntries()
+        } else if let groupID = snapshot.groupID {
+            addingToGroup = groupID
+            groupTitles[groupID] = snapshot.title
+            reloadListEntries()
+        }
+    }
+
     @discardableResult
     func settleDraftRow(after anchorID: String, sealHistory: Bool = true) -> Bool {
         guard draftAfterTaskID == anchorID else { return false }
-        let alreadySaving = draftSaving
+        if draftSaving {
+            // Keep draft recovery path alive while in-flight Return save finishes; do not discard input.
+            return false
+        }
         let rawDraft = draftTitle
         let titleToSave = TaskDraftFlow.titleToSave(rawDraft)
         let parent = draftParentID
         let plan = draftPlan
         let savedHeight = draftHeight
         let task = model.tasks.first(where: { $0.id == anchorID })
+        let snapshot = FailedDraftSnapshot(anchorID: anchorID, groupID: nil, title: rawDraft, parentID: parent, plan: plan, height: savedHeight)
         clearDraft()
         reloadListEntries()
-        if !alreadySaving, let task, let titleToSave {
-            model.change(sealHistory: sealHistory, failed: { [weak self] in
-                guard let self else { return }
-                if self.draftAfterTaskID == nil && self.editingTaskID == nil && self.addingToGroup == nil {
-                    self.draftAfterTaskID = anchorID
-                    self.draftTitle = rawDraft
-                    self.draftParentID = parent
-                    self.draftPlan = plan
-                    self.draftHeight = savedHeight
-                    self.reloadListEntries()
-                }
+        if let task, let titleToSave {
+            model.change(sealHistory: sealHistory, completed: { [weak self] in
+                if self?.failedDraftRecovery?.title == rawDraft { self?.failedDraftRecovery = nil }
+            }, failed: { [weak self] in
+                self?.preserveFailedDraft(snapshot)
             }) { store in
                 let newTask = try store.addTask(title: titleToSave, category: task.category, parentId: parent,
                                                 dueDate: plan == nil ? task.dueDate : nil, plan: plan)
@@ -624,20 +660,21 @@ extension MainPanelView: NSTextFieldDelegate {
     @discardableResult
     func settleGroupDraft(for groupID: String, sealHistory: Bool = true) -> Bool {
         guard addingToGroup == groupID else { return false }
-        let alreadySaving = groupSubmitting
+        if groupSubmitting {
+            // Keep group draft intact while in-flight Return save completes.
+            return false
+        }
         let rawTitle = groupTitles[groupID] ?? ""
         let titleToSave = TaskDraftFlow.titleToSave(rawTitle)
+        let snapshot = FailedDraftSnapshot(anchorID: nil, groupID: groupID, title: rawTitle, parentID: nil, plan: nil, height: 32)
         addingToGroup = nil
         groupTitles.removeValue(forKey: groupID)
         reloadListEntries()
-        if !alreadySaving, let titleToSave, model.groups.contains(where: { $0.id == groupID }) {
-            model.change(sealHistory: sealHistory, failed: { [weak self] in
-                guard let self else { return }
-                if self.addingToGroup == nil && self.editingTaskID == nil && self.draftAfterTaskID == nil {
-                    self.addingToGroup = groupID
-                    self.groupTitles[groupID] = rawTitle
-                    self.reloadListEntries()
-                }
+        if let titleToSave, model.groups.contains(where: { $0.id == groupID }) {
+            model.change(sealHistory: sealHistory, completed: { [weak self] in
+                if self?.failedDraftRecovery?.title == rawTitle { self?.failedDraftRecovery = nil }
+            }, failed: { [weak self] in
+                self?.preserveFailedDraft(snapshot)
             }) { _ = try $0.addTask(title: titleToSave, category: groupID) }
             return true
         }
@@ -725,14 +762,18 @@ extension MainPanelView: NSTextFieldDelegate {
 
     func saveDraft(after task: DotistTask, continueEditing: Bool) {
         guard draftAfterTaskID == task.id, !draftSaving else { return }
-        guard let title = TaskDraftFlow.titleToSave(draftTitle) else { clearDraft(); reloadListEntries(); return }
+        let rawDraft = draftTitle
+        guard let title = TaskDraftFlow.titleToSave(rawDraft) else { clearDraft(); reloadListEntries(); return }
         draftSaving = true
         let parent = draftParentID
         let plan = draftPlan
+        let savedHeight = draftHeight
+        let snapshot = FailedDraftSnapshot(anchorID: task.id, groupID: nil, title: rawDraft, parentID: parent, plan: plan, height: savedHeight)
         var created: DotistTask?
         model.change(completed: { [weak self] in
             guard let self else { return }
             self.draftSaving = false
+            self.failedDraftRecovery = nil
             guard self.draftAfterTaskID == task.id else { return }
             self.clearDraft()
             if continueEditing, let created { self.startDraft(after: created) }
@@ -740,6 +781,7 @@ extension MainPanelView: NSTextFieldDelegate {
         }, failed: { [weak self] in
             guard let self else { return }
             self.draftSaving = false
+            self.preserveFailedDraft(snapshot)
             self.showNotice(self.model.error ?? self.model.text("无法保存任务"))
             self.model.error = nil
         }) { store in

@@ -173,6 +173,14 @@ final class SettingsWindowView: FlippedView {
             }
             .store(in: &cancellables)
 
+        model.$error
+            .dropFirst()
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                self?.needsLayout = true
+            }
+            .store(in: &cancellables)
+
         updater.objectWillChange
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in
@@ -425,6 +433,10 @@ final class SettingsWindowView: FlippedView {
     private var emphasized: String? { searchFeedback.emphasized }
 
     private func rebuildDetail(preserveScroll: Bool) {
+        if shortcutRecordingActive {
+            pendingSyncAfterRecording = true
+            return
+        }
         let savedY = detailScrollView.contentView.bounds.origin.y
         detailDocument.subviews.forEach { $0.removeFromSuperview() }
         anchorViews.removeAll(keepingCapacity: true)

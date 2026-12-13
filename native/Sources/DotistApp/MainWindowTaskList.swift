@@ -499,6 +499,8 @@ extension MainPanelView: NSTableViewDataSource, NSTableViewDelegate {
 
     @objc private func handleTaskScrollBoundsChanged() {
         syncEmptyStateFrame()
+        refreshCachedFramesFromTable()
+        updateGuardRowFrames()
     }
 
     func syncEmptyStateFrame() {
