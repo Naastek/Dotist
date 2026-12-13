@@ -1904,6 +1904,7 @@ final class TaskAdjustmentPopoverController: NSViewController, NSTextFieldDelega
     }
 
     private var dateRangeCommitInFlight = false
+    private var inFlightDateRequest: (start: String?, due: String?)?
     private var pendingDateRangeRetry = false
     private var titleCommitInFlight: String?
 
@@ -1930,15 +1931,18 @@ final class TaskAdjustmentPopoverController: NSViewController, NSTextFieldDelega
         let requestedDue = dueField.requestedValue
 
         dateRangeCommitInFlight = true
+        inFlightDateRequest = (start: requestedStart, due: requestedDue)
         var resolvedStart: String? = startBase
         var resolvedDue: String? = dueBase
         var startConflicted = false
         var dueConflicted = false
         var didCommit = false
 
-        model.change(completed: { [weak self] in
-            guard let self else { return }
+        // Keep controller alive only across the active async SQLite write so a retry queued
+        // right before dismiss() is never dropped on deallocation; closure is released immediately after.
+        model.change(completed: {
             self.dateRangeCommitInFlight = false
+            self.inFlightDateRequest = nil
             if startConflicted { self.startField.markConflict() }
             if dueConflicted { self.dueField.markConflict() }
             if didCommit {
@@ -1953,10 +1957,17 @@ final class TaskAdjustmentPopoverController: NSViewController, NSTextFieldDelega
                     self.commitPendingDateRange()
                 }
             }
-        }, failed: { [weak self] in
-            guard let self else { return }
+        }, failed: {
+            let failedRequest = self.inFlightDateRequest
+            self.inFlightDateRequest = nil
             self.dateRangeCommitInFlight = false
+            let shouldRetry = self.pendingDateRangeRetry
             self.pendingDateRangeRetry = false
+            if shouldRetry,
+               self.startField.isDirty || self.dueField.isDirty,
+               (self.startField.requestedValue != failedRequest?.start || self.dueField.requestedValue != failedRequest?.due) {
+                self.commitPendingDateRange()
+            }
         }) { store in
             // Read live dates inside the write transaction so unmodified fields preserve
             // external concurrent updates, while modified fields verify baseline conflict atomically.
@@ -2177,6 +2188,8 @@ private final class TaskDateFieldView: FlippedView, NSTextFieldDelegate {
 
     func markConflict() {
         conflict = true
+        conflictLabel.isHidden = false
+        useLatestButton.isHidden = false
         needsLayout = true
         onHeightChanged?()
     }

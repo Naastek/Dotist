@@ -554,13 +554,16 @@ extension MainPanelView: NSTextFieldDelegate {
         guard addingToGroup == group.id, !groupSubmitting else { return }
         let rawTitle = groupTitles[group.id] ?? ""
         guard let title = TaskDraftFlow.titleToSave(rawTitle) else { clearInputs(); reloadListEntries(); return }
-        groupSubmitting = true
         let sessionToken = draftSessionToken
-        let snapshot = FailedDraftSnapshot(anchorID: nil, groupID: group.id, title: rawTitle, parentID: nil, plan: nil, height: 32)
+        savingGroupDraftSessionToken = sessionToken
+        let snapshot = FailedDraftSnapshot(sessionToken: sessionToken, anchorID: nil, groupID: group.id, title: rawTitle, parentID: nil, plan: nil, height: 32)
         var created: DotistTask?
         model.change(completed: { [weak self] in
             guard let self else { return }
-            self.groupSubmitting = false
+            if self.savingGroupDraftSessionToken == sessionToken {
+                self.savingGroupDraftSessionToken = nil
+            }
+            self.failedDraftRecoveryQueue.removeAll { $0.sessionToken == sessionToken }
             guard self.addingToGroup == group.id,
                   self.editingTaskID == nil,
                   self.draftAfterTaskID == nil,
@@ -570,7 +573,9 @@ extension MainPanelView: NSTextFieldDelegate {
             else { self.reloadListEntries() }
         }, failed: { [weak self] in
             guard let self else { return }
-            self.groupSubmitting = false
+            if self.savingGroupDraftSessionToken == sessionToken {
+                self.savingGroupDraftSessionToken = nil
+            }
             self.preserveFailedDraft(snapshot)
             self.showNotice(self.model.error ?? self.model.text("无法保存任务"))
             self.model.error = nil
@@ -623,18 +628,24 @@ extension MainPanelView: NSTextFieldDelegate {
     }
 
     private func preserveFailedDraft(_ snapshot: FailedDraftSnapshot) {
+        // If this exact draft session is still open on screen, the user's text is already live in place;
+        // do not enqueue a duplicate recovery copy that could resurrect after the user fixes & saves it.
+        if snapshot.sessionToken == draftSessionToken {
+            if let anchorID = snapshot.anchorID, draftAfterTaskID == anchorID { return }
+            if let groupID = snapshot.groupID, addingToGroup == groupID { return }
+        }
         if draftAfterTaskID == nil && editingTaskID == nil && addingToGroup == nil {
-            failedDraftRecovery = nil
             restoreDraftSnapshot(snapshot)
             return
         }
-        failedDraftRecovery = snapshot
+        failedDraftRecoveryQueue.removeAll { $0.sessionToken == snapshot.sessionToken }
+        failedDraftRecoveryQueue.append(snapshot)
     }
 
     func restorePendingFailedDraftIfIdle() {
         guard draftAfterTaskID == nil && editingTaskID == nil && addingToGroup == nil,
-              let snapshot = failedDraftRecovery else { return }
-        failedDraftRecovery = nil
+              !failedDraftRecoveryQueue.isEmpty else { return }
+        let snapshot = failedDraftRecoveryQueue.removeFirst()
         restoreDraftSnapshot(snapshot)
     }
 
@@ -672,11 +683,14 @@ extension MainPanelView: NSTextFieldDelegate {
         let plan = draftPlan
         let savedHeight = draftHeight
         let task = model.tasks.first(where: { $0.id == anchorID })
-        let snapshot = FailedDraftSnapshot(anchorID: anchorID, groupID: nil, title: rawDraft, parentID: parent, plan: plan, height: savedHeight)
+        let sessionToken = draftSessionToken
+        let snapshot = FailedDraftSnapshot(sessionToken: sessionToken, anchorID: anchorID, groupID: nil, title: rawDraft, parentID: parent, plan: plan, height: savedHeight)
         clearDraft()
         reloadListEntries()
         if let task, let titleToSave {
-            model.change(sealHistory: sealHistory, failed: { [weak self] in
+            model.change(sealHistory: sealHistory, completed: { [weak self] in
+                self?.failedDraftRecoveryQueue.removeAll { $0.sessionToken == sessionToken }
+            }, failed: { [weak self] in
                 self?.preserveFailedDraft(snapshot)
             }) { store in
                 let newTask = try store.addTask(title: titleToSave, category: task.category, parentId: parent,
@@ -700,12 +714,15 @@ extension MainPanelView: NSTextFieldDelegate {
         }
         let rawTitle = groupTitles[groupID] ?? ""
         let titleToSave = TaskDraftFlow.titleToSave(rawTitle)
-        let snapshot = FailedDraftSnapshot(anchorID: nil, groupID: groupID, title: rawTitle, parentID: nil, plan: nil, height: 32)
+        let sessionToken = draftSessionToken
+        let snapshot = FailedDraftSnapshot(sessionToken: sessionToken, anchorID: nil, groupID: groupID, title: rawTitle, parentID: nil, plan: nil, height: 32)
         addingToGroup = nil
         groupTitles.removeValue(forKey: groupID)
         reloadListEntries()
         if let titleToSave, model.groups.contains(where: { $0.id == groupID }) {
-            model.change(sealHistory: sealHistory, failed: { [weak self] in
+            model.change(sealHistory: sealHistory, completed: { [weak self] in
+                self?.failedDraftRecoveryQueue.removeAll { $0.sessionToken == sessionToken }
+            }, failed: { [weak self] in
                 self?.preserveFailedDraft(snapshot)
             }) { _ = try $0.addTask(title: titleToSave, category: groupID) }
             return true
@@ -797,16 +814,19 @@ extension MainPanelView: NSTextFieldDelegate {
         guard draftAfterTaskID == task.id, !draftSaving else { return }
         let rawDraft = draftTitle
         guard let title = TaskDraftFlow.titleToSave(rawDraft) else { clearDraft(); reloadListEntries(); return }
-        draftSaving = true
         let sessionToken = draftSessionToken
+        savingDraftSessionToken = sessionToken
         let parent = draftParentID
         let plan = draftPlan
         let savedHeight = draftHeight
-        let snapshot = FailedDraftSnapshot(anchorID: task.id, groupID: nil, title: rawDraft, parentID: parent, plan: plan, height: savedHeight)
+        let snapshot = FailedDraftSnapshot(sessionToken: sessionToken, anchorID: task.id, groupID: nil, title: rawDraft, parentID: parent, plan: plan, height: savedHeight)
         var created: DotistTask?
         model.change(completed: { [weak self] in
             guard let self else { return }
-            self.draftSaving = false
+            if self.savingDraftSessionToken == sessionToken {
+                self.savingDraftSessionToken = nil
+            }
+            self.failedDraftRecoveryQueue.removeAll { $0.sessionToken == sessionToken }
             guard self.draftAfterTaskID == task.id,
                   self.editingTaskID == nil,
                   self.addingToGroup == nil,
@@ -816,7 +836,9 @@ extension MainPanelView: NSTextFieldDelegate {
             else { self.reloadListEntries() }
         }, failed: { [weak self] in
             guard let self else { return }
-            self.draftSaving = false
+            if self.savingDraftSessionToken == sessionToken {
+                self.savingDraftSessionToken = nil
+            }
             self.preserveFailedDraft(snapshot)
             self.showNotice(self.model.error ?? self.model.text("无法保存任务"))
             self.model.error = nil

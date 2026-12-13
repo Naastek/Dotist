@@ -352,6 +352,7 @@ final class AstraAuditRegressionTests: XCTestCase {
         for _ in 0..<50 where !model.tasks.contains(where: { $0.title == "Existing bottom draft" }) {
             try await Task.sleep(for: .milliseconds(20))
         }
+        XCTAssertTrue(model.tasks.contains(where: { $0.title == "Existing bottom draft" }), "Unrelated bottom composer save must succeed")
         XCTAssertEqual(panel.failedDraftRecovery?.title, overlong, "Unrelated save must not discard pending failed draft")
 
         // Once the competing edit finishes, the failed draft must restore inline for the user.
@@ -416,9 +417,79 @@ final class AstraAuditRegressionTests: XCTestCase {
         }
         try await Task.sleep(for: .milliseconds(40))
 
+        XCTAssertTrue(model.tasks.contains(where: { $0.title == "Draft A Valid" }), "In-flight Draft A must have actually persisted")
         XCTAssertEqual(panel.editingTaskID, t2.id, "Old draft completion must not clear active Task B editor")
         XCTAssertEqual(panel.editedTitle, "Unsaved edit on B", "Old draft completion must not wipe Task B unsaved text")
         XCTAssertNil(panel.draftAfterTaskID, "Old draft continueEditing must not open a new draft over Task B")
+    }
+
+    func testFailedDraftFixedAndSavedDoesNotReappearAfterLaterCancel() async throws {
+        let (model, store, _) = try makeModel()
+        let t1 = try store.addTask(title: "Anchor 1", category: "work")
+        let t2 = try store.addTask(title: "Task B", category: "work")
+        model.refresh()
+        try await Task.sleep(for: .milliseconds(80))
+
+        let (panel, window) = try makePanel(model)
+        defer { window.close() }
+        panel.reloadListEntries()
+
+        panel.startDraft(after: t1)
+        panel.draftTitle = String(repeating: "超", count: 501)
+        panel.saveDraft(after: t1, continueEditing: true)
+        for _ in 0..<50 where panel.draftSaving {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertEqual(panel.draftAfterTaskID, t1.id, "Failed draft must remain live in place")
+        XCTAssertNil(panel.failedDraftRecovery, "Live failed draft must not enqueue a duplicate recovery ghost")
+
+        panel.draftTitle = "Fixed valid draft"
+        panel.saveDraft(after: t1, continueEditing: false)
+        for _ in 0..<50 where !model.tasks.contains(where: { $0.title == "Fixed valid draft" }) {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertTrue(model.tasks.contains(where: { $0.title == "Fixed valid draft" }))
+
+        panel.beginEditing(t2)
+        panel.cancelEditing()
+        XCTAssertNil(panel.draftAfterTaskID, "Fixed draft must never resurrect after cancelling another task")
+        XCTAssertNil(panel.failedDraftRecovery)
+    }
+
+    func testNewDraftCreatedWhileOldDraftSaveInFlightStillSavesOnBlur() async throws {
+        let (model, store, _) = try makeModel()
+        let t1 = try store.addTask(title: "Anchor 1", category: "work")
+        let t2 = try store.addTask(title: "Task B", category: "work")
+        let t3 = try store.addTask(title: "Task D", category: "work")
+        model.refresh()
+        try await Task.sleep(for: .milliseconds(80))
+
+        let (panel, window) = try makePanel(model)
+        defer { window.close() }
+        panel.reloadListEntries()
+
+        // Start in-flight save for Draft A.
+        panel.startDraft(after: t1)
+        panel.draftTitle = "Draft A InFlight"
+        panel.saveDraft(after: t1, continueEditing: true)
+        XCTAssertTrue(panel.draftSaving)
+
+        // Immediately switch to Task B, then start Draft C, then switch to Task D before A finishes.
+        panel.beginEditing(t2)
+        panel.startDraft(after: t2)
+        panel.draftTitle = "Draft C Must Save"
+        XCTAssertFalse(panel.draftSaving, "New draft session must not inherit old draftSaving flag")
+        panel.beginEditing(t3)
+
+        for _ in 0..<80 {
+            let hasA = model.tasks.contains(where: { $0.title == "Draft A InFlight" })
+            let hasC = model.tasks.contains(where: { $0.title == "Draft C Must Save" })
+            if hasA && hasC { break }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertTrue(model.tasks.contains(where: { $0.title == "Draft A InFlight" }), "Draft A must save")
+        XCTAssertTrue(model.tasks.contains(where: { $0.title == "Draft C Must Save" }), "Draft C must save instead of being cleared by stale draftSaving")
+        XCTAssertEqual(panel.editingTaskID, t3.id)
     }
 
     func testTaskAdjustmentPopoverCommitsShiftedStartAndDueRangeAtomically() async throws {
@@ -550,10 +621,67 @@ final class AstraAuditRegressionTests: XCTestCase {
         _ = try store.setStartDate(task.id, date: "2026-12-03")
 
         _ = startField.delegate?.control?(startField, textView: NSTextView(), doCommandBy: #selector(NSResponder.insertNewline(_:)))
-        try await Task.sleep(for: .milliseconds(150))
-
+        for _ in 0..<50 {
+            if model.tasks.first(where: { $0.id == task.id })?.startDate == "2026-12-03" { break }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        root.layoutSubtreeIfNeeded()
+        func allButtons(in view: NSView) -> [NSButton] {
+            var list: [NSButton] = []
+            if let b = view as? NSButton { list.append(b) }
+            for sub in view.subviews { list.append(contentsOf: allButtons(in: sub)) }
+            return list
+        }
+        let useLatestBtn = allButtons(in: root).first { !$0.isHidden && $0.title == model.text("使用最新日期") }
+        XCTAssertNotNil(useLatestBtn, "In-transaction conflict must surface the visible conflict recovery button")
         let live = try XCTUnwrap(try store.listTasks().first(where: { $0.id == task.id }))
         XCTAssertEqual(live.startDate, "2026-12-03", "In-transaction baseline conflict must prevent stale startDate overwrite")
+    }
+
+    func testDateRangeFailureStillCommitsUpdatedValidRangeQueuedInFlight() async throws {
+        let (model, store, _) = try makeModel()
+        let task = try store.addTask(title: "Queued range task", category: "work")
+        _ = try store.setDateRange(task.id, start: "2026-12-01", due: "2026-12-05")
+        model.refresh()
+        try await Task.sleep(for: .milliseconds(80))
+
+        let latestTask = try XCTUnwrap(model.tasks.first { $0.id == task.id })
+        var controller: TaskAdjustmentPopoverController? = TaskAdjustmentPopoverController(
+            model: model,
+            task: latestTask,
+            previous: nil,
+            next: nil,
+            dismiss: {}
+        )
+        let root = try XCTUnwrap(controller).view
+        func allTextFields(in view: NSView) -> [NSTextField] {
+            var list: [NSTextField] = []
+            if let f = view as? NSTextField, f.isEditable { list.append(f) }
+            for sub in view.subviews { list.append(contentsOf: allTextFields(in: sub)) }
+            return list
+        }
+        let fields = allTextFields(in: root)
+        let startField = try XCTUnwrap(fields.first { $0.stringValue == "2026-12-01" })
+        let dueField = try XCTUnwrap(fields.first { $0.stringValue == "2026-12-05" })
+
+        // First submit an invalid range (start > due) via Enter.
+        startField.stringValue = "2026-12-10"
+        _ = startField.delegate?.control?(startField, textView: NSTextView(), doCommandBy: #selector(NSResponder.insertNewline(_:)))
+
+        // Before the invalid write fails back on main, user fixes dueDate and closes the popover.
+        dueField.stringValue = "2026-12-15"
+        controller?.viewWillDisappear()
+        controller?.viewDidDisappear()
+        controller = nil
+
+        for _ in 0..<80 {
+            if let live = try store.listTasks().first(where: { $0.id == task.id }),
+               live.startDate == "2026-12-10", live.dueDate == "2026-12-15" { break }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        let live = try XCTUnwrap(try store.listTasks().first(where: { $0.id == task.id }))
+        XCTAssertEqual(live.startDate, "2026-12-10", "Valid queued startDate must still commit after earlier invalid attempt fails")
+        XCTAssertEqual(live.dueDate, "2026-12-15", "Valid queued dueDate must still commit even after popover dismissed")
     }
 
     func testClosingGroupRowsExcludedFromDisplayOrderAndFocusDuringAnimation() async throws {

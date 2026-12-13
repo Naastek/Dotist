@@ -84,7 +84,8 @@ final class MainPanelView: FlippedView {
 
     var addingToGroup: String?
     var groupTitles: [String: String] = [:]
-    var groupSubmitting = false
+    var savingGroupDraftSessionToken: UInt64?
+    var groupSubmitting: Bool { savingGroupDraftSessionToken == draftSessionToken }
     var editingTaskID: String?
     var pinnedFilteredTaskID: String?
     var draftAfterTaskID: String?
@@ -92,13 +93,15 @@ final class MainPanelView: FlippedView {
     var draftParentID: String?
     var draftPlan: TaskPlanScope?
     var draftHeight: CGFloat = 32
-    var draftSaving = false
+    var savingDraftSessionToken: UInt64?
+    var draftSaving: Bool { savingDraftSessionToken == draftSessionToken }
     var editedTitle = ""
     var editSaving = false
     var editHeight: CGFloat = 32
     var editClickWindowPoint: CGPoint?
     var pendingEdit: DotistTask?
     struct FailedDraftSnapshot {
+        let sessionToken: UInt64
         let anchorID: String?
         let groupID: String?
         let title: String
@@ -106,7 +109,8 @@ final class MainPanelView: FlippedView {
         let plan: TaskPlanScope?
         let height: CGFloat
     }
-    var failedDraftRecovery: FailedDraftSnapshot?
+    var failedDraftRecoveryQueue: [FailedDraftSnapshot] = []
+    var failedDraftRecovery: FailedDraftSnapshot? { failedDraftRecoveryQueue.first }
     var draftSessionToken: UInt64 = 0
     var tagPopupVisibilityToken = 0
     var toastVisibilityToken = 0
