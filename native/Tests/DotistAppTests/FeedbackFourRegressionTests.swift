@@ -394,21 +394,95 @@ final class FeedbackFourRegressionTests: XCTestCase {
             let initialMask = try titleMask(baselineImage)
             XCTAssertTrue(initialMask.contains(1))
 
-            // Collapse via AXPress and verify section shift + identical title pixel mask.
-            try press(button)
-            try await Task.sleep(for: .milliseconds(80))
-            main.layoutSubtreeIfNeeded()
-            let collapsedImage = try await fixture.capture(scale: captureScale)
-            let collapsedY = try elementFrame("group-header:life").minY
-            XCTAssertGreaterThan(abs(startY - collapsedY), 60)
-            XCTAssertEqual(try elementFrame("group-header:work").width, titleWidth, accuracy: 0.01)
-            XCTAssertTrue(try titleMask(collapsedImage) == initialMask, "Title pixel mask must stay identical when collapsed")
+            // Collapse via AXPress and sample intermediate frames across the 220ms clock.
+            var disclosureProgress: CGFloat = 1
+            var lastClock: [ObjectIdentifier: DisclosureMotion.Sample] = [:]
+            var reversing = false
+            var retargetY: CGFloat?
+            var retargetFractions: [CGFloat] = []
+            var retargets = 0
+            let previousTrace = DisclosureMotion.trace
+            DisclosureMotion.trace = { sample in
+                disclosureProgress = sample.fraction
+                if reversing, sample.event == "retarget", sample.target == 0 {
+                    retargetY = try? elementFrame("group-header:life").minY
+                }
+                if reversing, sample.event == "start", sample.target == 0 {
+                    if let previous = lastClock[sample.id] {
+                        XCTAssertEqual(sample.fraction, previous.fraction, accuracy: 0.03,
+                                       "Retarget must be continuous at the same instant")
+                    }
+                    if let retargetY, let nowY = try? elementFrame("group-header:life").minY {
+                        XCTAssertEqual(nowY, retargetY, accuracy: 1)
+                    }
+                    retargetFractions.append(sample.fraction)
+                    retargets += 1
+                }
+                lastClock[sample.id] = sample
+            }
+            defer { DisclosureMotion.trace = previousTrace }
 
-            // Re-expand via AXPress and verify exact geometry restoration + identical title pixel mask.
+            var positions: [CGFloat] = []
+            var angles: [CGFloat] = []
+            for index in 0...14 {
+                if index == 1 {
+                    try press(button)
+                    await Task.yield()
+                }
+                if index > 0 { try await clock.advance(by: 0.018) }
+                main.layoutSubtreeIfNeeded()
+                let bitmap = try await fixture.capture(scale: captureScale)
+                let y = try elementFrame("group-header:life").minY
+                positions.append(y)
+                angles.append(disclosureProgress)
+                XCTAssertEqual(try elementFrame("group-header:work").width, titleWidth, accuracy: 0.01)
+                XCTAssertTrue(try titleMask(bitmap) == initialMask, "Title pixel mask must stay identical at frame \(index)")
+            }
+            let start = try XCTUnwrap(positions.first)
+            let end = try XCTUnwrap(positions.last)
+            let travel = abs(start - end)
+            XCTAssertGreaterThan(travel, 60)
+            let loBand = min(start, end) + travel * 0.2
+            let hiBand = min(start, end) + travel * 0.8
+            XCTAssertTrue(positions.contains { $0 > loBand && $0 < hiBand },
+                          "Real task section must pass through 20%-80% intermediate heights: \(positions)")
+            XCTAssertTrue(angles.contains { $0 > 0.01 && $0 < 0.99 },
+                          "Native disclosure must rotate through intermediate angles: \(angles)")
+
+            // Mid-flight reversal on live MainPanelView
             let reopenedButton = try XCTUnwrap(ax(fixture.host, id: "group-header:work"))
             try press(reopenedButton)
-            try await Task.sleep(for: .milliseconds(80))
+            await Task.yield()
+            try await clock.advance(by: 0.060)
             main.layoutSubtreeIfNeeded()
+            let midFraction = disclosureProgress
+            XCTAssertGreaterThan(midFraction, 0)
+            XCTAssertLessThan(midFraction, 1)
+
+            reversing = true
+            try press(try XCTUnwrap(ax(fixture.host, id: "group-header:work")))
+            await Task.yield()
+            XCTAssertGreaterThan(retargets, 0)
+            reversing = false
+            try await clock.advance(by: 0.045)
+            main.layoutSubtreeIfNeeded()
+            let reversedFrom = try XCTUnwrap(retargetFractions.min())
+            XCTAssertLessThan(disclosureProgress, reversedFrom)
+
+            func waitForPanelEnd(_ target: CGFloat) async throws {
+                let deadline = ProcessInfo.processInfo.systemUptime + 2
+                repeat {
+                    main.layoutSubtreeIfNeeded()
+                    if abs(disclosureProgress - target) < 0.001 && !lastClock.values.contains(where: \.animating) { return }
+                    try await clock.advance(by: 0.025)
+                } while ProcessInfo.processInfo.systemUptime < deadline
+                XCTFail("Panel collapse motion did not reach \(target), current=\(disclosureProgress)")
+            }
+
+            try await waitForPanelEnd(0)
+            try press(try XCTUnwrap(ax(fixture.host, id: "group-header:work")))
+            await Task.yield()
+            try await waitForPanelEnd(1)
             let expandedImage = try await fixture.capture(scale: captureScale)
             try save(expandedImage, "animation-\(scope)-expanded", directory: animationEvidence)
             XCTAssertTrue(try titleMask(expandedImage) == initialMask, "Expansion must preserve the complete title pixel mask")
@@ -599,7 +673,8 @@ final class FeedbackFourRegressionTests: XCTestCase {
                            "Hidden rows cannot be native mouse-guard hit regions")
         }
 
-        // Collapse "work" and verify interaction geometry, pickup, mouse guard, and AX are immediately removed.
+        // Collapse "work" and verify interaction geometry, pickup, mouse guard, and AX are immediately removed
+        // BEFORE the 220ms visual collapse animation finishes.
         state.setGroupCollapsed(true, id: "work")
         try await waitFor("closed") { main.rowFrames.map(\.task.id) == [inbox.id] }
         assertHidden()
@@ -607,16 +682,30 @@ final class FeedbackFourRegressionTests: XCTestCase {
         let screenPoint = fixture.window.convertPoint(toScreen: fixture.host.convert(point, to: nil))
         let hit = fixture.host.accessibilityHitTest(screenPoint) as? any NSAccessibilityElementProtocol
         XCTAssertFalse([root, child, done].contains { hit?.accessibilityIdentifier?() == "task-row:" + $0.id })
+
+        // Mid-animation: section height is visibly shrinking while interaction/AX stay disabled.
+        try await clock.advance(by: 0.080)
+        await flushLayout()
+        let midHeight = try XCTUnwrap(sectionHeight(main.groupFrames))
+        XCTAssertLessThan(midHeight, height)
+        XCTAssertGreaterThan(midHeight, 45, "Section must still be mid-collapse at 80ms")
+        assertHidden()
+        checkAX(false)
         let closing = try await fixture.capture(scale: fixture.window.backingScaleFactor)
         try XCTUnwrap(closing.representation(using: .png, properties: [:])).write(to: directory.appendingPathComponent("closing-paint-only.png"))
 
+        // Finish closing animation.
+        try await clock.advance(by: 0.250)
+        await flushLayout()
         let closedHeight = try XCTUnwrap(sectionHeight(main.groupFrames))
-        XCTAssertLessThan(closedHeight, height)
+        XCTAssertLessThan(closedHeight, midHeight)
         XCTAssertGreaterThanOrEqual(closedHeight, 30)
 
         // Re-expand "work" and verify rows, AX, mouse guard, section height, and business data are restored.
         state.setGroupCollapsed(false, id: "work")
         try await waitFor("expanded") { Set(main.rowFrames.map(\.task.id)) == [root.id, child.id, done.id, inbox.id] }
+        try await clock.advance(by: 0.300)
+        await flushLayout()
         checkAX(true)
         XCTAssertTrue(guardView.rowFrames.contains { $0.contains(point) })
         XCTAssertEqual(try XCTUnwrap(sectionHeight(main.groupFrames)), height, accuracy: 0.5)

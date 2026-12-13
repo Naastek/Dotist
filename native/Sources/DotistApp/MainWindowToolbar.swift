@@ -233,20 +233,35 @@ extension MainPanelView {
     func togglePopover(_ kind: PopoverKind, anchor: NSView, makeController: (NSPopover) -> NSViewController?) {
         if activePopoverKind == kind, activePopover?.isShown == true {
             activePopover?.close()
-            activePopover = nil
-            activePopoverKind = nil
-            updateToolbarButtonStates()
+            clearPopoverState(closedKind: kind)
             return
         }
         activePopover?.close()
         let pop = NSPopover()
         pop.behavior = .transient
+        pop.animates = !DotistMotion.shouldReduceMotion
+        pop.delegate = self
         guard let vc = makeController(pop) else { return }
         pop.contentViewController = vc
         activePopover = pop
         activePopoverKind = kind
         pop.show(relativeTo: anchor.bounds, of: anchor, preferredEdge: .maxY)
         updateToolbarButtonStates()
+    }
+
+    func clearPopoverState(closedKind: PopoverKind?) {
+        let wasCalendar = closedKind == .calendar
+        let wasTaskDue: Bool
+        if case .taskDue = closedKind { wasTaskDue = true } else { wasTaskDue = false }
+        activePopover = nil
+        activePopoverKind = nil
+        if wasCalendar {
+            filterPresentation.dateControlsChanged(false)
+        }
+        updateToolbarButtonStates()
+        if wasTaskDue {
+            refreshVisibleTaskRowAppearance()
+        }
     }
 
     func updateToolbarButtonStates() {
@@ -350,12 +365,26 @@ extension MainPanelView {
     }
 
     func rebuildFilterStripButtons() {
-        filterButtons.forEach { $0.removeFromSuperview() }
-        filterButtons.removeAll()
-
         var filters = model.settings.filters
         let planIndex = min(3, filters.count)
         filters.insert(contentsOf: TaskPlanScope.allCases.map(\.rawValue), at: planIndex)
+
+        if filterButtons.map(\.filterID) == filters {
+            for (index, id) in filters.enumerated() {
+                let btn = filterButtons[index]
+                let selected = customStart == nil && state.scope == id
+                let dist = TaskDateFilterMetrics.distance(of: id, selected: customStart == nil ? state.scope : nil, in: filters)
+                btn.title = model.text(TaskPanelState.scopeLabel(id))
+                btn.language = model.language
+                btn.distance = dist
+                btn.selected = selected
+            }
+            layoutFilterStrip(width: bounds.width)
+            return
+        }
+
+        filterButtons.forEach { $0.removeFromSuperview() }
+        filterButtons.removeAll()
 
         for id in filters {
             let selected = customStart == nil && state.scope == id
@@ -625,5 +654,12 @@ final class ToolbarIconButton: DotistPlainButton {
             ctx.setFillColor(DotistDesign.resolve(DotistTheme.swatch(swatch), in: effectiveAppearance))
             ctx.fillEllipse(in: circle)
         }
+    }
+}
+
+extension MainPanelView: NSPopoverDelegate {
+    func popoverDidClose(_ notification: Notification) {
+        guard let closed = notification.object as? NSPopover, closed === activePopover else { return }
+        clearPopoverState(closedKind: activePopoverKind)
     }
 }

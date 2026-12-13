@@ -52,8 +52,11 @@ final class RangeCalendarViewController: NSViewController {
         rootView.wantsLayer = true
         self.view = rootView
         rebuild()
-        modelObserver = model.$tasks.dropFirst().sink { [weak self] _ in
-            self?.rebuild()
+        modelObserver = Publishers.Merge(
+            model.$tasks.dropFirst().map { _ in () },
+            AppModel.civilDateChanges().map { _ in () }
+        ).sink { [weak self] _ in
+            DispatchQueue.main.async { [weak self] in self?.rebuild() }
         }
     }
 

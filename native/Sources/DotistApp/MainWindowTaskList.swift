@@ -7,6 +7,7 @@ import QuartzCore
 final class DotistTaskTableView: NSTableView {
     var onBlankClick: (() -> Void)?
     var onBlankContextMenu: ((NSEvent, NSView) -> Void)?
+    var isRowAccessible: ((Int) -> Bool)?
 
     override var isOpaque: Bool { false }
 
@@ -15,6 +16,7 @@ final class DotistTaskTableView: NSTableView {
         let count = numberOfRows
         rows.reserveCapacity(count)
         for index in 0..<count {
+            if let isRowAccessible, !isRowAccessible(index) { continue }
             if let rowView = rowView(atRow: index, makeIfNecessary: false) {
                 rows.append(rowView)
             }
@@ -71,8 +73,20 @@ extension MainPanelView: NSTableViewDataSource, NSTableViewDelegate {
         taskTableView.delegate = self
         taskTableView.onBlankClick = { [weak self] in self?.dismissActiveFocus() }
         taskTableView.onBlankContextMenu = { [weak self] event, view in self?.showListContextMenu(event, in: view) }
+        taskTableView.isRowAccessible = { [weak self] row in
+            guard let self, self.presentedEntries.indices.contains(row) else { return false }
+            let entry = self.presentedEntries[row]
+            return entry.row == nil || entry.expanded
+        }
 
         taskScrollView.documentView = taskTableView
+        taskScrollView.contentView.postsBoundsChangedNotifications = true
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleTaskScrollBoundsChanged),
+            name: NSView.boundsDidChangeNotification,
+            object: taskScrollView.contentView
+        )
         listHostView.addSubview(taskScrollView)
 
         contentTransitionOpacity.onValueChanged = { [weak self] value in
@@ -102,17 +116,40 @@ extension MainPanelView: NSTableViewDataSource, NSTableViewDelegate {
         let disabledTransition = drag != nil || model.dragId != nil || DotistMotion.shouldReduceMotion
         contentTransitionView.update(state: state, selection: TaskContentSelection(state: state), disabled: disabledTransition)
 
-        if let editID = editingTaskID,
-           previousEntries.map(\.id) == entries.map(\.id),
-           let editIndex = entries.firstIndex(where: { $0.row?.task.id == editID }),
-           taskTableView.numberOfRows == entries.count,
-           let existingCell = taskTableView.view(atColumn: 0, row: editIndex, makeIfNecessary: false) as? TaskRowCellView,
-           existingCell.hasActiveInlineEditor {
-            // Preserve the live TaskTextView field editor across background task updates (e.g. caret-move checkpoint).
-            var nonEditingRows = IndexSet(integersIn: 0..<entries.count)
-            nonEditingRows.remove(editIndex)
-            if !nonEditingRows.isEmpty {
-                taskTableView.reloadData(forRowIndexes: nonEditingRows, columnIndexes: IndexSet(integer: 0))
+        if previousEntries.map(\.id) == entries.map(\.id),
+           taskTableView.numberOfRows == entries.count {
+            var protectedRows = IndexSet()
+            if let editID = editingTaskID,
+               let editIndex = entries.firstIndex(where: { $0.row?.task.id == editID }),
+               let existingCell = taskTableView.view(atColumn: 0, row: editIndex, makeIfNecessary: false) as? TaskRowCellView,
+               existingCell.hasActiveInlineEditor {
+                protectedRows.insert(editIndex)
+            }
+            for (idx, entry) in entries.enumerated() {
+                switch entry.kind {
+                case .draftRow, .groupDraft:
+                    if let existingDraft = taskTableView.view(atColumn: 0, row: idx, makeIfNecessary: false) as? DraftRowCellView,
+                       existingDraft.hasActiveEditor {
+                        protectedRows.insert(idx)
+                    }
+                case .groupHeader(let group, let region, _, let empty, let afterTaskID, let inset, let visible):
+                    if let existingHeader = taskTableView.view(atColumn: 0, row: idx, makeIfNecessary: false) as? GroupHeaderCellView {
+                        existingHeader.configure(panel: self, group: group, region: region, empty: empty, afterTaskID: afterTaskID, topInset: inset, visible: visible)
+                        protectedRows.insert(idx)
+                    }
+                default:
+                    break
+                }
+            }
+            if !protectedRows.isEmpty {
+                var reloadRows = IndexSet(integersIn: 0..<entries.count)
+                reloadRows.subtract(protectedRows)
+                if !reloadRows.isEmpty {
+                    taskTableView.reloadData(forRowIndexes: reloadRows, columnIndexes: IndexSet(integer: 0))
+                }
+                taskTableView.noteHeightOfRows(withIndexesChanged: IndexSet(integersIn: 0..<entries.count))
+            } else {
+                taskTableView.reloadData()
             }
         } else {
             taskTableView.reloadData()
@@ -125,10 +162,65 @@ extension MainPanelView: NSTableViewDataSource, NSTableViewDelegate {
         updateGuardRowFrames()
     }
 
+    func groupCollapseMotion(for groupID: String) -> DisclosureMotion {
+        if let existing = groupCollapseMotions[groupID] { return existing }
+        let expanded = !state.collapsedGroups.contains(groupID)
+        let motion = DisclosureMotion(expanded: expanded)
+        motion.onFractionChanged = { [weak self] fraction in
+            self?.applyCollapseMotionTick(for: groupID, fraction: fraction)
+        }
+        groupCollapseMotions[groupID] = motion
+        return motion
+    }
+
+    func handleCollapsedGroupsChanged(to nextCollapsed: Set<String>) {
+        let changed = lastCollapsedGroups.symmetricDifference(nextCollapsed)
+        lastCollapsedGroups = nextCollapsed
+        pruneStaleInputState()
+        let reduced = DotistMotion.shouldReduceMotion
+        for groupID in changed {
+            let expanded = !nextCollapsed.contains(groupID)
+            let motion = groupCollapseMotion(for: groupID)
+            motion.setExpanded(expanded, reduceMotion: reduced)
+        }
+        reloadListEntries()
+    }
+
+    private func applyCollapseMotionTick(for groupID: String, fraction: CGFloat) {
+        var affectedRows = IndexSet()
+        for (index, entry) in presentedEntries.enumerated() {
+            if let row = entry.row, row.task.category == groupID {
+                affectedRows.insert(index)
+                if let cell = taskTableView.view(atColumn: 0, row: index, makeIfNecessary: false) as? TaskRowCellView {
+                    cell.applyCollapsePresentation(paintOnly: !entry.expanded, fraction: fraction)
+                }
+            } else if let group = entry.group, group.id == groupID {
+                if let cell = taskTableView.view(atColumn: 0, row: index, makeIfNecessary: false) as? GroupHeaderCellView {
+                    cell.refreshDisclosureInk()
+                }
+            }
+        }
+        if !affectedRows.isEmpty {
+            taskTableView.noteHeightOfRows(withIndexesChanged: affectedRows)
+            taskScrollView.layoutSubtreeIfNeeded()
+            taskTableView.layoutSubtreeIfNeeded()
+            refreshCachedFramesFromTable()
+            updateGuardRowFrames()
+        }
+        if fraction <= 0.001 && state.collapsedGroups.contains(groupID) {
+            let hasClosingRows = presentedEntries.contains { $0.row?.task.category == groupID && !$0.expanded }
+            if hasClosingRows {
+                reloadListEntries()
+            }
+        }
+    }
+
     func computePresentedListEntries() -> [TaskListEntry] {
         let entries = buildListEntries().filter { entry in
-            // Collapsed group rows are excluded from the table to avoid invisible interactive cells.
-            entry.row == nil || entry.expanded
+            guard let row = entry.row else { return true }
+            if entry.expanded { return true }
+            let fraction = groupCollapseMotions[row.task.category]?.fraction ?? 0
+            return fraction > 0.001
         }
         guard let drag,
               let head = entries.first(where: { $0.row?.task.id == drag.taskID && drag.carries(drag.taskID, region: $0.row?.region ?? "") }),
@@ -281,15 +373,23 @@ extension MainPanelView: NSTableViewDataSource, NSTableViewDelegate {
                 let visible = group.id != DotistGroup.inboxID
                 addHeader(group, region: group.id, empty: roots.isEmpty, after: open.roots.last, inset: first ? 6 : 8, visible: visible)
                 if visible || !roots.isEmpty { first = false }
-                for result in [open, done] {
-                    let resultRoots = result.roots.filter { result.roots == open.roots || (!hideCompleted && completed.contains($0)) }
-                    for (index, task) in resultRoots.enumerated() {
+                for (index, task) in open.roots.enumerated() {
+                    addTree(
+                        task,
+                        region: group.id,
+                        result: open,
+                        previous: index > 0 ? open.roots[index - 1].id : nil,
+                        next: index + 1 < open.roots.count ? open.roots[index + 1].id : nil
+                    )
+                }
+                if !hideCompleted {
+                    for (index, task) in completed.enumerated() {
                         addTree(
                             task,
                             region: group.id,
-                            result: result,
-                            previous: index > 0 ? resultRoots[index - 1].id : nil,
-                            next: index + 1 < resultRoots.count ? resultRoots[index + 1].id : nil
+                            result: done,
+                            previous: index > 0 ? completed[index - 1].id : nil,
+                            next: index + 1 < completed.count ? completed[index + 1].id : nil
                         )
                     }
                 }
@@ -354,6 +454,9 @@ extension MainPanelView: NSTableViewDataSource, NSTableViewDelegate {
             }
         }
 
+        if showsEmptyState && emptyStateMinimumTop > 0 {
+            entries.append(TaskListEntry(id: "empty-state-spacer", kind: .spacer(height: max(emptyStateView.contentHeight + 48, 136))))
+        }
         return entries
     }
 
@@ -394,6 +497,18 @@ extension MainPanelView: NSTableViewDataSource, NSTableViewDelegate {
         return 0
     }
 
+    @objc private func handleTaskScrollBoundsChanged() {
+        syncEmptyStateFrame()
+    }
+
+    func syncEmptyStateFrame() {
+        let scrollY = taskScrollView.contentView.bounds.origin.y
+        let listBounds = listHostView.bounds
+        let neededH = max(listBounds.height, emptyStateView.minimumTop + emptyStateView.contentHeight + 24)
+        emptyStateView.frame = CGRect(x: 0, y: -scrollY, width: listBounds.width, height: neededH)
+        emptyStateView.layoutSubtreeIfNeeded()
+    }
+
     func updateEmptyStateView() {
         let show = showsEmptyState
         emptyStateView.isHidden = !show
@@ -407,6 +522,7 @@ extension MainPanelView: NSTableViewDataSource, NSTableViewDelegate {
             addAccessibilityLabel: model.text(TaskEmptyState.addAccessibilityLabel),
             language: model.language
         )
+        syncEmptyStateFrame()
     }
 
     func refreshCachedFramesFromTable() {
@@ -419,6 +535,7 @@ extension MainPanelView: NSTableViewDataSource, NSTableViewDelegate {
             let paddedRect = CGRect(x: rawRect.minX + 16, y: rawRect.minY, width: max(0, rawRect.width - 32), height: rawRect.height)
             let inPanel = convert(paddedRect, from: taskTableView)
             if var row = entry.row {
+                guard entry.expanded else { continue }
                 row.frame = inPanel
                 rows.append(row)
                 if let cell = taskTableView.view(atColumn: 0, row: index, makeIfNecessary: false) as? TaskRowCellView {
@@ -502,11 +619,19 @@ extension MainPanelView: NSTableViewDataSource, NSTableViewDelegate {
         switch presentedEntries[row].kind {
         case .taskRow(let info):
             let carried = drag?.carries(info.task.id, region: info.region) == true
-            if carried { return 32 }
-            if editingTaskID == info.task.id {
-                return max(editHeight, TaskRowMetrics.height(info.depth, titleHeight: 20))
+            let baseHeight: CGFloat
+            if carried {
+                baseHeight = 32
+            } else if editingTaskID == info.task.id {
+                baseHeight = max(editHeight, TaskRowMetrics.height(info.depth, titleHeight: 20))
+            } else {
+                baseHeight = TaskRowMetrics.height(info.depth, titleHeight: 20)
             }
-            return TaskRowMetrics.height(info.depth, titleHeight: 20)
+            let hasHeader = info.task.category != DotistGroup.inboxID
+            if hasHeader, let motion = groupCollapseMotions[info.task.category], motion.fraction < 0.999 {
+                return max(0.5, baseHeight * motion.fraction)
+            }
+            return baseHeight
         case .groupHeader(_, _, _, _, _, let inset, let visible):
             return visible ? (32 + inset) : max(1, inset)
         case .sectionHeader(_, _, _, let gap, _, _, _, _):
@@ -534,7 +659,16 @@ extension MainPanelView: NSTableViewDataSource, NSTableViewDelegate {
                 return c
             }()
             cell.configure(panel: self, row: info)
-            reorderRuntime.registerPickup(cell.contentArea, role: .row(.before(info.task.id, region: info.region)), row: info)
+            let fraction: CGFloat
+            if info.task.category != DotistGroup.inboxID, let motion = groupCollapseMotions[info.task.category] {
+                fraction = motion.fraction
+            } else {
+                fraction = entry.expanded ? 1 : 0
+            }
+            cell.applyCollapsePresentation(paintOnly: !entry.expanded, fraction: fraction)
+            if entry.expanded {
+                reorderRuntime.registerPickup(cell.contentArea, role: .row(.before(info.task.id, region: info.region)), row: info)
+            }
             return cell
 
         case .groupHeader(let group, let region, let date, let empty, let afterTaskID, let inset, let visible):

@@ -23,17 +23,11 @@ final class TaskEmptyStateView: FlippedView {
 
         addButton.wantsLayer = true
         addButton.title = ""
-        addButton.layer?.cornerRadius = 6
-        addButton.layer?.cornerCurve = .continuous
         addButton.setAccessibilityIdentifier("empty-state-add")
         addButton.addSubview(addIcon)
         addButton.onHoverChange = { [weak self] hovering in
             guard let self else { return }
-            DotistMotion.animate(duration: 0.14) {
-                self.addButton.layer?.backgroundColor = hovering
-                    ? DotistDesign.resolve(DotistDesign.rule.withAlphaComponent(0.10), in: self.effectiveAppearance)
-                    : NSColor.clear.cgColor
-            }
+            self.addIcon.tintColor = hovering ? DotistDesign.ink : DotistDesign.muted
         }
 
         addSubview(titleLabel)
@@ -42,6 +36,13 @@ final class TaskEmptyStateView: FlippedView {
     }
 
     required init?(coder: NSCoder) { nil }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        guard !isHidden, showsAdd, !addButton.isHidden else { return nil }
+        let local = convert(point, from: superview)
+        guard addButton.frame.contains(local) else { return nil }
+        return addButton.hitTest(local) ?? addButton
+    }
 
     func configure(title: String, hint: String?, allowsAdding: Bool, addAccessibilityLabel: String, language: String) {
         titleLabel.title = title

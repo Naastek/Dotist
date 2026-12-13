@@ -11,16 +11,19 @@ final class MCPSettingsView: FlippedView {
     let service: MCPService
     var emphasized: String?
     var onRegisterAnchors: (([String: NSView]) -> Void)?
+    var onSelectClient: ((String) -> Void)?
 
     private var client = "codex"
     private var copied = false
     private var cancellables: Set<AnyCancellable> = []
     private var lastWidth: CGFloat = 0
 
-    init(model: AppModel, service: MCPService, emphasized: String? = nil) {
+    init(model: AppModel, service: MCPService, emphasized: String? = nil, selectedClient: String = "codex", onSelectClient: ((String) -> Void)? = nil) {
         self.model = model
         self.service = service
         self.emphasized = emphasized
+        self.client = selectedClient
+        self.onSelectClient = onSelectClient
         super.init(frame: .zero)
 
         service.objectWillChange
@@ -100,6 +103,7 @@ final class MCPSettingsView: FlippedView {
             guard let self else { return }
             self.client = selected
             self.copied = false
+            self.onSelectClient?(selected)
             _ = self.layoutToWidth(self.lastWidth)
         }
         clientPicker.setAccessibilityIdentifier("settings-mcp-client")

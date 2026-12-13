@@ -167,6 +167,32 @@ final class GlassEdgePolishTests: XCTestCase {
     }
 
     func testEdgeContainsOnlyWhitePigment() throws {
+        // 1. Pure specular white hairline rim (transitioning mode) must remain strictly > 0.95 white pigment.
+        for scheme in [DotistColorScheme.light, .dark] {
+            for specimen in specimens {
+                let rim = PhysicalLiquidGlassRimView(frame: NSRect(origin: .zero, size: specimen.size))
+                rim.cornerRadius = specimen.radius
+                rim.compact = specimen.compact
+                rim.transitioning = true
+                rim.isDark = scheme == .dark
+                let image = try renderWindowBitmap(rim, size: specimen.size, scale: 2, scheme: scheme)
+                var checked = 0
+                for y in 0..<image.pixelsHigh {
+                    for x in 0..<image.pixelsWide {
+                        let pixel = try sample(image, x: x, y: y)
+                        guard pixel.alphaComponent >= 0.1 else { continue }
+                        checked += 1
+                        XCTAssertGreaterThan(pixel.redComponent, 0.95, "Pure white specular rim violated: \(scheme) \(specimen.id) (\(x), \(y))")
+                        XCTAssertGreaterThan(pixel.greenComponent, 0.95)
+                        XCTAssertGreaterThan(pixel.blueComponent, 0.95)
+                    }
+                }
+                XCTAssertGreaterThan(checked, 0, "Must inspect visible pure-white hairline pixels")
+            }
+        }
+
+        // 2. Full physical optical rim (LiquidGlassOpticsRenderer.rimImage, which includes the
+        //    neutral contact meniscus hairline) must maintain bright white top specular peak and low chroma.
         for scheme in [DotistColorScheme.light, .dark] {
             for specimen in specimens {
                 let image = try currentBitmap(specimen, scheme)
@@ -188,7 +214,7 @@ final class GlassEdgePolishTests: XCTestCase {
                         }
                     }
                 }
-                XCTAssertGreaterThan(checked, 0, "Must inspect visible edge pixels")
+                XCTAssertGreaterThan(checked, 0, "Must inspect visible optical rim pixels")
                 XCTAssertGreaterThan(topPeakWhite, minTopSpecular, "Top specular lip must stay bright white: \(scheme) \(specimen.id)")
             }
         }

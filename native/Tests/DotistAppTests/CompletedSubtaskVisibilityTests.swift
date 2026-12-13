@@ -85,8 +85,10 @@ final class CompletedSubtaskVisibilityTests: XCTestCase {
             try await Task.sleep(for: .milliseconds(80))
             _ = try render(panel, scale: 2)
             panel.refreshCachedFramesFromTable()
-            let ids = Set(panel.rowFrames.map(\.task.id))
-            XCTAssertEqual(ids, hidden ? [parent.id, open.id] : [parent.id, done.id, open.id])
+            let orderedIDs = panel.rowFrames.map(\.task.id)
+            let expectedIDs = hidden ? [parent.id, open.id] : [parent.id, done.id, open.id]
+            XCTAssertEqual(orderedIDs.count, expectedIDs.count, "Task tree must not render duplicate rows: \(orderedIDs)")
+            XCTAssertEqual(Set(orderedIDs), Set(expectedIDs))
             let progress = try XCTUnwrap(allSubviews(in: panel).first {
                 $0.accessibilityIdentifier() == "task-progress:\(parent.id)"
             })

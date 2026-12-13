@@ -46,9 +46,15 @@ final class TagManagerView: FlippedView {
         setupBody()
         reload()
 
-        model.$tasks.dropFirst().sink { [weak self] _ in self?.reload() }.store(in: &subscriptions)
-        model.$tagDescription.dropFirst().sink { [weak self] _ in self?.reload() }.store(in: &subscriptions)
-        model.$settings.dropFirst().sink { [weak self] _ in self?.reload() }.store(in: &subscriptions)
+        model.$tasks.dropFirst().sink { [weak self] _ in
+            DispatchQueue.main.async { [weak self] in self?.reload() }
+        }.store(in: &subscriptions)
+        model.$tagDescription.dropFirst().sink { [weak self] _ in
+            DispatchQueue.main.async { [weak self] in self?.reload() }
+        }.store(in: &subscriptions)
+        model.$settings.dropFirst().sink { [weak self] _ in
+            DispatchQueue.main.async { [weak self] in self?.reload() }
+        }.store(in: &subscriptions)
     }
 
     required init?(coder: NSCoder) { nil }

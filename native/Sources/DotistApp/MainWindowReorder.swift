@@ -37,6 +37,81 @@ extension MainPanelView {
         ghostConnectorView.update(start: start, end: end, animated: animated)
     }
 
+    func beginRowPointerDown(task: DotistTask, windowPoint: CGPoint) {
+        guard !hold.pointerInsideEditor else { return }
+        resetPointerDragState()
+        let ptInPanel = convert(windowPoint, from: nil)
+        activePointerTask = task
+        activePointerStartInPanel = ptInPanel
+        activePointerStartWindowPoint = windowPoint
+        activePointerDragStarted = false
+        hold.pointer = ptInPanel
+
+        let taskID = task.id
+        activePointerHoldTimer = Timer.scheduledTimer(withTimeInterval: TaskHoldTracker.duration, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self,
+                      self.activePointerTask?.id == taskID,
+                      let start = self.activePointerStartInPanel,
+                      !self.activePointerDragStarted,
+                      !self.hold.pointerInsideEditor else { return }
+                self.activePointerDragStarted = true
+                self.hold.lifted = true
+                self.reorderRuntime.send(.begin(taskID, start))
+            }
+        }
+    }
+
+    func handleRowPointerDragged(windowPoint: CGPoint) {
+        guard let task = activePointerTask, let start = activePointerStartInPanel else { return }
+        guard !hold.pointerInsideEditor else { return }
+        let current = convert(windowPoint, from: nil)
+        hold.pointer = current
+        if !activePointerDragStarted {
+            guard hypot(current.x - start.x, current.y - start.y) >= 6 else { return }
+            activePointerHoldTimer?.invalidate()
+            activePointerHoldTimer = nil
+            activePointerDragStarted = true
+            reorderRuntime.send(.begin(task.id, start))
+        }
+        reorderRuntime.send(.move(task.id, current))
+    }
+
+    func handleRowPointerUp(windowPoint: CGPoint) {
+        let task = activePointerTask
+        let startWindowPoint = activePointerStartWindowPoint
+        let wasDragging = activePointerDragStarted
+        let activeDragTaskID = drag?.taskID
+        resetPointerDragState()
+
+        if wasDragging, let task {
+            let current = convert(windowPoint, from: nil)
+            reorderRuntime.send(.end(task.id, current))
+            return
+        }
+        if let activeDragTaskID, drag?.committing == false {
+            let current = convert(windowPoint, from: nil)
+            reorderRuntime.send(.end(activeDragTaskID, current))
+            return
+        }
+        guard let task, !hold.suppressesClick else { return }
+        let currentInPanel = convert(windowPoint, from: nil)
+        if let rowFrame = rowFrames.first(where: { $0.task.id == task.id })?.frame,
+           rowFrame.insetBy(dx: -16, dy: -2).contains(currentInPanel) {
+            clickRow(task, edit: true, clickWindowPoint: startWindowPoint)
+        }
+    }
+
+    func resetPointerDragState() {
+        activePointerHoldTimer?.invalidate()
+        activePointerHoldTimer = nil
+        activePointerTask = nil
+        activePointerStartInPanel = nil
+        activePointerStartWindowPoint = nil
+        activePointerDragStarted = false
+        hold.finish()
+    }
+
     func traceReorder(_ event: String, taskID: String? = nil, point: CGPoint? = nil, fields: [String: String] = [:]) {
         guard TaskDragDiagnostics.enabled else { return }
         var context = fields
@@ -275,12 +350,15 @@ extension MainPanelView {
     }
 
     func cancelReorder() {
+        resetPointerDragState()
         guard drag != nil, drag?.committing == false else { return }
         dragCancelled = false
         clearReorder()
     }
 
     private func clearReorder() {
+        let hadDrag = drag != nil
+        resetPointerDragState()
         drag = nil
         ghostFrame = .zero
         shelfTarget = nil
@@ -289,7 +367,9 @@ extension MainPanelView {
         liftedBlockView.configure(drag: nil, location: .zero, model: model, selected: false)
         ghostConnectorView.update(start: nil, end: nil, animated: false)
         endSideTabDrop?()
-        model.endDrag()
+        if hadDrag || model.dragId != nil {
+            model.endDrag()
+        }
         updateComposerBar()
         reloadListEntries()
     }

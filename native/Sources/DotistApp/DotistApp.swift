@@ -645,6 +645,7 @@ final class DotistDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, N
             window.backgroundColor = .clear
             window.hasShadow = false
             window.isReleasedWhenClosed = false
+            window.collectionBehavior = [.fullScreenDisallowsTiling]
             window.appearance = panel.appearance
             window.delegate = self
             installAppKitContent(ViewsWindowView(model: model), in: window)
@@ -700,6 +701,7 @@ final class DotistDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, N
             window.hasShadow = true
             window.level = .floating
             window.isReleasedWhenClosed = false
+            window.collectionBehavior = [.fullScreenDisallowsTiling]
             window.appearance = panel.appearance
             let settingsView = SettingsWindowView(
                 model: model,
@@ -756,7 +758,7 @@ final class DotistDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, N
             window.hasShadow = true
             window.level = .floating
             window.isMovableByWindowBackground = true
-            window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+            window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .fullScreenDisallowsTiling]
             window.appearance = panel.appearance
             window.delegate = self
             quickWindow = window
@@ -790,6 +792,7 @@ final class DotistDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, N
             window.level = .floating
             window.isReleasedWhenClosed = false
             window.isMovableByWindowBackground = true
+            window.collectionBehavior = [.fullScreenDisallowsTiling]
             window.delegate = self
             window.appearance = panel.appearance
             window.center()

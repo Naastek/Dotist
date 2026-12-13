@@ -212,6 +212,37 @@ final class TaskListIntrinsicLayoutTests: XCTestCase {
             XCTAssertGreaterThanOrEqual(emptyTopY, maxDisclosureY,
                                         "Empty-state content must sit below folded auxiliary disclosures")
 
+            // Restore real scrollability + non-blocking hitTest verification.
+            let scroll = panel.taskScrollView
+            let docH = scroll.documentView?.bounds.height ?? 0
+            XCTAssertGreaterThanOrEqual(docH, 92 + 80, "Scroll content must include disclosures plus empty state height")
+            if height == 260 {
+                XCTAssertGreaterThan(docH, scroll.contentView.bounds.height,
+                                     "Short 260pt window must remain scrollable below auxiliary sections")
+            }
+            let firstDisclosurePt = panel.contentBelowFilterView.convert(
+                CGPoint(x: disclosures[0].bounds.midX, y: disclosures[0].bounds.midY),
+                from: disclosures[0]
+            )
+            let hitOnDisclosure = panel.listHostView.hitTest(firstDisclosurePt)
+            XCTAssertFalse(hitOnDisclosure === panel.emptyStateView,
+                           "Empty-state overlay must not intercept clicks intended for auxiliary disclosures")
+            XCTAssertTrue(hitOnDisclosure === disclosures[0] || hitOnDisclosure?.isDescendant(of: disclosures[0]) == true,
+                          "Click on auxiliary disclosure must reach DisclosureCellView")
+            if height == 260 {
+                let maxScrollY = max(0, docH - scroll.contentView.bounds.height)
+                scroll.contentView.scroll(to: NSPoint(x: 0, y: maxScrollY))
+                scroll.reflectScrolledClipView(scroll.contentView)
+                panel.syncEmptyStateFrame()
+            }
+            let addBtnCenter = panel.contentBelowFilterView.convert(
+                CGPoint(x: panel.emptyStateView.addButton.bounds.midX, y: panel.emptyStateView.addButton.bounds.midY),
+                from: panel.emptyStateView.addButton
+            )
+            let hitOnAdd = panel.listHostView.hitTest(addBtnCenter)
+            XCTAssertTrue(hitOnAdd === panel.emptyStateView.addButton || hitOnAdd?.isDescendant(of: panel.emptyStateView.addButton) == true,
+                          "Empty-state add button must remain directly clickable")
+
             let rep = try XCTUnwrap(canvas.bitmapImageRepForCachingDisplay(in: canvas.bounds))
             canvas.cacheDisplay(in: canvas.bounds, to: rep)
             if let dir = TestArtifacts.optionalDirectory(subdir: "intrinsic-layout") {

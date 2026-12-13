@@ -28,6 +28,8 @@ final class ViewsWindowView: FlippedView {
     private var contentStack: NSView?
     private var activePopover: NSPopover?
     private var cancellables: Set<AnyCancellable> = []
+    private var pendingSyncScheduled = false
+    private var pendingRebuildAfterDrag = false
 
     private var calendar: Calendar {
         var value = Calendar(identifier: .gregorian)
@@ -64,22 +66,44 @@ final class ViewsWindowView: FlippedView {
         scrollView.borderType = .noBorder
         addSubview(scrollView)
 
-        model.objectWillChange
-            .receive(on: DispatchQueue.main)
-            .sink { [weak self] _ in
-                self?.syncFromModel()
+        model.$tasks.dropFirst().sink { [weak self] _ in self?.scheduleModelSync() }.store(in: &cancellables)
+        model.$groups.dropFirst().sink { [weak self] _ in self?.scheduleModelSync() }.store(in: &cancellables)
+        model.$settings.dropFirst().sink { [weak self] _ in self?.scheduleModelSync() }.store(in: &cancellables)
+        model.$error.dropFirst().sink { [weak self] _ in self?.scheduleModelSync() }.store(in: &cancellables)
+        model.$dragId.dropFirst().sink { [weak self] dragId in
+            DispatchQueue.main.async { [weak self] in
+                guard let self, dragId == nil, self.pendingRebuildAfterDrag else { return }
+                self.pendingRebuildAfterDrag = false
+                self.syncFromModel()
             }
-            .store(in: &cancellables)
+        }.store(in: &cancellables)
+        AppModel.civilDateChanges().sink { [weak self] _ in
+            DispatchQueue.main.async { [weak self] in self?.scheduleModelSync() }
+        }.store(in: &cancellables)
 
         DotistTypography.shared.$preferences
             .dropFirst()
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in
-                self?.syncFromModel()
+                self?.scheduleModelSync()
             }
             .store(in: &cancellables)
 
         syncFromModel()
+    }
+
+    private func scheduleModelSync() {
+        guard !pendingSyncScheduled else { return }
+        pendingSyncScheduled = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.pendingSyncScheduled = false
+            if self.model.dragId != nil {
+                self.pendingRebuildAfterDrag = true
+                return
+            }
+            self.syncFromModel()
+        }
     }
 
     required init?(coder: NSCoder) { nil }
@@ -543,8 +567,10 @@ final class ViewsWindowView: FlippedView {
                 self?.keyboardDate = dateKey
                 self?.choose(date)
             }
-            drag.begin = { [weak self] in self?.model.beginDrag(task.id, scope: "calendar") }
-            drag.finish = { [weak self] in self?.model.endDrag() }
+            let dragModel = model
+            let dragTaskID = task.id
+            drag.begin = { [weak dragModel] in dragModel?.beginDrag(dragTaskID, scope: "calendar") }
+            drag.finish = { [weak dragModel] in dragModel?.endDrag() }
             drag.setAccessibilityElement(false)
             row.addSubview(drag)
 
@@ -960,8 +986,10 @@ final class ViewsWindowView: FlippedView {
 
             let drag = TaskDragSourceView(id: task.id, title: task.title, font: DotistDesign.nativeFont(14, weight: .semibold, language: model.language))
             drag.frame = titleLbl.frame
-            drag.begin = { [weak self] in self?.model.beginDrag(task.id, scope: "scheduled") }
-            drag.finish = { [weak self] in self?.model.endDrag() }
+            let dragModel = model
+            let dragTaskID = task.id
+            drag.begin = { [weak dragModel] in dragModel?.beginDrag(dragTaskID, scope: "scheduled") }
+            drag.finish = { [weak dragModel] in dragModel?.endDrag() }
             drag.setAccessibilityElement(false)
             labelBox.addSubview(drag)
 
@@ -1240,9 +1268,10 @@ private final class CalendarDropZoneView: FlippedView {
 
     override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
         guard let id = model.dragId, let task = model.tasks.first(where: { $0.id == id }) else { return false }
+        let targetDateKey = dateKey
         model.endDrag()
-        if task.dueDate == dateKey { return true }
-        model.change { _ = try $0.setDueDate(id, date: self.dateKey) }
+        if task.dueDate == targetDateKey { return true }
+        model.change { _ = try $0.setDueDate(id, date: targetDateKey) }
         return true
     }
 }
@@ -1267,9 +1296,10 @@ private final class BoardDropColumnView: FlippedView {
 
     override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
         guard let id = model.dragId, let task = model.tasks.first(where: { $0.id == id }) else { return false }
+        let targetStatus = status
         model.endDrag()
-        if task.status == status { return true }
-        model.change { _ = try $0.patchTask(id: id, status: self.status) }
+        if task.status == targetStatus { return true }
+        model.change { _ = try $0.patchTask(id: id, status: targetStatus) }
         return true
     }
 }
@@ -1525,8 +1555,11 @@ private final class ViewTaskCardView: ViewReorderDropZoneView {
             let drag = TaskDragSourceView(id: task.id, title: task.title, font: DotistDesign.nativeFont(12, language: model.language))
             drag.frame = titleLbl.frame
             drag.click = { [weak self] in self?.openAdjustments() }
-            drag.begin = { [weak self] in self?.model.beginDrag(self?.task.id ?? "", scope: self?.scope ?? "date") }
-            drag.finish = { [weak self] in self?.model.endDrag() }
+            let dragModel = model
+            let dragTaskID = task.id
+            let dragScope = scope
+            drag.begin = { [weak dragModel] in dragModel?.beginDrag(dragTaskID, scope: dragScope) }
+            drag.finish = { [weak dragModel] in dragModel?.endDrag() }
             drag.setAccessibilityElement(false)
             addSubview(drag)
             y += titleLbl.frame.height + 6
@@ -1591,8 +1624,11 @@ private final class ViewTaskCardView: ViewReorderDropZoneView {
 
         let drag = TaskDragSourceView(id: task.id, title: task.title, font: DotistDesign.nativeFont(14, language: model.language))
         drag.frame = titleLbl.frame
-        drag.begin = { [weak self] in self?.model.beginDrag(self?.task.id ?? "", scope: self?.scope ?? "board") }
-        drag.finish = { [weak self] in self?.model.endDrag() }
+        let dragModel = model
+        let dragTaskID = task.id
+        let dragScope = scope
+        drag.begin = { [weak dragModel] in dragModel?.beginDrag(dragTaskID, scope: dragScope) }
+        drag.finish = { [weak dragModel] in dragModel?.endDrag() }
         drag.setAccessibilityElement(false)
         addSubview(drag)
 
@@ -1709,13 +1745,15 @@ private final class CheckCircleView: NSView {
 // MARK: - Task Adjustment Popover
 
 @MainActor
-private final class TaskAdjustmentPopoverController: NSViewController, NSTextFieldDelegate {
+final class TaskAdjustmentPopoverController: NSViewController, NSTextFieldDelegate {
     private let model: AppModel
     private let task: DotistTask
     private let previousID: String?
     private let nextID: String?
     private let dismiss: () -> Void
 
+    private var savedTitleBaseline: String
+    private var titleObservation: AnyCancellable?
     private let titleField = NSTextField()
     private let statusPopup = NSPopUpButton(frame: .zero, pullsDown: false)
     private let startField: TaskDateFieldView
@@ -1724,6 +1762,7 @@ private final class TaskAdjustmentPopoverController: NSViewController, NSTextFie
     init(model: AppModel, task: DotistTask, previous: String?, next: String?, dismiss: @escaping () -> Void) {
         self.model = model
         self.task = task
+        self.savedTitleBaseline = task.title
         self.previousID = previous
         self.nextID = next
         self.dismiss = dismiss
@@ -1733,6 +1772,10 @@ private final class TaskAdjustmentPopoverController: NSViewController, NSTextFie
     }
 
     required init?(coder: NSCoder) { nil }
+
+    deinit {
+        titleObservation?.cancel()
+    }
 
     override func loadView() {
         let root = FlippedView(frame: NSRect(x: 0, y: 0, width: 280, height: 224))
@@ -1774,12 +1817,18 @@ private final class TaskAdjustmentPopoverController: NSViewController, NSTextFie
         y += 40
 
         startField.frame = CGRect(x: pad, y: y, width: innerW, height: 30)
-        startField.onHeightChanged = { [weak self] in self?.relayout(root) }
+        startField.onHeightChanged = { [weak self, weak root] in
+            guard let self, let root else { return }
+            self.relayout(root)
+        }
         root.addSubview(startField)
         y += 40
 
         dueField.frame = CGRect(x: pad, y: y, width: innerW, height: 30)
-        dueField.onHeightChanged = { [weak self] in self?.relayout(root) }
+        dueField.onHeightChanged = { [weak self, weak root] in
+            guard let self, let root else { return }
+            self.relayout(root)
+        }
         root.addSubview(dueField)
         y += 44
 
@@ -1803,11 +1852,31 @@ private final class TaskAdjustmentPopoverController: NSViewController, NSTextFie
         root.frame.size.height = y + 26 + pad
         view = root
         preferredContentSize = root.frame.size
+
+        let taskID = task.id
+        titleObservation = model.$tasks
+            .dropFirst()
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] tasks in
+                guard let self, let latest = tasks.first(where: { $0.id == taskID }) else { return }
+                if self.titleField.stringValue == self.savedTitleBaseline {
+                    self.titleField.stringValue = latest.title
+                    self.savedTitleBaseline = latest.title
+                }
+            }
     }
 
     override func viewWillDisappear() {
         super.viewWillDisappear()
-        commitEditedTitle()
+        commitPendingChanges()
+    }
+
+    override func viewDidDisappear() {
+        super.viewDidDisappear()
+        startField.onHeightChanged = nil
+        dueField.onHeightChanged = nil
+        titleObservation?.cancel()
+        titleObservation = nil
     }
 
     private func relayout(_ root: FlippedView) {
@@ -1826,10 +1895,20 @@ private final class TaskAdjustmentPopoverController: NSViewController, NSTextFie
         preferredContentSize = CGSize(width: 280, height: totalH)
     }
 
+    private func commitPendingChanges() {
+        commitEditedTitle()
+        startField.commitPendingInput()
+        dueField.commitPendingInput()
+    }
+
     private func commitEditedTitle() {
         let trimmed = titleField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, trimmed != task.title else { return }
-        model.change { _ = try $0.patchTask(id: self.task.id, title: trimmed) }
+        guard !trimmed.isEmpty, trimmed != savedTitleBaseline else { return }
+        let taskID = task.id
+        let latestTitle = model.tasks.first(where: { $0.id == taskID })?.title ?? savedTitleBaseline
+        guard latestTitle == savedTitleBaseline || trimmed == latestTitle else { return }
+        savedTitleBaseline = trimmed
+        model.change { _ = try $0.patchTask(id: taskID, title: trimmed) }
     }
 
     @objc private func statusChanged() {
@@ -1837,7 +1916,8 @@ private final class TaskAdjustmentPopoverController: NSViewController, NSTextFie
         let idx = statusPopup.indexOfSelectedItem
         guard statuses.indices.contains(idx) else { return }
         let chosen = statuses[idx]
-        model.change { _ = try $0.patchTask(id: self.task.id, status: chosen) }
+        let taskID = task.id
+        model.change { _ = try $0.patchTask(id: taskID, status: chosen) }
     }
 
     @objc private func reorderMoveUp() {
@@ -1849,7 +1929,7 @@ private final class TaskAdjustmentPopoverController: NSViewController, NSTextFie
     }
 
     @objc private func doneClicked() {
-        commitEditedTitle()
+        commitPendingChanges()
         dismiss()
     }
 
@@ -1982,6 +2062,12 @@ private final class TaskDateFieldView: FlippedView, NSTextFieldDelegate {
         return false
     }
 
+    func commitPendingInput() {
+        let requested = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard requested != base else { return }
+        submit(requested)
+    }
+
     private func submit(_ requested: String) {
         guard !saving else { pendingSave = requested; return }
         guard current == base || requested == current else {
@@ -1998,6 +2084,8 @@ private final class TaskDateFieldView: FlippedView, NSTextFieldDelegate {
             return
         }
         let value = requested.isEmpty ? nil : requested
+        let isStart = start
+        let taskID = task.id
         saving = true
         model.change(completed: { [weak self] in
             guard let self else { return }
@@ -2014,8 +2102,8 @@ private final class TaskDateFieldView: FlippedView, NSTextFieldDelegate {
             self?.saving = false
             self?.pendingSave = nil
         }) { store in
-            if self.start { _ = try store.setStartDate(self.task.id, date: value) }
-            else { _ = try store.setDueDate(self.task.id, date: value) }
+            if isStart { _ = try store.setStartDate(taskID, date: value) }
+            else { _ = try store.setDueDate(taskID, date: value) }
         }
     }
 }
@@ -2147,7 +2235,8 @@ private final class GanttTrackView: FlippedView {
             let adjustEnd = event.modifierFlags.contains(.shift)
             let first = adjustEnd ? task.startDate : shift(task.startDate, days: delta)
             let last = shift(task.dueDate, days: delta)
-            model.change { _ = try $0.setDateRange(self.task.id, start: first, due: last) }
+            let taskID = task.id
+            model.change { _ = try $0.setDateRange(taskID, start: first, due: last) }
             return
         }
         super.keyDown(with: event)
@@ -2209,9 +2298,10 @@ private final class GanttTrackView: FlippedView {
             self?.updateBar()
         }
         guard delta != 0 else { finish(); return }
+        let taskID = task.id
         saving = true
         model.change(completed: finish, failed: finish) {
-            _ = try $0.setDateRange(self.task.id, start: newStart, due: newDue)
+            _ = try $0.setDateRange(taskID, start: newStart, due: newDue)
         }
     }
 

@@ -156,8 +156,15 @@ final class GroupManagerView: FlippedView, NSTextFieldDelegate {
         setupBody()
         reload()
 
-        model.$groups.dropFirst().sink { [weak self] _ in self?.reload() }.store(in: &subscriptions)
-        model.$settings.dropFirst().sink { [weak self] _ in self?.reload() }.store(in: &subscriptions)
+        model.$groups.dropFirst().sink { [weak self] _ in
+            DispatchQueue.main.async { [weak self] in self?.reload() }
+        }.store(in: &subscriptions)
+        model.$tasks.dropFirst().sink { [weak self] _ in
+            DispatchQueue.main.async { [weak self] in self?.reload() }
+        }.store(in: &subscriptions)
+        model.$settings.dropFirst().sink { [weak self] _ in
+            DispatchQueue.main.async { [weak self] in self?.reload() }
+        }.store(in: &subscriptions)
     }
 
     required init?(coder: NSCoder) { nil }
@@ -291,6 +298,7 @@ final class GroupManagerView: FlippedView, NSTextFieldDelegate {
         activePopover?.close()
         let pop = NSPopover()
         pop.behavior = .transient
+        pop.animates = !DotistMotion.shouldReduceMotion
         let vc = ColorPalettePopoverController(
             model: model,
             selected: DotistGroupColor(rawValue: group.color),

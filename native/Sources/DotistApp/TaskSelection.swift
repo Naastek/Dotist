@@ -62,6 +62,7 @@ struct TaskSelection: Equatable {
     private var pendingKeepFocus: PendingKeepFocus?
     var onFocusTargetChanged: ((String?, String?) -> Void)?
     var onSelectionChanged: ((Set<String>) -> Void)?
+    var onKeyboardFocusRequested: ((String) -> Void)?
     let navigation = PassthroughSubject<String, Never>()
     private var rows: [String: TaskRowSelection] = [:]
 
@@ -138,16 +139,23 @@ struct TaskSelection: Equatable {
     }
 
     func ensureValidFocusTarget(in order: [String], restoreFocusIfNeeded: Bool = false) {
+        let validIDs = Set(order)
+        if rows.count > validIDs.count + 32 {
+            rows = rows.filter { key, _ in
+                validIDs.contains(key) || value.ids.contains(key) || key == focusTargetID || key == pendingKeepFocus?.id
+            }
+        }
         if let pending = pendingKeepFocus {
             if order.contains(pending.id) {
                 pendingKeepFocus = nil
                 setFocusTarget(pending.id)
                 lastVisibleOrder = order
-                if pending.assertKeyboardFocus, !(NSApp.keyWindow?.firstResponder is NSTextView) {
-                    row(pending.id).focusRequest.send()
-                }
                 if pending.scroll {
                     navigation.send(pending.id)
+                }
+                if pending.assertKeyboardFocus, !(NSApp.keyWindow?.firstResponder is NSTextView) {
+                    row(pending.id).focusRequest.send()
+                    onKeyboardFocusRequested?(pending.id)
                 }
                 return
             } else if order != lastVisibleOrder || order.isEmpty {
@@ -167,8 +175,9 @@ struct TaskSelection: Equatable {
            let recovered,
            recovered != previousTarget,
            !(NSApp.keyWindow?.firstResponder is NSTextView) {
-            row(recovered).focusRequest.send()
             navigation.send(recovered)
+            row(recovered).focusRequest.send()
+            onKeyboardFocusRequested?(recovered)
         }
     }
 

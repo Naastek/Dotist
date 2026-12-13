@@ -145,7 +145,16 @@ extension MainPanelView: NSTextFieldDelegate {
         composerDueLabel.isHidden = dateLabel == nil
         composerCalendarIcon.tintColor = dueColor
         let iconVisible = dateLabel != nil || composerHovered || composerFocused
-        composerCalendarIcon.alphaValue = iconVisible ? 1 : 0
+        let targetIconAlpha: CGFloat = iconVisible ? 1 : 0
+        if abs(composerCalendarIcon.alphaValue - targetIconAlpha) > 0.01 {
+            if !DotistMotion.shouldReduceMotion && window?.isVisible == true {
+                DotistMotion.animate(duration: 0.15, timing: .easeOut) {
+                    self.composerCalendarIcon.animator().alphaValue = targetIconAlpha
+                }
+            } else {
+                composerCalendarIcon.alphaValue = targetIconAlpha
+            }
+        }
         composerDueButton.toolTip = dateHelp
         composerDueButton.setAccessibilityLabel(model.text("设置到期日"))
         composerDueButton.setAccessibilityValue(dateLabel ?? "")
@@ -309,10 +318,33 @@ extension MainPanelView: NSTextFieldDelegate {
     func updateTagSuggestionsPopup() {
         let suggestions = tagSuggestions
         guard !suggestions.isEmpty && !tagSuggestionsDismissed && composerFocused else {
-            tagSuggestionsPopup.isHidden = true
+            if !tagSuggestionsPopup.isHidden {
+                if !DotistMotion.shouldReduceMotion && window?.isVisible == true {
+                    DotistMotion.animate(duration: 0.14, timing: .easeOut, changes: {
+                        self.tagSuggestionsPopup.animator().alphaValue = 0
+                    }, completion: { [weak self] in
+                        guard let self, self.tagSuggestionsPopup.alphaValue < 0.01 else { return }
+                        self.tagSuggestionsPopup.isHidden = true
+                    })
+                } else {
+                    tagSuggestionsPopup.alphaValue = 0
+                    tagSuggestionsPopup.isHidden = true
+                }
+            }
             return
         }
+        let wasHidden = tagSuggestionsPopup.isHidden
         tagSuggestionsPopup.isHidden = false
+        if wasHidden {
+            if !DotistMotion.shouldReduceMotion && window?.isVisible == true {
+                tagSuggestionsPopup.alphaValue = 0
+                DotistMotion.animate(duration: 0.14, timing: .easeOut) {
+                    self.tagSuggestionsPopup.animator().alphaValue = 1
+                }
+            } else {
+                tagSuggestionsPopup.alphaValue = 1
+            }
+        }
         for sub in tagSuggestionsPopup.subviews where sub !== tagSuggestionsGlass {
             sub.removeFromSuperview()
         }
@@ -362,8 +394,34 @@ extension MainPanelView: NSTextFieldDelegate {
     func updateToastVisibility() {
         let active = notice != nil || (undoToastVisible && model.undo != nil)
         toastTimer.setActive(active, every: 0.1)
-        toastContainer.isHidden = !active
-        guard active else { return }
+        if !active {
+            if !toastContainer.isHidden {
+                if !DotistMotion.shouldReduceMotion && window?.isVisible == true {
+                    DotistMotion.animate(duration: 0.15, timing: .easeOut, changes: {
+                        self.toastContainer.animator().alphaValue = 0
+                    }, completion: { [weak self] in
+                        guard let self, self.toastContainer.alphaValue < 0.01 else { return }
+                        self.toastContainer.isHidden = true
+                    })
+                } else {
+                    toastContainer.alphaValue = 0
+                    toastContainer.isHidden = true
+                }
+            }
+            return
+        }
+        let wasHidden = toastContainer.isHidden
+        toastContainer.isHidden = false
+        if wasHidden {
+            if !DotistMotion.shouldReduceMotion && window?.isVisible == true {
+                toastContainer.alphaValue = 0
+                DotistMotion.animate(duration: 0.15, timing: .easeOut) {
+                    self.toastContainer.animator().alphaValue = 1
+                }
+            } else {
+                toastContainer.alphaValue = 1
+            }
+        }
 
         if let notice {
             toastLabel.title = model.text(notice)
@@ -531,14 +589,26 @@ extension MainPanelView: NSTextFieldDelegate {
     func settleDraftRow(after anchorID: String, sealHistory: Bool = true) -> Bool {
         guard draftAfterTaskID == anchorID else { return false }
         let alreadySaving = draftSaving
-        let titleToSave = TaskDraftFlow.titleToSave(draftTitle)
+        let rawDraft = draftTitle
+        let titleToSave = TaskDraftFlow.titleToSave(rawDraft)
         let parent = draftParentID
         let plan = draftPlan
+        let savedHeight = draftHeight
         let task = model.tasks.first(where: { $0.id == anchorID })
         clearDraft()
         reloadListEntries()
         if !alreadySaving, let task, let titleToSave {
-            model.change(sealHistory: sealHistory) { store in
+            model.change(sealHistory: sealHistory, failed: { [weak self] in
+                guard let self else { return }
+                if self.draftAfterTaskID == nil && self.editingTaskID == nil && self.addingToGroup == nil {
+                    self.draftAfterTaskID = anchorID
+                    self.draftTitle = rawDraft
+                    self.draftParentID = parent
+                    self.draftPlan = plan
+                    self.draftHeight = savedHeight
+                    self.reloadListEntries()
+                }
+            }) { store in
                 let newTask = try store.addTask(title: titleToSave, category: task.category, parentId: parent,
                                                 dueDate: plan == nil ? task.dueDate : nil, plan: plan)
                 let hierarchy = TaskHierarchy(try store.listTasks())
@@ -555,12 +625,20 @@ extension MainPanelView: NSTextFieldDelegate {
     func settleGroupDraft(for groupID: String, sealHistory: Bool = true) -> Bool {
         guard addingToGroup == groupID else { return false }
         let alreadySaving = groupSubmitting
-        let titleToSave = TaskDraftFlow.titleToSave(groupTitles[groupID] ?? "")
+        let rawTitle = groupTitles[groupID] ?? ""
+        let titleToSave = TaskDraftFlow.titleToSave(rawTitle)
         addingToGroup = nil
         groupTitles.removeValue(forKey: groupID)
         reloadListEntries()
         if !alreadySaving, let titleToSave, model.groups.contains(where: { $0.id == groupID }) {
-            model.change(sealHistory: sealHistory) { _ = try $0.addTask(title: titleToSave, category: groupID) }
+            model.change(sealHistory: sealHistory, failed: { [weak self] in
+                guard let self else { return }
+                if self.addingToGroup == nil && self.editingTaskID == nil && self.draftAfterTaskID == nil {
+                    self.addingToGroup = groupID
+                    self.groupTitles[groupID] = rawTitle
+                    self.reloadListEntries()
+                }
+            }) { _ = try $0.addTask(title: titleToSave, category: groupID) }
             return true
         }
         if sealHistory { model.sealUndoHistory() }

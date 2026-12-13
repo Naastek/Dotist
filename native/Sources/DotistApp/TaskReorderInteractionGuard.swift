@@ -9,6 +9,8 @@ final class TaskReorderInteractionGuardView: NSView {
     var undoRedo: (Bool) -> Bool = { _ in false }
     var dismissEditor: () -> Void = {}
     var onPointerDown: (Bool) -> Void = { _ in }
+    var onPointerDragged: (NSEvent) -> Void = { _ in }
+    var onPointerEnded: (NSEvent) -> Void = { _ in }
     var onPointerUp: () -> Void = {}
 
     private var monitor: Any?
@@ -16,6 +18,7 @@ final class TaskReorderInteractionGuardView: NSView {
     private weak var guardedWindow: NSWindow?
     private var originalBackgroundMovement: Bool?
     private var originalMovable: Bool?
+    private var pointerActive = false
 
     override var isFlipped: Bool { true }
     override var mouseDownCanMoveWindow: Bool { false }
@@ -28,16 +31,28 @@ final class TaskReorderInteractionGuardView: NSView {
         let center = NotificationCenter.default
         observers = [
             center.addObserver(forName: NSWindow.didResignKeyNotification, object: window, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated { self?.restoreWindowMovement() }
+                MainActor.assumeIsolated { self?.handleSessionInterrupted() }
+            },
+            center.addObserver(forName: NSWindow.willCloseNotification, object: window, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.handleSessionInterrupted() }
+            },
+            center.addObserver(forName: NSApplication.didResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.handleSessionInterrupted() }
             },
             center.addObserver(forName: NSMenu.didBeginTrackingNotification, object: nil, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated { self?.restoreWindowMovement() }
             }
         ]
         monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseDragged, .leftMouseUp, .keyDown]) { [weak self] event in
-            self?.handleLocalEvent(event) ?? event
+            guard let self else { return event }
+            return self.handleLocalEvent(event)
         }
         TaskDragDiagnostics.record("native.guard-installed", fields: ["windowNumber": "\(window.windowNumber)"])
+    }
+
+    private func handleSessionInterrupted() {
+        if dragging { cancel() }
+        restoreWindowMovement()
     }
 
     private func hitTestWindowPoint(_ locationInWindow: NSPoint) -> NSView? {
@@ -59,7 +74,17 @@ final class TaskReorderInteractionGuardView: NSView {
                 "dragging": "\(dragging)", "movableByBackground": "\(self.window?.isMovableByWindowBackground == true)"
             ])
         }
-        if event.type == .leftMouseUp { onPointerUp(); restoreWindowMovement(); return event }
+        if event.type == .leftMouseDragged, event.window === self.window {
+            onPointerDragged(event)
+            return event
+        }
+        if event.type == .leftMouseUp {
+            if event.window === self.window || dragging || pointerActive {
+                onPointerEnded(event)
+                restoreWindowMovement()
+            }
+            return event
+        }
         guard event.window === self.window else { return event }
         if let redo = TaskPanelUndoShortcut.redo(for: event, responder: self.window?.firstResponder), undoRedo(redo) {
             return nil
@@ -72,6 +97,7 @@ final class TaskReorderInteractionGuardView: NSView {
         }
         if event.type == .leftMouseDown {
             restoreWindowMovement()
+            pointerActive = true
             let hit = hitTestWindowPoint(event.locationInWindow)
             let activeEditor = self.window?.firstResponder as? TaskTextView
             let hitTaskEditor = (hit is TaskTextView) || (activeEditor.map { hit === $0 || hit?.isDescendant(of: $0) == true } ?? false)
@@ -95,7 +121,9 @@ final class TaskReorderInteractionGuardView: NSView {
     }
 
     private func restoreWindowMovement() {
-        onPointerUp()
+        let wasActive = pointerActive
+        pointerActive = false
+        if wasActive { onPointerUp() }
         if let originalBackgroundMovement { guardedWindow?.isMovableByWindowBackground = originalBackgroundMovement }
         if let originalMovable { guardedWindow?.isMovable = originalMovable }
         originalMovable = nil

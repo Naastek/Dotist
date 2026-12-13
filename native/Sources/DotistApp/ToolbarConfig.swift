@@ -90,8 +90,10 @@ final class ToolbarConfig: ObservableObject {
     /// Moves `item` to the slot currently held by `target` (⌘-drag reorder).
     func move(_ item: ToolbarItem, onto target: ToolbarItem) {
         guard item != .collapse, target != .collapse, item != target, let from = order.firstIndex(of: item), let to = order.firstIndex(of: target) else { return }
-        order.remove(at: from)
-        order.insert(item, at: to)
+        var next = order
+        next.remove(at: from)
+        next.insert(item, at: to)
+        order = next
         save()
     }
     func reset() { order = Self.defaultOrder; visibility = Self.defaultVisibility; save() }

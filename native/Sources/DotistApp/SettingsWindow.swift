@@ -44,6 +44,10 @@ final class SettingsWindowView: FlippedView {
     private var managerSheetWindow: NSWindow?
     private var cancellables: Set<AnyCancellable> = []
     private var workspaceObserver: NSObjectProtocol?
+    private var mcpSelectedClient = "codex"
+    private var shortcutRecordingActive = false
+    private var pendingSyncAfterRecording = false
+    private var pendingSyncScheduled = false
 
     init(
         model: AppModel,
@@ -144,10 +148,29 @@ final class SettingsWindowView: FlippedView {
         detailScrollView.borderType = .noBorder
         addSubview(detailScrollView)
 
-        // Observers
-        model.objectWillChange
+        // Observers (selective to avoid rebuilding on unrelated task/busy/undo updates)
+        model.$settings
+            .dropFirst()
             .receive(on: DispatchQueue.main)
-            .sink { [weak self] _ in self?.syncAll() }
+            .sink { [weak self] _ in self?.scheduleSyncAll() }
+            .store(in: &cancellables)
+
+        model.$launchAtLogin
+            .dropFirst()
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                guard let self else { return }
+                if self.activeModule == .general { self.scheduleSyncAll() }
+            }
+            .store(in: &cancellables)
+
+        model.$groups
+            .dropFirst()
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                guard let self else { return }
+                if !self.query.isEmpty || self.activeModule == .appearance { self.scheduleSyncAll() }
+            }
             .store(in: &cancellables)
 
         updater.objectWillChange
@@ -282,6 +305,20 @@ final class SettingsWindowView: FlippedView {
         DotistMotion.disableActions {
             sidebarDivider.backgroundColor = DotistDesign.resolve(DotistDesign.rule, in: effectiveAppearance)
             detailBackgroundLayer.backgroundColor = DotistDesign.resolve(DotistDesign.paper, in: effectiveAppearance)
+        }
+    }
+
+    private func scheduleSyncAll() {
+        guard !pendingSyncScheduled else { return }
+        pendingSyncScheduled = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.pendingSyncScheduled = false
+            if self.shortcutRecordingActive {
+                self.pendingSyncAfterRecording = true
+                return
+            }
+            self.syncAll()
         }
     }
 
@@ -797,7 +834,13 @@ final class SettingsWindowView: FlippedView {
     }
 
     private func buildMCPSections(width: CGFloat) -> [NSView] {
-        let mcpView = MCPSettingsView(model: model, service: model.mcp, emphasized: emphasized)
+        let mcpView = MCPSettingsView(
+            model: model,
+            service: model.mcp,
+            emphasized: emphasized,
+            selectedClient: mcpSelectedClient,
+            onSelectClient: { [weak self] client in self?.mcpSelectedClient = client }
+        )
         mcpView.onRegisterAnchors = { [weak self] map in
             for (k, v) in map { self?.anchorViews[k] = v }
         }
@@ -1026,8 +1069,19 @@ final class SettingsWindowView: FlippedView {
             empty: model.text("未设置"),
             recordingText: model.text("按下新的快捷键…"),
             language: model.language,
-            begin: beginShortcutCapture,
-            finish: { [weak self] captured in self?.endShortcutCapture(id, captured) }
+            begin: { [weak self] in
+                self?.shortcutRecordingActive = true
+                self?.beginShortcutCapture()
+            },
+            finish: { [weak self] captured in
+                guard let self else { return }
+                self.shortcutRecordingActive = false
+                self.endShortcutCapture(id, captured)
+                if self.pendingSyncAfterRecording {
+                    self.pendingSyncAfterRecording = false
+                    self.scheduleSyncAll()
+                }
+            }
         )
 
         let clearBtn = DotistPlainButton()
@@ -1219,23 +1273,12 @@ final class SettingsNavRowView: FlippedView {
     }
 
     private func updateAppearance(animated: Bool) {
-        let color = (selected || hovering) ? DotistDesign.ink : DotistDesign.muted
+        let color = selected ? DotistDesign.accent : hovering ? DotistDesign.ink : DotistDesign.muted
         iconView.tintColor = color
         titleView.configure(title: titleText, size: 13, weight: selected ? .semibold : .regular, serif: false, language: language, color: color)
 
-        let alpha: CGFloat = selected ? 0.22 : hovering ? 0.12 : 0
-        let bg = DotistDesign.resolve(DotistDesign.rule.withAlphaComponent(alpha), in: effectiveAppearance)
-        let motion = SettingsMotion(reduceMotion: LayoutMotionInputs.shouldReduceMotion(false))
-        if animated, let duration = motion.hoverDuration {
-            CATransaction.begin()
-            CATransaction.setAnimationDuration(duration)
-            CATransaction.setAnimationTimingFunction(CAMediaTimingFunction(name: .easeOut))
-            plateLayer.backgroundColor = bg
-            CATransaction.commit()
-        } else {
-            DotistMotion.disableActions {
-                plateLayer.backgroundColor = bg
-            }
+        DotistMotion.disableActions {
+            plateLayer.backgroundColor = NSColor.clear.cgColor
         }
     }
 }

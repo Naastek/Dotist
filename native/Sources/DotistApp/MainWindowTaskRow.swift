@@ -36,10 +36,8 @@ final class TaskRowCellView: NSTableCellView {
     var hasActiveInlineEditor: Bool { inlineEditor != nil }
     private var trackingArea: NSTrackingArea?
     private var isHovered = false
-    private var pointerDownInPanel: CGPoint?
-    private var pointerDownWindowPoint: CGPoint?
-    private var holdTimer: Timer?
-    private var dragStarted = false
+    private var paintOnly = false
+    private var collapseFraction: CGFloat = 1
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -95,7 +93,6 @@ final class TaskRowCellView: NSTableCellView {
     }
 
     required init?(coder: NSCoder) { nil }
-    deinit { holdTimer?.invalidate() }
 
     override var isFlipped: Bool { true }
     override var acceptsFirstResponder: Bool { true }
@@ -103,11 +100,35 @@ final class TaskRowCellView: NSTableCellView {
     override var mouseDownCanMoveWindow: Bool { false }
 
     override func hitTest(_ point: NSPoint) -> NSView? {
+        guard !paintOnly else { return nil }
         guard let result = super.hitTest(point) else { return nil }
         if result === contentArea || result === titleClipView || result === metadataContainer {
             return self
         }
         return result
+    }
+
+    override func isAccessibilityElement() -> Bool {
+        !paintOnly
+    }
+
+    override func accessibilityChildren() -> [Any]? {
+        paintOnly ? [] : super.accessibilityChildren()
+    }
+
+    func applyCollapsePresentation(paintOnly: Bool, fraction: CGFloat) {
+        self.paintOnly = paintOnly
+        self.collapseFraction = fraction
+        setAccessibilityElement(!paintOnly)
+        setAccessibilityHidden(paintOnly)
+        if paintOnly {
+            setAccessibilityIdentifier("")
+        } else if let taskID = rowInfo?.task.id {
+            setAccessibilityIdentifier("task-row:\(taskID)")
+        }
+        layer?.masksToBounds = fraction < 0.999
+        let baseAlpha: CGFloat = (rowInfo?.context == true) ? 0.5 : 1.0
+        alphaValue = baseAlpha * max(0, min(1, fraction))
     }
 
     private func setupActionButton(_ btn: DotistPlainButton, symbol: String) {
@@ -119,10 +140,20 @@ final class TaskRowCellView: NSTableCellView {
 
     override func prepareForReuse() {
         super.prepareForReuse()
-        holdTimer?.invalidate(); holdTimer = nil
-        pointerDownInPanel = nil
-        dragStarted = false
         isHovered = false
+        paintOnly = false
+        collapseFraction = 1
+        setAccessibilityElement(true)
+        setAccessibilityHidden(false)
+        layer?.masksToBounds = false
+        titleClipView.layer?.mask = nil
+        DotistMotion.disableActions {
+            bgLayer.backgroundColor = NSColor.clear.cgColor
+            placeholderFillLayer.isHidden = true
+            placeholderBorderLayer.isHidden = true
+            actionsContainer.alphaValue = 0
+            actionsContainer.isHidden = true
+        }
         inlineEditor?.detachCallbacks()
         inlineEditor?.removeFromSuperview()
         inlineEditor = nil
@@ -473,65 +504,23 @@ final class TaskRowCellView: NSTableCellView {
         refreshVisualState()
     }
 
-    // MARK: - Native Click & Drag-Reorder
+    // MARK: - Native Click & Drag-Reorder (delegated to panel-level lifecycle)
 
     override func mouseDown(with event: NSEvent) {
-        guard let panel, rowInfo != nil else { return }
+        guard let panel, let rowInfo else { return }
         if event.modifierFlags.contains(.control) {
             rightMouseDown(with: event)
             return
         }
-        guard !panel.hold.pointerInsideEditor else { return }
-        let ptInPanel = panel.convert(event.locationInWindow, from: nil)
-        pointerDownInPanel = ptInPanel
-        pointerDownWindowPoint = event.locationInWindow
-        dragStarted = false
-        panel.hold.pointer = ptInPanel
-
-        holdTimer?.invalidate()
-        holdTimer = Timer.scheduledTimer(withTimeInterval: TaskHoldTracker.duration, repeats: false) { [weak self] _ in
-            MainActor.assumeIsolated {
-                guard let self, let panel = self.panel, let info = self.rowInfo,
-                      let start = self.pointerDownInPanel, !self.dragStarted,
-                      !panel.hold.pointerInsideEditor else { return }
-                self.dragStarted = true
-                panel.hold.lifted = true
-                panel.reorderRuntime.send(.begin(info.task.id, start))
-            }
-        }
+        panel.beginRowPointerDown(task: rowInfo.task, windowPoint: event.locationInWindow)
     }
 
     override func mouseDragged(with event: NSEvent) {
-        guard let panel, let rowInfo, let start = pointerDownInPanel else { return }
-        guard !panel.hold.pointerInsideEditor else { return }
-        let current = panel.convert(event.locationInWindow, from: nil)
-        panel.hold.pointer = current
-        if !dragStarted {
-            guard hypot(current.x - start.x, current.y - start.y) >= 6 else { return }
-            holdTimer?.invalidate(); holdTimer = nil
-            dragStarted = true
-            panel.reorderRuntime.send(.begin(rowInfo.task.id, start))
-        }
-        panel.reorderRuntime.send(.move(rowInfo.task.id, current))
+        panel?.handleRowPointerDragged(windowPoint: event.locationInWindow)
     }
 
     override func mouseUp(with event: NSEvent) {
-        holdTimer?.invalidate(); holdTimer = nil
-        guard let panel, let rowInfo else { return }
-        defer {
-            pointerDownInPanel = nil
-            pointerDownWindowPoint = nil
-            dragStarted = false
-            panel.hold.finish()
-        }
-        if dragStarted {
-            let current = panel.convert(event.locationInWindow, from: nil)
-            panel.reorderRuntime.send(.end(rowInfo.task.id, current))
-            return
-        }
-        guard !panel.hold.suppressesClick,
-              bounds.contains(convert(event.locationInWindow, from: nil)) else { return }
-        panel.clickRow(rowInfo.task, edit: true, clickWindowPoint: pointerDownWindowPoint)
+        panel?.handleRowPointerUp(windowPoint: event.locationInWindow)
     }
 
     override func rightMouseDown(with event: NSEvent) {
@@ -591,6 +580,17 @@ final class GroupHeaderCellView: NSTableCellView {
     required init?(coder: NSCoder) { nil }
     override var isFlipped: Bool { true }
 
+    override func prepareForReuse() {
+        super.prepareForReuse()
+        hovered = false
+        group = nil
+        region = ""
+        afterTaskID = nil
+        headerView?.removeFromSuperview()
+        headerView = nil
+        addButton.alphaValue = 0
+    }
+
     func configure(panel: MainPanelView, group: DotistGroup, region: String, empty: Bool, afterTaskID: String?, topInset: CGFloat, visible: Bool) {
         self.panel = panel
         self.group = group
@@ -606,8 +606,9 @@ final class GroupHeaderCellView: NSTableCellView {
         }
 
         let collapsed = panel.state.collapsedGroups.contains(group.id)
+        let sharedMotion = panel.groupCollapseMotion(for: group.id)
         if headerView == nil {
-            let hv = GroupCollapseHeaderView(title: group.name, language: panel.model.language, collapsed: collapsed, hovered: hovered, empty: empty) { [weak panel] in
+            let hv = GroupCollapseHeaderView(title: group.name, language: panel.model.language, collapsed: collapsed, hovered: hovered, empty: empty, sharedMotion: sharedMotion) { [weak panel] in
                 panel?.toggleGroupCollapsed(group.id)
             }
             addSubview(hv, positioned: .below, relativeTo: addButton)
@@ -634,13 +635,24 @@ final class GroupHeaderCellView: NSTableCellView {
             let after = self.afterTaskID.flatMap { id in panel.model.tasks.first { $0.id == id } }
             panel.beginGroupDraft(group, after: after)
         }
-        updateHoverAlpha()
+        updateHoverAlpha(animated: false)
         needsLayout = true
     }
 
-    private func updateHoverAlpha() {
+    func refreshDisclosureInk() {
+        headerView?.refreshDisclosureInk()
+    }
+
+    private func updateHoverAlpha(animated: Bool = true) {
         let visible = hovered || (panel?.addingToGroup == group?.id && group != nil)
-        addButton.alphaValue = visible ? 1 : 0
+        let target: CGFloat = visible ? 1 : 0
+        if animated && !DotistMotion.shouldReduceMotion {
+            DotistMotion.animate(duration: 0.14, timing: .easeOut) {
+                self.addButton.animator().alphaValue = target
+            }
+        } else {
+            addButton.alphaValue = target
+        }
     }
 
     override func updateTrackingAreas() {
@@ -741,7 +753,9 @@ final class DraftRowCellView: NSTableCellView {
     private let bgLayer = CALayer()
     private let checkmark = TaskCheckmarkView()
     private var editor: TaskEditorView?
+    private var activeDraftKey: String?
     private var depth: Int = 0
+    var hasActiveEditor: Bool { editor != nil }
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -757,6 +771,7 @@ final class DraftRowCellView: NSTableCellView {
 
     override func prepareForReuse() {
         super.prepareForReuse()
+        activeDraftKey = nil
         editor?.detachCallbacks()
         editor?.removeFromSuperview()
         editor = nil
@@ -769,9 +784,24 @@ final class DraftRowCellView: NSTableCellView {
         checkmark.completed = false
         checkmark.childrenCompleted = []
 
+        let key = "task:\(afterTask.id)"
+        let minH = TaskRowMetrics.height(depth, titleHeight: 20)
+        if activeDraftKey == key, let ed = editor {
+            ed.onTextChange = { [weak panel] text in panel?.draftTitle = text }
+            ed.onCommit = { [weak panel] in panel?.saveDraft(after: afterTask, continueEditing: true) }
+            ed.onIndent = { [weak panel] reverse in
+                guard let panel else { return }
+                panel.draftParentID = TaskDraftFlow.parent(reverse: reverse, current: panel.draftParentID, after: afterTask, tasks: panel.model.tasks)
+                panel.reloadListEntries()
+            }
+            ed.onBlur = { [weak panel] in _ = panel?.settleDraftRow(after: afterTask.id, sealHistory: true) }
+            needsLayout = true
+            return
+        }
+
         editor?.detachCallbacks()
         editor?.removeFromSuperview()
-        let minH = TaskRowMetrics.height(depth, titleHeight: 20)
+        activeDraftKey = key
         let ed = TaskEditorView(
             text: panel.draftTitle,
             font: DotistDesign.nativeFont(13, language: panel.model.language),
@@ -805,8 +835,18 @@ final class DraftRowCellView: NSTableCellView {
         checkmark.completed = false
         checkmark.childrenCompleted = []
 
+        let key = "group:\(group.id)"
+        if activeDraftKey == key, let ed = editor {
+            ed.onTextChange = { [weak panel] text in panel?.groupTitles[group.id] = text }
+            ed.onCommit = { [weak panel] in panel?.saveGroupDraft(group, continuing: true) }
+            ed.onBlur = { [weak panel] in _ = panel?.settleGroupDraft(for: group.id, sealHistory: true) }
+            needsLayout = true
+            return
+        }
+
         editor?.detachCallbacks()
         editor?.removeFromSuperview()
+        activeDraftKey = key
         let ed = TaskEditorView(
             text: panel.groupTitles[group.id] ?? "",
             font: DotistDesign.nativeFont(13, language: panel.model.language),
@@ -871,8 +911,11 @@ extension MainPanelView {
 
     func focusTaskRow(_ id: String) {
         selection.row(id).focusRequest.send()
-        if let idx = presentedEntries.firstIndex(where: { $0.row?.task.id == id }),
-           let cell = taskTableView.view(atColumn: 0, row: idx, makeIfNecessary: false) {
+        guard let idx = presentedEntries.firstIndex(where: { $0.row?.task.id == id }) else { return }
+        taskTableView.scrollRowToVisible(idx)
+        taskScrollView.layoutSubtreeIfNeeded()
+        taskTableView.layoutSubtreeIfNeeded()
+        if let cell = taskTableView.view(atColumn: 0, row: idx, makeIfNecessary: true) {
             window?.makeFirstResponder(cell)
         }
     }

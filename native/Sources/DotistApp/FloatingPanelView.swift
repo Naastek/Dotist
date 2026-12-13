@@ -61,6 +61,8 @@ final class FloatingPanelHostView: FlippedView {
     private var hoverTarget: CGFloat = 0
     private var hoverBegan: CFTimeInterval = 0
     private var lastBubbleState: Bool = false
+    private var pendingSyncScheduled = false
+    private var pendingAnimatedBubbleFade = false
     private var subscriptions: Set<AnyCancellable> = []
     private var workspaceObserver: NSObjectProtocol?
 
@@ -125,21 +127,36 @@ final class FloatingPanelHostView: FlippedView {
         }
     }
 
+    private func scheduleSync(animatedBubbleFade: Bool = false, refreshShadow: Bool = false) {
+        if animatedBubbleFade { pendingAnimatedBubbleFade = true }
+        guard !pendingSyncScheduled else { return }
+        pendingSyncScheduled = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            let animated = self.pendingAnimatedBubbleFade
+            self.pendingSyncScheduled = false
+            self.pendingAnimatedBubbleFade = false
+            self.applyThemeAppearance()
+            if refreshShadow { self.motion.refreshShadow() }
+            self.syncPresentation(animatedBubbleFade: animated)
+        }
+    }
+
     private func bindPublishers() {
         motion.$bubble.dropFirst().sink { [weak self] _ in
-            self?.syncPresentation(animatedBubbleFade: true)
+            self?.scheduleSync(animatedBubbleFade: true)
         }.store(in: &subscriptions)
 
         motion.$animationInProgress.dropFirst().sink { [weak self] _ in
-            self?.syncPresentation(animatedBubbleFade: false)
+            self?.scheduleSync(animatedBubbleFade: false)
         }.store(in: &subscriptions)
 
         motion.$bubbleOnRight.dropFirst().sink { [weak self] _ in
-            self?.syncPresentation(animatedBubbleFade: false)
+            self?.scheduleSync(animatedBubbleFade: false)
         }.store(in: &subscriptions)
 
         motion.$transitionHost.dropFirst().sink { [weak self] _ in
-            self?.syncPresentation(animatedBubbleFade: false)
+            self?.scheduleSync(animatedBubbleFade: false)
         }.store(in: &subscriptions)
 
         motion.$hovering.dropFirst().sink { [weak self] active in
@@ -149,28 +166,27 @@ final class FloatingPanelHostView: FlippedView {
         }.store(in: &subscriptions)
 
         motion.surface.$value.dropFirst().sink { [weak self] _ in
-            self?.updateSurfaceAndMaskGeometry()
+            DispatchQueue.main.async { [weak self] in self?.updateSurfaceAndMaskGeometry() }
         }.store(in: &subscriptions)
 
         motion.surface.$transitionFrame.dropFirst().sink { [weak self] _ in
-            self?.updateSurfaceAndMaskGeometry()
+            DispatchQueue.main.async { [weak self] in self?.updateSurfaceAndMaskGeometry() }
         }.store(in: &subscriptions)
 
         model.$settings.dropFirst().sink { [weak self] _ in
-            guard let self else { return }
-            self.applyThemeAppearance()
-            self.motion.refreshShadow()
-            self.syncPresentation(animatedBubbleFade: false)
+            self?.scheduleSync(animatedBubbleFade: false, refreshShadow: true)
         }.store(in: &subscriptions)
 
         model.$tasks.dropFirst().sink { [weak self] _ in
-            self?.refreshBubbleDetails()
+            self?.scheduleSync(animatedBubbleFade: false)
         }.store(in: &subscriptions)
 
         model.$groups.dropFirst().sink { [weak self] _ in
-            self?.motion.refreshShadow()
-            self?.refreshBubbleDetails()
-            self?.syncSurfaceColor()
+            self?.scheduleSync(animatedBubbleFade: false, refreshShadow: true)
+        }.store(in: &subscriptions)
+
+        AppModel.civilDateChanges().sink { [weak self] _ in
+            self?.scheduleSync(animatedBubbleFade: false)
         }.store(in: &subscriptions)
 
         colorState.$groupID.dropFirst().sink { [weak self] _ in

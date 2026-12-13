@@ -109,6 +109,11 @@ final class MainPanelView: FlippedView {
     var todayDoneOpen = false
 
     var dragCancelled = false
+    var activePointerTask: DotistTask?
+    var activePointerStartInPanel: CGPoint?
+    var activePointerStartWindowPoint: CGPoint?
+    var activePointerDragStarted = false
+    var activePointerHoldTimer: Timer?
     var drag: TaskListDrag? {
         get { reorderRuntime.drag }
         set { reorderRuntime.drag = newValue }
@@ -118,6 +123,8 @@ final class MainPanelView: FlippedView {
     var groupFrames: [TaskListGroupFrame] = []
     var listViewport = CGRect.zero
     var presentedEntries: [TaskListEntry] = []
+    var groupCollapseMotions: [String: DisclosureMotion] = [:]
+    var lastCollapsedGroups: Set<String> = []
 
     var notice: String?
     var noticeLifetime = PausableToastLifetime(duration: 2)
@@ -250,6 +257,7 @@ final class MainPanelView: FlippedView {
         self.endSideTabDrop = endSideTabDrop
         self.upcomingOpen = initialUpcomingOpen
         self.category = state.groupID ?? DotistGroup.inboxID
+        self.lastCollapsedGroups = state.collapsedGroups
         super.init(frame: NSRect(x: 0, y: 0, width: 364, height: 620))
         wantsLayer = true
 
@@ -266,6 +274,12 @@ final class MainPanelView: FlippedView {
     required init?(coder: NSCoder) { nil }
 
     isolated deinit {
+        NotificationCenter.default.removeObserver(self)
+        activePointerHoldTimer?.invalidate()
+        activePointerHoldTimer = nil
+        if drag != nil { model.endDrag() }
+        for motion in groupCollapseMotions.values { motion.stop() }
+        groupCollapseMotions.removeAll()
         autoScrollTimer.stop()
         toastTimer.stop()
         filterPushdownMotion.stop()
@@ -274,6 +288,16 @@ final class MainPanelView: FlippedView {
         composerClickObserver.stop()
         contentTransitionView.stop(publishOpacity: false)
         interactionGuardView.stop()
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window == nil {
+            resetPointerDragState()
+            if drag != nil && drag?.committing == false {
+                cancelReorder()
+            }
+        }
     }
 
     private func setupHierarchy() {
@@ -307,6 +331,9 @@ final class MainPanelView: FlippedView {
         selection.onSelectionChanged = { [weak self] _ in
             self?.refreshVisibleTaskRowAppearance()
         }
+        selection.onKeyboardFocusRequested = { [weak self] id in
+            self?.focusTaskRow(id)
+        }
         selection.navigation.sink { [weak self] id in
             self?.scrollToTaskID(id)
         }.store(in: &subscriptions)
@@ -317,6 +344,12 @@ final class MainPanelView: FlippedView {
         interactionGuardView.onPointerDown = { [weak self] hitEditor in
             self?.hold.pointerInsideEditor = hitEditor
             self?.hold.dismissedEditingTaskID = nil
+        }
+        interactionGuardView.onPointerDragged = { [weak self] event in
+            self?.handleRowPointerDragged(windowPoint: event.locationInWindow)
+        }
+        interactionGuardView.onPointerEnded = { [weak self] event in
+            self?.handleRowPointerUp(windowPoint: event.locationInWindow)
         }
         interactionGuardView.onPointerUp = { [weak self] in
             self?.hold.pointerInsideEditor = false
@@ -357,15 +390,21 @@ final class MainPanelView: FlippedView {
         }.store(in: &subscriptions)
 
         model.$tagDescription.dropFirst().sink { [weak self] _ in
-            guard let self else { return }
-            if let tag = self.state.activeTag, !self.model.tagCounts.contains(where: { $0.tag == tag && $0.open > 0 }) {
-                self.state.activeTag = nil
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                if let tag = self.state.activeTag, !self.model.tagCounts.contains(where: { $0.tag == tag && $0.open > 0 }) {
+                    self.state.activeTag = nil
+                }
+                self.scheduleReload()
             }
-            self.scheduleReload()
         }.store(in: &subscriptions)
 
-        model.$error.dropFirst().sink { [weak self] _ in
-            self?.updateErrorBanner()
+        AppModel.civilDateChanges().sink { [weak self] _ in
+            self?.scheduleReload()
+        }.store(in: &subscriptions)
+
+        model.$error.dropFirst().sink { [weak self] error in
+            self?.updateErrorBanner(error: error)
             self?.needsLayout = true
         }.store(in: &subscriptions)
 
@@ -396,11 +435,14 @@ final class MainPanelView: FlippedView {
         }.store(in: &subscriptions)
 
         model.$gotoGroup.dropFirst().sink { [weak self] id in
-            guard let self, self.primary, let id else { return }
-            self.state.groupID = id == DotistGroup.inboxID ? nil : id
-            self.reloadListEntries()
-            self.scrollToGroupID(id)
-            self.model.gotoGroup = nil
+            guard let id else { return }
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.primary, self.model.gotoGroup == id else { return }
+                self.state.groupID = id == DotistGroup.inboxID ? nil : id
+                self.reloadListEntries()
+                self.scrollToGroupID(id)
+                self.model.gotoGroup = nil
+            }
         }.store(in: &subscriptions)
 
         model.$focusNavigation.dropFirst().sink { [weak self] _ in
@@ -450,17 +492,19 @@ final class MainPanelView: FlippedView {
             self?.scheduleReload()
         }.store(in: &subscriptions)
 
-        state.$collapsedGroups.dropFirst().sink { [weak self] _ in
-            self?.pruneStaleInputState()
-            self?.scheduleReload()
+        state.$collapsedGroups.dropFirst().sink { [weak self] nextCollapsed in
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.handleCollapsedGroupsChanged(to: nextCollapsed)
+            }
         }.store(in: &subscriptions)
 
         toolbarConfig.$order.dropFirst().sink { [weak self] _ in
-            self?.rebuildToolbarControls()
+            DispatchQueue.main.async { [weak self] in self?.rebuildToolbarControls() }
         }.store(in: &subscriptions)
 
         toolbarConfig.$visibility.dropFirst().sink { [weak self] _ in
-            self?.rebuildToolbarControls()
+            DispatchQueue.main.async { [weak self] in self?.rebuildToolbarControls() }
         }.store(in: &subscriptions)
 
         filterPresentation.$isOpen.dropFirst().sink { [weak self] open in
@@ -508,8 +552,9 @@ final class MainPanelView: FlippedView {
         selection.ensureValidFocusTarget(in: displayOrder)
     }
 
-    private func updateErrorBanner() {
-        if let err = model.error {
+    private func updateErrorBanner(error overrideError: String?? = nil) {
+        let currentError = overrideError ?? model.error
+        if let err = currentError {
             errorLabel.isHidden = false
             errorLabel.title = model.text(err)
             errorLabel.language = model.language
@@ -650,7 +695,7 @@ final class MainPanelView: FlippedView {
             taskScrollView.reflectScrolledClipView(taskScrollView.contentView)
         }
         contentTransitionView.frame = listHostView.bounds
-        emptyStateView.frame = listHostView.bounds
+        syncEmptyStateFrame()
         if let col = taskTableView.tableColumns.first {
             let colW = max(100, w)
             if abs(col.width - colW) > 0.5 { col.width = colW }

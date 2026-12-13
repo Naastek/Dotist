@@ -6,6 +6,7 @@ import Combine
 final class GroupCollapseHeaderView: FlippedView {
     let inkView = GroupHeaderInkView()
     private let motion: DisclosureMotion
+    private let ownsMotion: Bool
     private var title: String
     private var language: String
     private var collapsed: Bool
@@ -13,6 +14,7 @@ final class GroupCollapseHeaderView: FlippedView {
     private var empty: Bool
     var onToggle: () -> Void
     var onContextMenu: ((NSEvent, NSView) -> Void)?
+    private var motionObserver: AnyCancellable?
     private var typographyObserver: AnyCancellable?
 
     init(
@@ -21,6 +23,7 @@ final class GroupCollapseHeaderView: FlippedView {
         collapsed: Bool,
         hovered: Bool,
         empty: Bool = false,
+        sharedMotion: DisclosureMotion? = nil,
         toggle: @escaping () -> Void
     ) {
         self.title = title
@@ -29,14 +32,26 @@ final class GroupCollapseHeaderView: FlippedView {
         self.hovered = hovered
         self.empty = empty
         self.onToggle = toggle
-        self.motion = DisclosureMotion(expanded: !collapsed)
+        if let sharedMotion {
+            self.motion = sharedMotion
+            self.ownsMotion = false
+        } else {
+            self.motion = DisclosureMotion(expanded: !collapsed)
+            self.ownsMotion = true
+        }
         super.init(frame: NSRect(x: 0, y: 0, width: 332, height: 32))
         addSubview(inkView)
         setAccessibilityElement(true)
         setAccessibilityRole(.button)
 
-        motion.onFractionChanged = { [weak self] _ in
-            self?.syncInk()
+        if ownsMotion {
+            motion.onFractionChanged = { [weak self] _ in
+                self?.syncInk()
+            }
+        } else {
+            motionObserver = motion.$fraction.dropFirst().sink { [weak self] _ in
+                DispatchQueue.main.async { [weak self] in self?.syncInk() }
+            }
         }
         syncInk()
 
@@ -46,7 +61,9 @@ final class GroupCollapseHeaderView: FlippedView {
     }
 
     required init?(coder: NSCoder) { nil }
-    isolated deinit { motion.stop() }
+    isolated deinit {
+        if ownsMotion { motion.stop() }
+    }
 
     override var acceptsFirstResponder: Bool { true }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
@@ -64,9 +81,13 @@ final class GroupCollapseHeaderView: FlippedView {
         self.collapsed = collapsed
         self.hovered = hovered
         self.empty = empty
-        if collapsedChanged {
+        if collapsedChanged && ownsMotion {
             motion.setExpanded(!collapsed, reduceMotion: DotistMotion.shouldReduceMotion)
         }
+        syncInk()
+    }
+
+    func refreshDisclosureInk() {
         syncInk()
     }
 

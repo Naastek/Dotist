@@ -58,9 +58,17 @@ final class GroupManagerInputTests: XCTestCase {
         try await pump(40)
         XCTAssertEqual(field.stringValue, "Design")
 
+        func renderedGroupTitles(in view: NSView) -> [String] {
+            var titles: [String] = []
+            if let text = view as? OpticalTextView { titles.append(text.title) }
+            for sub in view.subviews { titles.append(contentsOf: renderedGroupTitles(in: sub)) }
+            return titles
+        }
+
         editor.doCommand(by: #selector(NSResponder.insertNewline(_:)))
         try await pump(120)
         XCTAssertTrue(model.visibleGroups.contains(where: { $0.name == "Design" }))
+        XCTAssertTrue(renderedGroupTitles(in: manager).contains("Design"), "New group must immediately render in GroupManagerView")
         XCTAssertEqual(field.stringValue, "")
 
         // 2. 中文 IME 拼写期间按回车不应提前提交，上屏后再回车创建分组
@@ -78,6 +86,7 @@ final class GroupManagerInputTests: XCTestCase {
         editor.doCommand(by: #selector(NSResponder.insertNewline(_:)))
         try await pump(120)
         XCTAssertTrue(model.visibleGroups.contains(where: { $0.name == "学习计划" }))
+        XCTAssertTrue(renderedGroupTitles(in: manager).contains("学习计划"), "Chinese group must immediately render in GroupManagerView")
         XCTAssertEqual(field.stringValue, "")
     }
 }
