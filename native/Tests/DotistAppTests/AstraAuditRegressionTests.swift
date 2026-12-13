@@ -713,4 +713,18 @@ final class AstraAuditRegressionTests: XCTestCase {
         XCTAssertFalse(focusRequested, "focusTaskRow must not emit focusRequest for a closing/collapsed row")
         XCTAssertTrue(panel.displayOrder.contains(inboxTask.id))
     }
+
+    func testPlainButtonRuleOpacityAndColorSwatchVisualDefaults() {
+        let btn = DotistPlainButton()
+        XCTAssertEqual(btn.title, "", "DotistPlainButton must clear AppKit's default 'Button' title")
+        XCTAssertEqual(btn.alternateTitle, "")
+
+        let light = NSAppearance(named: .aqua)
+        let multiplied = DotistDesign.resolve(DotistDesign.rule, opacity: 0.65, in: light)
+        XCTAssertLessThan(multiplied.alpha, 0.25, "Multiplied rule opacity must stay faint rather than replacing alpha with 0.65")
+        XCTAssertGreaterThan(multiplied.alpha, 0.03)
+
+        let swatch = DotistColorPaletteView.ColorSwatchButton(color: .none, selected: false)
+        XCTAssertEqual(swatch.frame.size, CGSize(width: 24, height: 24))
+    }
 }

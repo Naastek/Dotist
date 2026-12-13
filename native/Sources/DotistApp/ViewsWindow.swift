@@ -468,9 +468,11 @@ final class ViewsWindowView: FlippedView {
 
         if items.isEmpty && isDayScale {
             let empty = makeLabel(model.text("当天没有任务"), size: 12, color: DotistDesign.muted)
-            empty.frame = CGRect(x: padX, y: y + 12, width: innerW, height: 18)
+            empty.alignment = .center
+            let remaining = max(56, minHeight - y - 12)
+            empty.frame = CGRect(x: padX, y: y + (remaining - 18) / 2, width: innerW, height: 18)
             col.addSubview(empty)
-            y += 30
+            y += remaining
         }
 
         col.frame = CGRect(x: 0, y: 0, width: width, height: max(minHeight, y + 12))
@@ -612,9 +614,11 @@ final class ViewsWindowView: FlippedView {
         }
         if current.isEmpty {
             let empty = makeLabel(model.text("当天没有任务"), size: 12, color: DotistDesign.muted)
-            empty.frame = CGRect(x: 0, y: y, width: width, height: 18)
+            empty.alignment = .center
+            let bandH: CGFloat = 56
+            empty.frame = CGRect(x: 0, y: y + (bandH - 18) / 2, width: width, height: 18)
             box.addSubview(empty)
-            y += 18
+            y += bandH
         }
         box.frame = CGRect(x: 0, y: 0, width: width, height: y)
         return box
@@ -661,9 +665,11 @@ final class ViewsWindowView: FlippedView {
             }
             if undated.isEmpty {
                 let empty = makeLabel(model.text("所有任务均已排期"), size: 12, color: DotistDesign.muted)
-                empty.frame = CGRect(x: 0, y: y, width: width, height: 18)
+                empty.alignment = .center
+                let bandH: CGFloat = 44
+                empty.frame = CGRect(x: 0, y: y + (bandH - 18) / 2, width: width, height: 18)
                 box.addSubview(empty)
-                y += 18
+                y += bandH
             }
         }
         box.frame = CGRect(x: 0, y: 0, width: width, height: y)
@@ -735,9 +741,11 @@ final class ViewsWindowView: FlippedView {
         var y = headerH + 8
         if values.isEmpty {
             let empty = makeLabel(model.text("暂无任务"), size: 12, color: DotistDesign.muted)
-            empty.frame = CGRect(x: 0, y: y + 8, width: width, height: 18)
+            empty.alignment = .center
+            let bandH: CGFloat = 64
+            empty.frame = CGRect(x: 0, y: y + (bandH - 18) / 2, width: width, height: 18)
             col.addSubview(empty)
-            y += 26
+            y += bandH
         }
         for (idx, task) in values.enumerated() {
             let card = makeTaskCard(
@@ -1089,11 +1097,13 @@ final class ViewsWindowView: FlippedView {
 
     private func makeNavIconButton(symbol: String, label: String, action: @escaping () -> Void) -> DotistPlainButton {
         let btn = DotistPlainButton()
+        btn.frame = CGRect(x: 0, y: 0, width: 28, height: 28)
         btn.onAction = action
         btn.setAccessibilityLabel(label)
         let sym = OpticalSymbolView()
         sym.configure(name: symbol, size: 11, weight: .regular, color: DotistDesign.ink)
-        sym.frame = CGRect(x: 7, y: 7, width: 14, height: 14)
+        sym.frame = btn.bounds
+        sym.autoresizingMask = [.width, .height]
         btn.addSubview(sym)
         return btn
     }
@@ -1161,7 +1171,7 @@ private final class RuleLineView: NSView {
 
     private func updateColor() {
         DotistMotion.disableActions {
-            layer?.backgroundColor = DotistDesign.resolve(DotistDesign.rule.withAlphaComponent(lineAlpha), in: effectiveAppearance)
+            layer?.backgroundColor = DotistDesign.resolve(DotistDesign.rule, opacity: lineAlpha, in: effectiveAppearance)
         }
     }
 }
@@ -1254,7 +1264,7 @@ private final class CalendarDropZoneView: FlippedView {
         DotistMotion.disableActions {
             if showTrailingRule {
                 ruleLayer.frame = CGRect(x: bounds.width - 0.5, y: 0, width: 0.5, height: bounds.height)
-                ruleLayer.backgroundColor = DotistDesign.resolve(DotistDesign.rule.withAlphaComponent(0.55), in: effectiveAppearance)
+                ruleLayer.backgroundColor = DotistDesign.resolve(DotistDesign.rule, opacity: 0.55, in: effectiveAppearance)
             } else if showTopRule {
                 ruleLayer.frame = CGRect(x: 0, y: 0, width: bounds.width, height: 0.5)
                 ruleLayer.backgroundColor = DotistDesign.resolve(DotistDesign.rule, in: effectiveAppearance)

@@ -73,6 +73,17 @@ enum DotistDesign {
         return resolved
     }
 
+    /// Resolves a dynamic NSColor under the given appearance and multiplies its alpha by `opacity`
+    /// (matching SwiftUI's `Color.opacity(_:)` rather than `NSColor.withAlphaComponent(_:)` which replaces alpha).
+    static func resolve(_ color: NSColor, opacity: CGFloat, in appearance: NSAppearance?) -> CGColor {
+        var resolved = NSColor.clear.cgColor
+        (appearance ?? NSApp.effectiveAppearance).performAsCurrentDrawingAppearance {
+            let base = color.cgColor
+            resolved = base.copy(alpha: base.alpha * opacity) ?? base
+        }
+        return resolved
+    }
+
     private static func rgb(_ hex: Int) -> NSColor {
         NSColor(
             srgbRed: CGFloat((hex >> 16) & 255) / 255,
@@ -211,6 +222,8 @@ class DotistPlainButton: NSButton {
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         wantsLayer = true
+        title = ""
+        alternateTitle = ""
         isBordered = false
         bezelStyle = .regularSquare
         focusRingType = .none

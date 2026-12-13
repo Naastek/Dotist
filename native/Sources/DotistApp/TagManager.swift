@@ -92,6 +92,7 @@ final class TagManagerView: FlippedView {
             lbl.isSelectable = false
             lbl.drawsBackground = false
             lbl.isBezeled = false
+            lbl.alignment = .center
             lbl.textColor = DotistDesign.muted
             documentView.addSubview(lbl)
         }
@@ -191,23 +192,30 @@ final class TagManagerView: FlippedView {
 
         scrollView.frame = CGRect(x: 0, y: 44, width: w, height: max(0, bounds.height - 44))
         let contentW = max(100, w - 32)
-        var y: CGFloat = 0
-        if !emptyHint.isHidden {
+        if !emptyHint.isHidden && rowViews.isEmpty {
             emptyHint.preferredMaxLayoutWidth = contentW
-            let eh = max(18, emptyHint.fittingSize.height)
-            emptyHint.frame = CGRect(x: 16, y: y, width: contentW, height: eh)
-            y += eh + 8
+            footerLabel.preferredMaxLayoutWidth = contentW
+            let eh = max(18, ceil(emptyHint.fittingSize.height))
+            let fh = max(18, ceil(footerLabel.fittingSize.height))
+            let blockH = eh + 10 + fh
+            let startY = max(16, (scrollView.bounds.height - blockH) / 2)
+            emptyHint.frame = CGRect(x: 16, y: startY, width: contentW, height: eh)
+            footerLabel.frame = CGRect(x: 16, y: startY + eh + 10, width: contentW, height: fh)
+            documentView.frame = CGRect(x: 0, y: 0, width: w, height: max(scrollView.bounds.height, startY + blockH + 16))
+        } else {
+            var y: CGFloat = 0
+            for row in rowViews {
+                row.frame = CGRect(x: 16, y: y, width: contentW, height: 40)
+                y += 40
+            }
+            y += 12
+            footerLabel.preferredMaxLayoutWidth = contentW
+            let fh = max(18, ceil(footerLabel.fittingSize.height))
+            let remainingH = max(fh + 24, scrollView.bounds.height - y - 12)
+            let footerY = y + max(0, (remainingH - fh) / 2)
+            footerLabel.frame = CGRect(x: 16, y: footerY, width: contentW, height: fh)
+            documentView.frame = CGRect(x: 0, y: 0, width: w, height: max(scrollView.bounds.height, footerY + fh + 16))
         }
-        for row in rowViews {
-            row.frame = CGRect(x: 16, y: y, width: contentW, height: 40)
-            y += 40
-        }
-        y += 10
-        footerLabel.preferredMaxLayoutWidth = contentW
-        let fh = max(18, footerLabel.fittingSize.height)
-        footerLabel.frame = CGRect(x: 16, y: y, width: contentW, height: fh)
-        y += fh + 16
-        documentView.frame = CGRect(x: 0, y: 0, width: w, height: max(scrollView.bounds.height, y))
     }
 
     override func cancelOperation(_ sender: Any?) {

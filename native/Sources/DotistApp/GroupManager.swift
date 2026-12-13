@@ -17,7 +17,7 @@ final class DotistColorPaletteView: FlippedView {
         self.selected = selected
         self.identifierPrefix = identifierPrefix
         self.onChoose = onChoose
-        super.init(frame: NSRect(x: 0, y: 0, width: 270, height: 30))
+        super.init(frame: NSRect(x: 0, y: 0, width: 234, height: 24))
         setAccessibilityElement(false)
         rebuild()
     }
@@ -26,10 +26,10 @@ final class DotistColorPaletteView: FlippedView {
 
     private func rebuild() {
         subviews.forEach { $0.removeFromSuperview() }
-        let stride: CGFloat = 30
+        let stride: CGFloat = 26
         for (index, color) in DotistGroupColor.allCases.enumerated() {
             let btn = ColorSwatchButton(color: color, selected: selected == color)
-            btn.frame = CGRect(x: CGFloat(index) * stride, y: 0, width: 30, height: 30)
+            btn.frame = CGRect(x: CGFloat(index) * stride, y: 0, width: 24, height: 24)
             let name = model.text(Self.colorNames[index])
             btn.toolTip = name
             btn.setAccessibilityLabel(name)
@@ -44,7 +44,7 @@ final class DotistColorPaletteView: FlippedView {
     }
 
     override var intrinsicContentSize: NSSize {
-        NSSize(width: CGFloat(DotistGroupColor.allCases.count) * 30, height: 30)
+        NSSize(width: CGFloat(DotistGroupColor.allCases.count) * 26 - 2, height: 24)
     }
 
     final class ColorSwatchButton: DotistPlainButton {
@@ -54,7 +54,7 @@ final class DotistColorPaletteView: FlippedView {
         init(color: DotistGroupColor, selected: Bool) {
             self.swatchColor = color
             self.isSelectedSwatch = selected
-            super.init(frame: NSRect(x: 0, y: 0, width: 30, height: 30))
+            super.init(frame: NSRect(x: 0, y: 0, width: 24, height: 24))
             self.title = ""
         }
 
@@ -64,13 +64,14 @@ final class DotistColorPaletteView: FlippedView {
             guard let ctx = NSGraphicsContext.current?.cgContext else { return }
             ctx.saveGState()
             defer { ctx.restoreGState() }
-            let circleRect = CGRect(x: (bounds.width - 22) / 2, y: (bounds.height - 22) / 2, width: 22, height: 22)
+            let diameter: CGFloat = 16
+            let circleRect = CGRect(x: (bounds.width - diameter) / 2, y: (bounds.height - diameter) / 2, width: diameter, height: diameter)
             if swatchColor == .none {
                 ctx.setStrokeColor(DotistDesign.resolve(DotistDesign.faint, in: effectiveAppearance))
                 ctx.setLineWidth(1)
                 ctx.strokeEllipse(in: circleRect.insetBy(dx: 0.5, dy: 0.5))
-                ctx.move(to: CGPoint(x: circleRect.minX + 4, y: circleRect.maxY - 4))
-                ctx.addLine(to: CGPoint(x: circleRect.maxX - 4, y: circleRect.minY + 4))
+                ctx.move(to: CGPoint(x: circleRect.minX + 3, y: circleRect.maxY - 3))
+                ctx.addLine(to: CGPoint(x: circleRect.maxX - 3, y: circleRect.minY + 3))
                 ctx.strokePath()
             } else {
                 ctx.setFillColor(DotistDesign.resolve(DotistTheme.swatch(swatchColor), in: effectiveAppearance))
@@ -218,6 +219,7 @@ final class GroupManagerView: FlippedView, NSTextFieldDelegate {
         footerLabel.isSelectable = false
         footerLabel.drawsBackground = false
         footerLabel.isBezeled = false
+        footerLabel.alignment = .center
         footerLabel.textColor = DotistDesign.muted
         documentView.addSubview(footerLabel)
     }
@@ -381,13 +383,15 @@ final class GroupManagerView: FlippedView, NSTextFieldDelegate {
         }
         let fieldAlign = CGRect(x: 12, y: 0, width: max(0, contentW - 24), height: 36)
         addInputField.frame = addInputField.frame(forAlignmentRect: fieldAlign)
-        y += 36 + 10
+        y += 36 + 12
 
         footerLabel.preferredMaxLayoutWidth = contentW
-        let footerH = max(18, footerLabel.fittingSize.height)
-        footerLabel.frame = CGRect(x: 16, y: y, width: contentW, height: footerH)
-        y += footerH + 16
-        documentView.frame = CGRect(x: 0, y: 0, width: w, height: max(scrollView.bounds.height, y))
+        let footerH = max(18, ceil(footerLabel.fittingSize.height))
+        let remainingH = max(footerH + 24, scrollView.bounds.height - y - 12)
+        let footerY = y + max(0, (remainingH - footerH) / 2)
+        footerLabel.frame = CGRect(x: 16, y: footerY, width: contentW, height: footerH)
+        let totalH = max(scrollView.bounds.height, footerY + footerH + 16)
+        documentView.frame = CGRect(x: 0, y: 0, width: w, height: totalH)
     }
 
     override func cancelOperation(_ sender: Any?) {
@@ -525,7 +529,7 @@ final class GroupManagerView: FlippedView, NSTextFieldDelegate {
             super.layout()
             dragIcon.frame = CGRect(x: 0, y: 10, width: 18, height: 20)
             deleteBtn.frame = CGRect(x: bounds.width - 24, y: 8, width: 24, height: 24)
-            swatchBtn.frame = CGRect(x: deleteBtn.frame.minX - 34, y: 5, width: 30, height: 30)
+            swatchBtn.frame = CGRect(x: deleteBtn.frame.minX - 28, y: 8, width: 24, height: 24)
             let nameW = max(40, swatchBtn.frame.minX - 26 - 8)
             if let tf = renameTextField {
                 tf.frame = tf.frame(forAlignmentRect: CGRect(x: 26, y: 8, width: nameW, height: 24))

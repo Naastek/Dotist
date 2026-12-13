@@ -387,9 +387,11 @@ final class SettingsWindowView: FlippedView {
                 let empty = NSTextField(labelWithString: model.text("没有匹配的设置"))
                 empty.font = DotistDesign.font(12, language: model.language)
                 empty.textColor = DotistDesign.muted
-                empty.frame = CGRect(x: 14, y: 12, width: width - 28, height: 18)
+                empty.alignment = .center
+                let viewH = max(80, sidebarScrollView.bounds.height)
+                empty.frame = CGRect(x: 14, y: (viewH - 18) / 2, width: width - 28, height: 18)
                 sidebarListDoc.addSubview(empty)
-                y = 42
+                y = viewH
             } else {
                 for result in results {
                     let isSelected = searchFeedback.request?.target == result.target

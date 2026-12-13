@@ -352,7 +352,7 @@ final class TaskRowCellView: NSTableCellView {
         let showActions = !isEditing && !carried && !isDragging && (isHovered || focused || panel.activePopoverKind == .taskDue(task.id))
 
         let bgState = TaskRowBackgroundState(hovered: isHovered, selected: selected, editing: isEditing, dragging: isDragging, carried: carried)
-        let bgColor = DotistDesign.resolve(DotistDesign.rule.withAlphaComponent(bgState.opacity), in: effectiveAppearance)
+        let bgColor = DotistDesign.resolve(DotistDesign.rule, opacity: bgState.opacity, in: effectiveAppearance)
 
         if DotistMotion.shouldReduceMotion || isDragging {
             DotistMotion.disableActions {
@@ -371,7 +371,7 @@ final class TaskRowCellView: NSTableCellView {
             let rect = CGRect(x: lead, y: 0, width: max(0, contentArea.bounds.width - lead), height: contentArea.bounds.height)
             DotistMotion.disableActions {
                 placeholderFillLayer.frame = rect
-                placeholderFillLayer.backgroundColor = DotistDesign.resolve(DotistDesign.rule.withAlphaComponent(0.12), in: effectiveAppearance)
+                placeholderFillLayer.backgroundColor = DotistDesign.resolve(DotistDesign.rule, opacity: 0.12, in: effectiveAppearance)
                 placeholderBorderLayer.frame = rect
                 placeholderBorderLayer.strokeColor = DotistDesign.resolve(DotistDesign.rule, in: effectiveAppearance)
                 placeholderBorderLayer.path = DotistContinuousPath.roundedRect(in: CGRect(origin: .zero, size: rect.size).insetBy(dx: 0.5, dy: 0.5), cornerRadius: 5.5)
@@ -778,7 +778,7 @@ final class DraftRowCellView: NSTableCellView {
 
     func configureTaskDraft(panel: MainPanelView, afterTask: DotistTask, depth: Int) {
         self.depth = depth
-        bgLayer.backgroundColor = DotistDesign.resolve(DotistDesign.rule.withAlphaComponent(0.18), in: effectiveAppearance)
+        bgLayer.backgroundColor = DotistDesign.resolve(DotistDesign.rule, opacity: 0.18, in: effectiveAppearance)
         checkmark.depth = depth
         checkmark.completed = false
         checkmark.childrenCompleted = []

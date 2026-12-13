@@ -5,7 +5,7 @@ import QuartzCore
 extension MainPanelView: NSTextFieldDelegate {
     func setupComposerArea() {
         composerBarView.wantsLayer = true
-        composerTopRule.backgroundColor = DotistDesign.resolve(DotistDesign.rule.withAlphaComponent(0.65), in: effectiveAppearance)
+        composerTopRule.backgroundColor = DotistDesign.resolve(DotistDesign.rule, opacity: 0.65, in: effectiveAppearance)
         composerBarView.layer?.addSublayer(composerTopRule)
 
         composerFocusGlass.cornerRadius = 12
@@ -181,7 +181,7 @@ extension MainPanelView: NSTextFieldDelegate {
 
         DotistMotion.disableActions {
             composerTopRule.frame = CGRect(x: 12, y: 0, width: max(0, w - 24), height: 0.5)
-            composerTopRule.backgroundColor = DotistDesign.resolve(DotistDesign.rule.withAlphaComponent(0.65), in: effectiveAppearance)
+            composerTopRule.backgroundColor = DotistDesign.resolve(DotistDesign.rule, opacity: 0.65, in: effectiveAppearance)
         }
 
         let innerMinX: CGFloat = 16

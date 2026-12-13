@@ -185,6 +185,11 @@ final class DotistDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, N
                 shortcutTrace("keyDown code=\(event.keyCode) flags=\(event.modifierFlags.rawValue)")
             }
             guard let self, !self.shortcutCaptureActive else { return event }
+            let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+            if mods == .command, event.charactersIgnoringModifiers?.lowercased() == "w" {
+                self.closeWindow(event.window ?? NSApp.keyWindow)
+                return nil
+            }
             for (id, key, value) in self.allShortcutValues() where self.model.settings.shortcutScopes[key] == "app" {
                 // Menu key equivalents and this monitor both see the event; let exactly one of them act.
                 guard !self.menuHandles(key: key, value: value) else { continue }
@@ -447,6 +452,13 @@ final class DotistDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, N
         appMenu.addItem(.separator())
         appMenu.addItem(withTitle: model.text("退出 Dotist"), action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         application.submenu = appMenu
+        let fileItem = NSMenuItem()
+        menu.addItem(fileItem)
+        let fileMenu = NSMenu(title: model.text("文件"))
+        let closeWindow = NSMenuItem(title: model.text("关闭窗口"), action: #selector(closeKeyWindowFromMenu), keyEquivalent: "w")
+        closeWindow.target = self
+        fileMenu.addItem(closeWindow)
+        fileItem.submenu = fileMenu
         let editItem = NSMenuItem()
         menu.addItem(editItem)
         let editMenu = NSMenu(title: model.text("编辑"))
@@ -471,10 +483,43 @@ final class DotistDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, N
     @objc private func openQuickFromMenu() { showQuick() }
     @objc private func openSearchFromMenu() { shortcutTrace("search menu action"); showSearch() }
     @objc private func undoAgentChangesFromMenu() { model.undoLastAgentAction() }
+    @objc private func closeKeyWindowFromMenu() { closeWindow(NSApp.keyWindow ?? NSApp.mainWindow) }
+
+    private func closeWindow(_ target: NSWindow?) {
+        guard let window = target else { return }
+        if window === viewsWindow || window === settingsWindow {
+            window.performClose(nil)
+            return
+        }
+        if window === quickWindow || window === searchWindow {
+            window.orderOut(nil)
+            return
+        }
+        if let gp = groupPanels.first(where: { $0.window === window }) {
+            gp.closePanel()
+            return
+        }
+        if window === panel {
+            if model.settings.showMenubar || model.settings.showDock {
+                panel.orderOut(nil)
+            } else if !bubble {
+                toggleBubble()
+            }
+            return
+        }
+        if window.styleMask.contains(.closable) {
+            window.performClose(nil)
+        } else {
+            window.orderOut(nil)
+        }
+    }
 
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         if menuItem.action == #selector(undoAgentChangesFromMenu) {
             return model?.canUndoAgentAction ?? false
+        }
+        if menuItem.action == #selector(closeKeyWindowFromMenu) {
+            return NSApp.keyWindow != nil || NSApp.mainWindow != nil
         }
         return true
     }
