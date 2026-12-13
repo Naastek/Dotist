@@ -3,7 +3,7 @@ import DotistCore
 import QuartzCore
 
 enum TaskLiftedSurfaceMetrics {
-    static let horizontalInset: CGFloat = 8
+    static let horizontalInset: CGFloat = 10
     static let verticalInset: CGFloat = 1
 }
 
@@ -22,7 +22,7 @@ final class TaskLiftedBlockView: FlippedView {
         super.init(frame: frameRect)
         wantsLayer = true
         layer?.masksToBounds = false
-        glassBackground.cornerRadius = 10
+        glassBackground.cornerRadius = (Self.height + TaskLiftedSurfaceMetrics.verticalInset * 2) / 2
         glassBackground.wantsLayer = true
         glassBackground.layer?.shadowColor = NSColor.black.cgColor
         glassBackground.layer?.shadowRadius = 7

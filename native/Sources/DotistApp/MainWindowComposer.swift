@@ -302,7 +302,6 @@ extension MainPanelView: NSTextFieldDelegate {
         let selectedID = dropGroupIDs.contains(category) ? category : DotistGroup.inboxID
         let menu = NSMenu()
         menu.appearance = effectiveAppearance
-        menu.addItem(NSMenuItem.sectionHeader(title: model.text("分组")))
 
         for id in dropGroupIDs {
             let title = model.composerGroupDisplayName(id)
@@ -320,7 +319,7 @@ extension MainPanelView: NSTextFieldDelegate {
 
         menu.addItem(.separator())
         let manageTitle = model.text("管理分组…")
-        let manageItem = ContextMenuActionItem(title: manageTitle) { [weak self] in
+        let manageItem = ContextMenuActionItem(title: manageTitle, symbol: "slider.horizontal.3") { [weak self] in
             self?.manageGroups = true
         }
         let manageFont = DotistDesign.textFont(13, weight: .regular, language: model.language)

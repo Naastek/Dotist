@@ -120,14 +120,25 @@ extension MainPanelView: NSTableViewDataSource, NSTableViewDelegate {
         let disabledTransition = drag != nil || model.dragId != nil || DotistMotion.shouldReduceMotion
         contentTransitionView.update(state: state, selection: TaskContentSelection(state: state), disabled: disabledTransition)
 
+        let contextKey = "\(state.groupID ?? "")|\(state.scope)|\(state.activeTag ?? "")|\(customStart ?? "")|\(customEnd ?? "")|\(hideCompleted)"
+        let sameContext = !lastRenderedListContext.isEmpty && contextKey == lastRenderedListContext
+        lastRenderedListContext = contextKey
+
         let oldIDs = previousEntries.map(\.id)
         let newIDs = entries.map(\.id)
-        let shouldAnimateDrag = drag != nil
-            && !DotistMotion.shouldReduceMotion
+        let canDiffTable = !DotistMotion.shouldReduceMotion
             && window?.isVisible == true
             && taskTableView.numberOfRows == oldIDs.count
             && Set(oldIDs).count == oldIDs.count
             && Set(newIDs).count == newIDs.count
+        let shouldAnimateDrag = drag != nil && canDiffTable
+        let shouldAnimateMutation = sameContext
+            && drag == nil
+            && canDiffTable
+            && editingTaskID == nil
+            && draftAfterTaskID == nil
+            && addingToGroup == nil
+            && !oldIDs.isEmpty
 
         if oldIDs == newIDs,
            taskTableView.numberOfRows == entries.count {
@@ -189,7 +200,9 @@ extension MainPanelView: NSTableViewDataSource, NSTableViewDelegate {
                 }
             }
         } else if shouldAnimateDrag {
-            applyAnimatedTableDiff(from: oldIDs, to: newIDs)
+            applyAnimatedTableDiff(from: oldIDs, to: newIDs, isDrag: true)
+        } else if shouldAnimateMutation {
+            applyAnimatedTableDiff(from: oldIDs, to: newIDs, isDrag: false)
         } else {
             taskTableView.reloadData()
         }
@@ -201,8 +214,8 @@ extension MainPanelView: NSTableViewDataSource, NSTableViewDelegate {
         updateGuardRowFrames()
     }
 
-    /// Smoothly animates row/group push-away displacement during drag reorder instead of hard-snapping with reloadData().
-    private func applyAnimatedTableDiff(from oldIDs: [String], to newIDs: [String]) {
+    /// Smoothly animates row/group push-away displacement during drag reorder AND smooth fade-out / slide-up on deletion/insertion.
+    private func applyAnimatedTableDiff(from oldIDs: [String], to newIDs: [String], isDrag: Bool) {
         let newSet = Set(newIDs)
         let oldSet = Set(oldIDs)
         var working = oldIDs
@@ -217,13 +230,15 @@ extension MainPanelView: NSTableViewDataSource, NSTableViewDelegate {
         }
 
         let targetCommonOrder = newIDs.filter { oldSet.contains($0) }
+        let removeAnim: NSTableView.AnimationOptions = isDrag ? .effectFade : [.effectFade, .slideUp]
+        let insertAnim: NSTableView.AnimationOptions = isDrag ? .effectFade : [.effectFade, .slideDown]
 
         NSAnimationContext.runAnimationGroup { ctx in
-            ctx.duration = 0.16
+            ctx.duration = isDrag ? 0.16 : 0.22
             ctx.timingFunction = DotistMotion.snappyEaseOut
             taskTableView.beginUpdates()
             if !removed.isEmpty {
-                taskTableView.removeRows(at: removed, withAnimation: .effectFade)
+                taskTableView.removeRows(at: removed, withAnimation: removeAnim)
                 for idx in removed.reversed() {
                     working.remove(at: idx)
                 }
@@ -236,7 +251,7 @@ extension MainPanelView: NSTableViewDataSource, NSTableViewDelegate {
                 }
             }
             if !inserted.isEmpty {
-                taskTableView.insertRows(at: inserted, withAnimation: .effectFade)
+                taskTableView.insertRows(at: inserted, withAnimation: insertAnim)
             }
             taskTableView.endUpdates()
         }
@@ -244,7 +259,16 @@ extension MainPanelView: NSTableViewDataSource, NSTableViewDelegate {
         if visible.length > 0 {
             for rowIdx in visible.location..<(visible.location + visible.length) {
                 if let cell = taskTableView.view(atColumn: 0, row: rowIdx, makeIfNecessary: false) as? TaskRowCellView {
-                    cell.refreshVisualState()
+                    if !isDrag, presentedEntries.indices.contains(rowIdx), let info = presentedEntries[rowIdx].row {
+                        cell.configure(panel: self, row: info)
+                    } else {
+                        cell.refreshVisualState()
+                    }
+                } else if !isDrag,
+                          let header = taskTableView.view(atColumn: 0, row: rowIdx, makeIfNecessary: false) as? GroupHeaderCellView,
+                          presentedEntries.indices.contains(rowIdx),
+                          case .groupHeader(let group, let region, _, let empty, let afterTaskID, let inset, let visibleHeader) = presentedEntries[rowIdx].kind {
+                    header.configure(panel: self, group: group, region: region, empty: empty, afterTaskID: afterTaskID, topInset: inset, visible: visibleHeader)
                 }
             }
         }
@@ -600,9 +624,11 @@ extension MainPanelView: NSTableViewDataSource, NSTableViewDelegate {
     }
 
     func updateEmptyStateView() {
+        let wasHidden = emptyStateView.isHidden
         let show = showsEmptyState
         emptyStateView.isHidden = !show
         guard show else {
+            emptyStateView.alphaValue = 1
             emptyStateView.cancelInlineAdd(clearText: true, animated: false)
             return
         }
@@ -618,6 +644,14 @@ extension MainPanelView: NSTableViewDataSource, NSTableViewDelegate {
             language: model.language
         )
         syncEmptyStateFrame()
+        if wasHidden && !DotistMotion.shouldReduceMotion && window?.isVisible == true {
+            emptyStateView.alphaValue = 0
+            DotistMotion.animate(duration: 0.2, timingFunction: DotistMotion.snappyEaseOut) {
+                self.emptyStateView.animator().alphaValue = 1
+            }
+        } else {
+            emptyStateView.alphaValue = 1
+        }
     }
 
     func refreshCachedFramesFromTable() {
@@ -673,23 +707,30 @@ extension MainPanelView: NSTableViewDataSource, NSTableViewDelegate {
         let menu = NSMenu()
         if model.canUndoAgentAction {
             let undoAI = NSMenuItem(title: model.text("撤销 AI 改动"), action: #selector(handleUndoAgentMenu), keyEquivalent: "")
+            undoAI.image = ContextMenuActionItem.menuSymbol("arrow.uturn.backward")
             undoAI.target = self
             menu.addItem(undoAI)
             menu.addItem(.separator())
         }
         let addGroup = NSMenuItem(title: model.text("新建分组…"), action: #selector(handleOpenGroupsMenu), keyEquivalent: "")
+        addGroup.image = ContextMenuActionItem.menuSymbol("folder.badge.plus")
         addGroup.target = self
         menu.addItem(addGroup)
         let mg = NSMenuItem(title: model.text("管理分组…"), action: #selector(handleOpenGroupsMenu), keyEquivalent: "")
+        mg.image = ContextMenuActionItem.menuSymbol("folder")
         mg.target = self
         menu.addItem(mg)
         let mt = NSMenuItem(title: model.text("管理标签…"), action: #selector(handleOpenTagsMenu), keyEquivalent: "")
+        mt.image = ContextMenuActionItem.menuSymbol("tag")
         mt.target = self
         menu.addItem(mt)
+        menu.addItem(.separator())
         let views = NSMenuItem(title: model.text("任务视图"), action: #selector(handleShowViewsMenu), keyEquivalent: "")
+        views.image = ContextMenuActionItem.menuSymbol("rectangle.split.2x1")
         views.target = self
         menu.addItem(views)
         let col = NSMenuItem(title: model.text("收起为悬浮球"), action: #selector(handleCollapseMenu), keyEquivalent: "")
+        col.image = ContextMenuActionItem.menuSymbol("arrow.down.right.and.arrow.up.left")
         col.target = self
         menu.addItem(col)
         NSMenu.popUpContextMenu(menu, with: event, for: view)

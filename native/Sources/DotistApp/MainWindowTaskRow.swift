@@ -367,15 +367,7 @@ final class TaskRowCellView: NSTableCellView {
         if carried {
             placeholderFillLayer.isHidden = false
             placeholderBorderLayer.isHidden = false
-            let lead = CGFloat(panel.drag?.target?.level ?? 0) * TaskRowMetrics.indent
-            let rect = CGRect(x: lead, y: 0, width: max(0, contentArea.bounds.width - lead), height: contentArea.bounds.height)
-            DotistMotion.disableActions {
-                placeholderFillLayer.frame = rect
-                placeholderFillLayer.backgroundColor = DotistDesign.resolve(DotistDesign.rule, opacity: 0.12, in: effectiveAppearance)
-                placeholderBorderLayer.frame = rect
-                placeholderBorderLayer.strokeColor = DotistDesign.resolve(DotistDesign.rule, in: effectiveAppearance)
-                placeholderBorderLayer.path = DotistContinuousPath.roundedRect(in: CGRect(origin: .zero, size: rect.size).insetBy(dx: 0.5, dy: 0.5), cornerRadius: 5.5)
-            }
+            updatePlaceholderGeometry(panel: panel)
         } else {
             placeholderFillLayer.isHidden = true
             placeholderBorderLayer.isHidden = true
@@ -419,6 +411,31 @@ final class TaskRowCellView: NSTableCellView {
         }
     }
 
+    private func updatePlaceholderGeometry(panel: MainPanelView) {
+        let lead = CGFloat(panel.drag?.target?.level ?? 0) * TaskRowMetrics.indent
+        // Generous horizontal padding around the circle + full pill radius matching the lifted glass pill.
+        let padX: CGFloat = 10
+        let padY: CGFloat = 1
+        let rect = CGRect(
+            x: lead - padX,
+            y: padY,
+            width: max(28, contentArea.bounds.width - lead + padX * 2),
+            height: max(22, contentArea.bounds.height - padY * 2)
+        )
+        let pillR = rect.height / 2
+        DotistMotion.disableActions {
+            placeholderFillLayer.frame = rect
+            placeholderFillLayer.cornerRadius = pillR
+            placeholderFillLayer.backgroundColor = DotistDesign.resolve(DotistDesign.rule, opacity: 0.10, in: effectiveAppearance)
+            placeholderBorderLayer.frame = rect
+            placeholderBorderLayer.strokeColor = DotistDesign.resolve(DotistDesign.rule, opacity: 0.9, in: effectiveAppearance)
+            placeholderBorderLayer.path = DotistContinuousPath.roundedRect(
+                in: CGRect(origin: .zero, size: rect.size).insetBy(dx: 0.5, dy: 0.5),
+                cornerRadius: max(0, pillR - 0.5)
+            )
+        }
+    }
+
     override func layout() {
         super.layout()
         guard let rowInfo else { return }
@@ -428,6 +445,9 @@ final class TaskRowCellView: NSTableCellView {
 
         DotistMotion.disableActions {
             bgLayer.frame = cb.insetBy(dx: -6, dy: 0)
+        }
+        if let panel, !placeholderBorderLayer.isHidden {
+            updatePlaceholderGeometry(panel: panel)
         }
 
         let depth = rowInfo.depth
@@ -1090,15 +1110,17 @@ extension MainPanelView {
 
     func showGroupHeaderContextMenu(group: DotistGroup, after task: DotistTask?, event: NSEvent, in view: NSView) {
         let menu = NSMenu()
-        let addItem = ContextMenuActionItem(title: model.text("添加任务")) { [weak self] in
+        let addItem = ContextMenuActionItem(title: model.text("添加任务"), symbol: "plus") { [weak self] in
             self?.beginGroupDraft(group, after: task)
         }
         menu.addItem(addItem)
-        let openPanel = ContextMenuActionItem(title: model.text("在独立面板中打开")) { [weak self] in
+        let openPanel = ContextMenuActionItem(title: model.text("在独立面板中打开"), symbol: "macwindow.badge.plus") { [weak self] in
             self?.showGroupPanel(group.id)
         }
         menu.addItem(openPanel)
+        menu.addItem(.separator())
         let colorItem = NSMenuItem(title: model.text("颜色"), action: nil, keyEquivalent: "")
+        colorItem.image = ContextMenuActionItem.menuSymbol("paintpalette")
         colorItem.submenu = buildGroupColorSubmenu(groupID: group.id)
         menu.addItem(colorItem)
         NSMenu.popUpContextMenu(menu, with: event, for: view)
@@ -1108,13 +1130,20 @@ extension MainPanelView {
         let task = rowInfo.task
         let menu = NSMenu()
 
-        menu.addItem(ContextMenuActionItem(title: model.text("编辑 {title}").replacingOccurrences(of: "{title}", with: task.title)) { [weak self] in
+        // Section 1: Edit & hierarchy
+        menu.addItem(ContextMenuActionItem(
+            title: model.text("编辑 {title}").replacingOccurrences(of: "{title}", with: task.title),
+            symbol: "pencil"
+        ) { [weak self] in
             self?.beginEditing(task)
         })
 
         let isPreview = model.settings.hoverPreviewTaskId == task.id
         if isPreview || (task.parentId == nil && !task.completed) {
-            menu.addItem(ContextMenuActionItem(title: model.text(isPreview ? "恢复自动预览" : "悬停时显示此任务")) { [weak self] in
+            menu.addItem(ContextMenuActionItem(
+                title: model.text(isPreview ? "恢复自动预览" : "悬停时显示此任务"),
+                symbol: isPreview ? "eye.slash" : "eye"
+            ) { [weak self] in
                 var patch = DotistSettingsPatch()
                 patch.hoverPreviewTaskId = isPreview ? "" : task.id
                 self?.model.updateSettings(patch)
@@ -1122,46 +1151,52 @@ extension MainPanelView {
         }
 
         if model.depth(of: task) < 4 {
-            menu.addItem(ContextMenuActionItem(title: model.text("添加子任务")) { [weak self] in
+            menu.addItem(ContextMenuActionItem(title: model.text("添加子任务"), symbol: "plus.circle") { [weak self] in
                 self?.startDraft(after: task, asChild: true)
             })
         }
         if task.parentId != nil {
-            menu.addItem(ContextMenuActionItem(title: model.text("取消缩进")) { [weak self] in
+            menu.addItem(ContextMenuActionItem(title: model.text("取消缩进"), symbol: "arrow.left.to.line") { [weak self] in
                 self?.changeIndent(ids: [task.id], reverse: true)
             })
         }
         if rowInfo.previous != nil {
-            menu.addItem(ContextMenuActionItem(title: model.text("缩进为上一条的子任务")) { [weak self] in
+            menu.addItem(ContextMenuActionItem(title: model.text("缩进为上一条的子任务"), symbol: "arrow.right.to.line") { [weak self] in
                 self?.changeIndent(ids: [task.id], reverse: false)
             })
         }
         if let prev = rowInfo.previous {
-            menu.addItem(ContextMenuActionItem(title: model.text("上移")) { [weak self] in
+            menu.addItem(ContextMenuActionItem(title: model.text("上移"), symbol: "arrow.up") { [weak self] in
                 self?.selection.keepFocus(on: task.id, scroll: true)
                 self?.model.reorder(task.id, relativeTo: prev, after: false, allTasks: rowInfo.allTasks)
             })
         }
         if let next = rowInfo.next {
-            menu.addItem(ContextMenuActionItem(title: model.text("下移")) { [weak self] in
+            menu.addItem(ContextMenuActionItem(title: model.text("下移"), symbol: "arrow.down") { [weak self] in
                 self?.selection.keepFocus(on: task.id, scroll: true)
                 self?.model.reorder(task.id, relativeTo: next, after: true, allTasks: rowInfo.allTasks)
             })
         }
 
+        // Section 2: Plan, Due Date & Group
+        menu.addItem(.separator())
+
         if !task.completed {
             let planItem = NSMenuItem(title: model.text("计划"), action: nil, keyEquivalent: "")
+            planItem.image = ContextMenuActionItem.menuSymbol("sun.max")
             let planMenu = NSMenu()
             let active = TaskFiltering([]).planScope(for: task)
             for scope in TaskPlanScope.allCases {
-                let item = ContextMenuActionItem(title: model.text(scope.title)) { [weak self] in
+                let sym = scope == .today ? "sun.max" : "calendar.badge.clock"
+                let item = ContextMenuActionItem(title: model.text(scope.title), symbol: sym) { [weak self] in
                     self?.model.change { _ = try $0.setPlan(task.id, scope: scope) }
                 }
                 item.state = active == scope ? .on : .off
                 planMenu.addItem(item)
             }
             if active != nil {
-                planMenu.addItem(ContextMenuActionItem(title: model.text("移出计划")) { [weak self] in
+                planMenu.addItem(.separator())
+                planMenu.addItem(ContextMenuActionItem(title: model.text("移出计划"), symbol: "xmark.circle") { [weak self] in
                     self?.model.change { _ = try $0.setPlan(task.id, scope: nil) }
                 })
             }
@@ -1170,23 +1205,28 @@ extension MainPanelView {
         }
 
         let dueItem = NSMenuItem(title: model.text("到期日"), action: nil, keyEquivalent: "")
+        dueItem.image = ContextMenuActionItem.menuSymbol("calendar")
         let dueMenu = NSMenu()
-        dueMenu.addItem(ContextMenuActionItem(title: model.text("今天")) { [weak self] in
+        dueMenu.addItem(ContextMenuActionItem(title: model.text("今天"), symbol: "sun.max") { [weak self] in
             self?.selection.keepFocus(on: task.id, scroll: true)
             let day = Date().dotistDay
             self?.model.change { _ = try $0.setDueDate(task.id, date: day) }
         })
-        dueMenu.addItem(ContextMenuActionItem(title: model.text("明天")) { [weak self] in
+        dueMenu.addItem(ContextMenuActionItem(title: model.text("明天"), symbol: "sunrise") { [weak self] in
             self?.selection.keepFocus(on: task.id, scroll: true)
             let day = Calendar.current.date(byAdding: .day, value: 1, to: Date())!.dotistDay
             self?.model.change { _ = try $0.setDueDate(task.id, date: day) }
         })
-        dueMenu.addItem(ContextMenuActionItem(title: model.text(task.dueDate == nil ? "设置到期日…" : "修改到期日…")) { [weak self, weak view] in
+        dueMenu.addItem(ContextMenuActionItem(
+            title: model.text(task.dueDate == nil ? "设置到期日…" : "修改到期日…"),
+            symbol: "calendar.badge.plus"
+        ) { [weak self, weak view] in
             guard let self, let view else { return }
             self.openDuePopover(for: task, anchor: view)
         })
         if task.dueDate != nil {
-            dueMenu.addItem(ContextMenuActionItem(title: model.text("清除到期日")) { [weak self] in
+            dueMenu.addItem(.separator())
+            dueMenu.addItem(ContextMenuActionItem(title: model.text("清除到期日"), symbol: "xmark.circle") { [weak self] in
                 self?.selection.keepFocus(on: task.id, scroll: true)
                 self?.model.change { _ = try $0.setDueDate(task.id, date: nil) }
             })
@@ -1196,23 +1236,32 @@ extension MainPanelView {
 
         if !rowInfo.sub {
             let groupItem = NSMenuItem(title: model.text("分组"), action: nil, keyEquivalent: "")
+            groupItem.image = ContextMenuActionItem.menuSymbol("folder")
             let groupMenu = NSMenu()
             for id in dropGroupIDs {
-                groupMenu.addItem(ContextMenuActionItem(title: model.groupDisplayName(id)) { [weak self] in
+                let item = ContextMenuActionItem(title: model.groupDisplayName(id)) { [weak self] in
                     self?.selection.keepFocus(on: task.id, scroll: true)
                     self?.model.change { _ = try $0.patchTask(id: task.id, category: id) }
-                })
+                }
+                item.state = (task.category == id) ? .on : .off
+                groupMenu.addItem(item)
             }
             groupItem.submenu = groupMenu
             menu.addItem(groupItem)
         }
 
-        menu.addItem(ContextMenuActionItem(title: model.text(task.completed ? "恢复" : "完成")) { [weak self] in
+        // Section 3: Completion & Destructive
+        menu.addItem(.separator())
+
+        menu.addItem(ContextMenuActionItem(
+            title: model.text(task.completed ? "恢复" : "完成"),
+            symbol: task.completed ? "arrow.uturn.backward.circle" : "checkmark.circle"
+        ) { [weak self] in
             guard let self else { return }
             if self.editingTaskID == task.id || self.draftAfterTaskID == task.id { self.flushInputsOptimistically() }
             self.model.complete(task)
         })
-        menu.addItem(ContextMenuActionItem(title: model.text("删除")) { [weak self] in
+        menu.addItem(ContextMenuActionItem(title: model.text("删除"), symbol: "trash") { [weak self] in
             guard let self else { return }
             if self.editingTaskID == task.id { self.clearEditing() }
             if self.draftAfterTaskID == task.id { self.clearInputs() }
@@ -1228,10 +1277,20 @@ extension MainPanelView {
 final class ContextMenuActionItem: NSMenuItem {
     private let handler: () -> Void
 
-    init(title: String, handler: @escaping () -> Void) {
+    static func menuSymbol(_ name: String) -> NSImage? {
+        let config = NSImage.SymbolConfiguration(pointSize: 13, weight: .regular)
+        let img = NSImage(systemSymbolName: name, accessibilityDescription: nil)?.withSymbolConfiguration(config)
+        img?.isTemplate = true
+        return img
+    }
+
+    init(title: String, symbol: String? = nil, handler: @escaping () -> Void) {
         self.handler = handler
         super.init(title: title, action: #selector(invoke), keyEquivalent: "")
         self.target = self
+        if let symbol {
+            self.image = Self.menuSymbol(symbol)
+        }
     }
 
     required init(coder: NSCoder) { fatalError() }

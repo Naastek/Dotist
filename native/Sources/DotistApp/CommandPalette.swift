@@ -497,12 +497,16 @@ private final class PaletteHeaderCellView: FlippedView {
 private final class PaletteItemCellView: FlippedView {
     private let titleLabel = NSTextField(labelWithString: "")
     private let metadataLabel = NSTextField(labelWithString: "")
-    private let accentBar = CALayer()
+    private let selectionBg = CALayer()
     private var isSelectedRow = false
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         wantsLayer = true
+        selectionBg.cornerRadius = 9
+        selectionBg.cornerCurve = .continuous
+        selectionBg.isHidden = true
+        layer?.addSublayer(selectionBg)
         titleLabel.lineBreakMode = .byTruncatingTail
         titleLabel.maximumNumberOfLines = 1
         metadataLabel.lineBreakMode = .byTruncatingTail
@@ -510,8 +514,6 @@ private final class PaletteItemCellView: FlippedView {
         metadataLabel.alignment = .right
         addSubview(titleLabel)
         addSubview(metadataLabel)
-        accentBar.isHidden = true
-        layer?.addSublayer(accentBar)
     }
 
     required init?(coder: NSCoder) { nil }
@@ -526,19 +528,19 @@ private final class PaletteItemCellView: FlippedView {
         metadataLabel.font = DotistDesign.font(12, language: language)
         metadataLabel.textColor = DotistDesign.muted
 
-        updateAccentLayer()
+        updateSelectionLayer()
         needsLayout = true
     }
 
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
-        updateAccentLayer()
+        updateSelectionLayer()
     }
 
-    private func updateAccentLayer() {
+    private func updateSelectionLayer() {
         DotistMotion.disableActions {
-            accentBar.isHidden = !isSelectedRow
-            accentBar.backgroundColor = DotistDesign.resolve(DotistDesign.accent, in: effectiveAppearance)
+            selectionBg.isHidden = !isSelectedRow
+            selectionBg.backgroundColor = DotistDesign.resolve(DotistDesign.accent, opacity: 0.12, in: effectiveAppearance)
         }
     }
 
@@ -559,7 +561,7 @@ private final class PaletteItemCellView: FlippedView {
         metadataLabel.frame = CGRect(x: bounds.width - padding - metaW, y: (bounds.height - metaH) / 2, width: metaW, height: metaH)
 
         DotistMotion.disableActions {
-            accentBar.frame = CGRect(x: padding, y: bounds.height - 2, width: contentW, height: 2)
+            selectionBg.frame = CGRect(x: 10, y: 2, width: max(0, bounds.width - 20), height: max(0, bounds.height - 4))
         }
     }
 }

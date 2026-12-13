@@ -139,6 +139,7 @@ final class MainPanelView: FlippedView {
     var groupFrames: [TaskListGroupFrame] = []
     var listViewport = CGRect.zero
     var presentedEntries: [TaskListEntry] = []
+    var lastRenderedListContext: String = ""
     var groupCollapseMotions: [String: DisclosureMotion] = [:]
     var lastCollapsedGroups: Set<String> = []
 

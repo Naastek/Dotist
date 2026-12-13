@@ -142,9 +142,9 @@ final class ViewsWindowView: FlippedView {
     override func layout() {
         super.layout()
         surfaceView.frame = bounds
-        headerDragHandle.frame = CGRect(x: 0, y: 0, width: bounds.width, height: 48)
+        headerDragHandle.frame = CGRect(x: 0, y: 0, width: bounds.width, height: 52)
         DotistMotion.disableActions {
-            headerRuleLayer.frame = CGRect(x: 16, y: 47.5, width: max(0, bounds.width - 32), height: 0.5)
+            headerRuleLayer.frame = CGRect(x: 16, y: 51.5, width: max(0, bounds.width - 32), height: 0.5)
             headerRuleLayer.backgroundColor = DotistDesign.resolve(DotistDesign.rule, opacity: 0.55, in: effectiveAppearance)
         }
 
@@ -152,9 +152,10 @@ final class ViewsWindowView: FlippedView {
         let glassW = tabSize.width
         let glassH = tabSize.height
         modeTabGlass.cornerRadius = glassH / 2
+        let centeredX = round((bounds.width - glassW) / 2)
         modeTabGlass.frame = CGRect(
-            x: max(88, bounds.width - 16 - glassW),
-            y: (48 - glassH) / 2,
+            x: max(88, min(centeredX, bounds.width - 16 - glassW)),
+            y: (52 - glassH) / 2,
             width: glassW,
             height: glassH
         )
@@ -162,7 +163,7 @@ final class ViewsWindowView: FlippedView {
         modeTabHost.frame = modeTabGlass.bounds
         modeTabBar.frame = modeTabHost.bounds
 
-        scrollView.frame = CGRect(x: 0, y: 48, width: bounds.width, height: max(0, bounds.height - 48))
+        scrollView.frame = CGRect(x: 0, y: 52, width: bounds.width, height: max(0, bounds.height - 52))
         if abs(bounds.width - lastContentWidth) > 1 {
             lastContentWidth = bounds.width
             rebuildContent()
@@ -419,38 +420,25 @@ final class ViewsWindowView: FlippedView {
         bar.addSubview(scaleTabs)
         x += stSize.width + 14
 
-        let divider = RuleLineView(horizontal: false, alpha: 0.7)
+        let divider = RuleLineView(horizontal: false, alpha: 0.55)
         divider.frame = CGRect(x: x, y: 8, width: 0.5, height: 14)
         bar.addSubview(divider)
-        x += 14
+        x += 12
 
-        let periodGlass = TransientGlassView()
-        periodGlass.cornerRadius = 15
-        periodGlass.interactive = true
-        let periodHost = FlippedView()
-        periodGlass.embeddedContentView = periodHost
-
-        var px: CGFloat = 3
         let prev = makeNavIconButton(symbol: "chevron.left", label: model.text("上一段")) { [weak self] in self?.movePeriod(-1) }
-        prev.frame = CGRect(x: px, y: 3, width: 24, height: 24)
-        periodHost.addSubview(prev)
-        px += 26
+        prev.frame = CGRect(x: x, y: 3, width: 24, height: 24)
+        bar.addSubview(prev)
+        x += 26
 
         let today = makeActionTextButton(title: model.text("今天")) { [weak self] in self?.choose(Date()) }
-        today.frame = CGRect(x: px, y: 3, width: today.frame.width, height: 24)
-        periodHost.addSubview(today)
-        px += today.frame.width + 2
+        today.frame = CGRect(x: x, y: 3, width: today.frame.width, height: 24)
+        bar.addSubview(today)
+        x += today.frame.width + 2
 
         let next = makeNavIconButton(symbol: "chevron.right", label: model.text("下一段")) { [weak self] in self?.movePeriod(1) }
-        next.frame = CGRect(x: px, y: 3, width: 24, height: 24)
-        periodHost.addSubview(next)
-        px += 27
-
-        periodGlass.frame = CGRect(x: x, y: 0, width: px, height: 30)
-        periodHost.frame = periodGlass.bounds
-        periodGlass.updateAppearance()
-        bar.addSubview(periodGlass)
-        x += px
+        next.frame = CGRect(x: x, y: 3, width: 24, height: 24)
+        bar.addSubview(next)
+        x += 24
 
         bar.frame = CGRect(x: 0, y: 0, width: x, height: 30)
         return bar
@@ -591,28 +579,33 @@ final class ViewsWindowView: FlippedView {
         cell.setAccessibilityValue(isSelected ? model.text("已选择") : isToday ? model.text("今天") : "")
 
         let dayBtn = DotistPlainButton()
+        dayBtn.pressedCornerRadius = 12
+        dayBtn.pressScale = 0.92
         dayBtn.onAction = { [weak self] in
             self?.keyboardDate = dateKey
             self?.choose(date)
         }
         dayBtn.setAccessibilitySelected(isSelected)
+        dayBtn.layer?.cornerRadius = 12
         if isToday {
-            dayBtn.layer?.cornerRadius = 11
-            dayBtn.layer?.borderWidth = 1.5
-            dayBtn.layer?.borderColor = DotistDesign.resolve(DotistDesign.accent, in: effectiveAppearance)
+            dayBtn.layer?.backgroundColor = DotistDesign.resolve(DotistDesign.accent, in: effectiveAppearance)
         } else if isSelected {
-            let underline = CALayer()
-            underline.frame = CGRect(x: 5, y: 21, width: 16, height: 2)
-            underline.cornerRadius = 1
-            underline.backgroundColor = DotistDesign.resolve(DotistDesign.accent, in: effectiveAppearance)
-            dayBtn.layer?.addSublayer(underline)
+            dayBtn.layer?.backgroundColor = DotistDesign.resolve(DotistDesign.accent, opacity: 0.16, in: effectiveAppearance)
+        } else {
+            dayBtn.hoverBackground = DotistDesign.ink.withAlphaComponent(0.06)
         }
-        let dayColor = isToday ? DotistDesign.accent : isSelected ? DotistDesign.ink : inMonth ? DotistDesign.ink : DotistDesign.faint
-        let dayLbl = makeLabel("\(calendar.component(.day, from: date))", size: 12, weight: isToday || isSelected ? .semibold : .regular, color: dayColor)
+        let dayColor: NSColor = isToday ? .white : isSelected ? DotistDesign.accent : inMonth ? DotistDesign.ink : DotistDesign.faint
+        let dayLbl = OpticalTextView(
+            title: "\(calendar.component(.day, from: date))",
+            size: 12,
+            weight: (isToday || isSelected) ? .semibold : .regular,
+            language: model.language,
+            color: dayColor
+        )
         dayLbl.alignment = .center
-        dayLbl.frame = CGRect(x: 0, y: 3, width: 26, height: 18)
+        dayLbl.frame = CGRect(x: 0, y: 0, width: 24, height: 24)
         dayBtn.addSubview(dayLbl)
-        dayBtn.frame = CGRect(x: 5, y: 6, width: 26, height: 22)
+        dayBtn.frame = CGRect(x: 6, y: 5, width: 24, height: 24)
         cell.addSubview(dayBtn)
 
         var y: CGFloat = 32
@@ -1035,49 +1028,36 @@ final class ViewsWindowView: FlippedView {
         bar.addSubview(scaleTabs)
         x += stSize.width + 14
 
-        let divider = RuleLineView(horizontal: false, alpha: 0.7)
+        let divider = RuleLineView(horizontal: false, alpha: 0.55)
         divider.frame = CGRect(x: x, y: 8, width: 0.5, height: 14)
         bar.addSubview(divider)
-        x += 14
+        x += 12
 
-        let periodGlass = TransientGlassView()
-        periodGlass.cornerRadius = 15
-        periodGlass.interactive = true
-        let periodHost = FlippedView()
-        periodGlass.embeddedContentView = periodHost
-
-        var px: CGFloat = 3
         let prev = makeNavIconButton(symbol: "chevron.left", label: model.text("上一段")) { [weak self] in
             guard let self else { return }
             self.ganttAnchor = self.ganttScale == "week" ? self.day(self.ganttAnchor, -7) : self.calendar.date(byAdding: .month, value: -1, to: self.ganttAnchor)!
             self.rebuildContent(animated: true)
         }
-        prev.frame = CGRect(x: px, y: 3, width: 24, height: 24)
-        periodHost.addSubview(prev)
-        px += 26
+        prev.frame = CGRect(x: x, y: 3, width: 24, height: 24)
+        bar.addSubview(prev)
+        x += 26
 
         let today = makeActionTextButton(title: model.text("今天")) { [weak self] in
             self?.ganttAnchor = Date()
             self?.rebuildContent(animated: true)
         }
-        today.frame = CGRect(x: px, y: 3, width: today.frame.width, height: 24)
-        periodHost.addSubview(today)
-        px += today.frame.width + 2
+        today.frame = CGRect(x: x, y: 3, width: today.frame.width, height: 24)
+        bar.addSubview(today)
+        x += today.frame.width + 2
 
         let next = makeNavIconButton(symbol: "chevron.right", label: model.text("下一段")) { [weak self] in
             guard let self else { return }
             self.ganttAnchor = self.ganttScale == "week" ? self.day(self.ganttAnchor, 7) : self.calendar.date(byAdding: .month, value: 1, to: self.ganttAnchor)!
             self.rebuildContent(animated: true)
         }
-        next.frame = CGRect(x: px, y: 3, width: 24, height: 24)
-        periodHost.addSubview(next)
-        px += 27
-
-        periodGlass.frame = CGRect(x: x, y: 0, width: px, height: 30)
-        periodHost.frame = periodGlass.bounds
-        periodGlass.updateAppearance()
-        bar.addSubview(periodGlass)
-        x += px
+        next.frame = CGRect(x: x, y: 3, width: 24, height: 24)
+        bar.addSubview(next)
+        x += 24
 
         bar.frame = CGRect(x: 0, y: 0, width: x, height: 30)
         return bar
@@ -1202,27 +1182,41 @@ final class ViewsWindowView: FlippedView {
 
     private func makeNavIconButton(symbol: String, label: String, action: @escaping () -> Void) -> DotistPlainButton {
         let btn = DotistPlainButton()
-        btn.frame = CGRect(x: 0, y: 0, width: 28, height: 28)
+        btn.frame = CGRect(x: 0, y: 0, width: 24, height: 24)
+        btn.pressedCornerRadius = 12
+        btn.pressScale = 0.91
+        btn.hoverBackground = DotistDesign.ink.withAlphaComponent(0.06)
+        btn.pressedBackground = DotistDesign.ink.withAlphaComponent(0.12)
         btn.onAction = action
         btn.setAccessibilityLabel(label)
         let sym = OpticalSymbolView()
-        sym.configure(name: symbol, size: 11, weight: .regular, color: DotistDesign.ink)
+        sym.configure(name: symbol, size: 11, weight: .medium, color: DotistDesign.muted)
         sym.frame = btn.bounds
         sym.autoresizingMask = [.width, .height]
+        btn.onHoverChange = { hovering in
+            sym.tintColor = hovering ? DotistDesign.ink : DotistDesign.muted
+        }
         btn.addSubview(sym)
         return btn
     }
 
     private func makeActionTextButton(title: String, action: @escaping () -> Void) -> DotistPlainButton {
         let btn = DotistPlainButton()
+        btn.pressedCornerRadius = 12
+        btn.pressScale = 0.95
+        btn.hoverBackground = DotistDesign.ink.withAlphaComponent(0.055)
+        btn.pressedBackground = DotistDesign.ink.withAlphaComponent(0.11)
         btn.onAction = action
         let lbl = OpticalTextView()
-        lbl.configure(title: title, size: 13, weight: .regular, serif: false, language: model.language, color: DotistDesign.ink)
+        lbl.configure(title: title, size: 12.5, weight: .medium, serif: false, language: model.language, color: DotistDesign.muted)
         let sz = lbl.intrinsicContentSize
-        let w = ceil(sz.width) + 12
-        lbl.frame = CGRect(x: 6, y: (28 - ceil(sz.height)) / 2, width: ceil(sz.width), height: ceil(sz.height))
+        let w = ceil(sz.width) + 16
+        lbl.frame = CGRect(x: 8, y: (24 - ceil(sz.height)) / 2, width: ceil(sz.width), height: ceil(sz.height))
+        btn.onHoverChange = { hovering in
+            lbl.textColor = hovering ? DotistDesign.ink : DotistDesign.muted
+        }
         btn.addSubview(lbl)
-        btn.frame = CGRect(x: 0, y: 0, width: w, height: 28)
+        btn.frame = CGRect(x: 0, y: 0, width: w, height: 24)
         btn.setAccessibilityLabel(title)
         return btn
     }
