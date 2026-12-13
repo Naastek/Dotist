@@ -116,30 +116,6 @@ enum SideTabGeometry {
             flipped: flipped
         )
     }
-
-    /// Open-ended perimeter path covering only the exposed edges of a side tab (never the seam flush against the panel).
-    static func exposedRimPath(in rect: CGRect, inwardProgress: CGFloat) -> CGPath {
-        let r = min(8, rect.width / 2, rect.height / 2)
-        let p = CGMutablePath()
-        if inwardProgress <= 0.5 {
-            // Left side exposed, right edge flush against the main panel
-            p.move(to: CGPoint(x: rect.maxX, y: rect.minY))
-            p.addLine(to: CGPoint(x: rect.minX + r, y: rect.minY))
-            p.addArc(tangent1End: CGPoint(x: rect.minX, y: rect.minY), tangent2End: CGPoint(x: rect.minX, y: rect.minY + r), radius: r)
-            p.addLine(to: CGPoint(x: rect.minX, y: rect.maxY - r))
-            p.addArc(tangent1End: CGPoint(x: rect.minX, y: rect.maxY), tangent2End: CGPoint(x: rect.minX + r, y: rect.maxY), radius: r)
-            p.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY))
-        } else {
-            // Right side exposed, left edge flush against the main panel
-            p.move(to: CGPoint(x: rect.minX, y: rect.minY))
-            p.addLine(to: CGPoint(x: rect.maxX - r, y: rect.minY))
-            p.addArc(tangent1End: CGPoint(x: rect.maxX, y: rect.minY), tangent2End: CGPoint(x: rect.maxX, y: rect.minY + r), radius: r)
-            p.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY - r))
-            p.addArc(tangent1End: CGPoint(x: rect.maxX, y: rect.maxY), tangent2End: CGPoint(x: rect.maxX - r, y: rect.maxY), radius: r)
-            p.addLine(to: CGPoint(x: rect.minX, y: rect.maxY))
-        }
-        return p
-    }
 }
 
 struct SideTabPlacement {
@@ -227,7 +203,7 @@ enum SideTabSurfaceStyle {
     case glass
 }
 
-/// Pure AppKit single side-tab item view.
+/// Pure AppKit single side-tab item view using unmasked native macOS 26/27 Liquid Glass pills.
 @MainActor
 final class SideTabItemView: FlippedView {
     let rowID: String
@@ -236,10 +212,6 @@ final class SideTabItemView: FlippedView {
     var onSelect: ((String?) -> Void)?
 
     private let glassView = NSGlassEffectView()
-    private let glassMaskLayer = CAShapeLayer()
-    private let glassGlossLayer = CAGradientLayer()
-    private let glassGlossMaskLayer = CAShapeLayer()
-    private let glassRimLayer = CAShapeLayer()
     private let backgroundShapeLayer = CAShapeLayer()
     private let dropOverlayLayer = CAShapeLayer()
     private let backgroundGroupLayer = CALayer()
@@ -254,29 +226,19 @@ final class SideTabItemView: FlippedView {
         self.rowID = id
         super.init(frame: .zero)
         wantsLayer = true
-        layer?.masksToBounds = true
+        layer?.masksToBounds = false
 
         glassView.wantsLayer = true
-        glassView.layer?.mask = glassMaskLayer
         if #available(macOS 27.0, *) {
             glassView.effectIsInteractive = true
         }
         addSubview(glassView)
 
-        glassGlossLayer.type = .axial
-        glassGlossLayer.startPoint = CGPoint(x: 0.5, y: 1.0)
-        glassGlossLayer.endPoint = CGPoint(x: 0.5, y: 0.0)
-        glassGlossLayer.locations = [0.0, 0.5, 1.0]
-        glassGlossLayer.mask = glassGlossMaskLayer
-
-        glassRimLayer.fillColor = NSColor.clear.cgColor
-        glassRimLayer.lineWidth = 0.85
-
         backgroundGroupLayer.addSublayer(backgroundShapeLayer)
-        backgroundGroupLayer.addSublayer(glassGlossLayer)
-        backgroundGroupLayer.addSublayer(glassRimLayer)
-        backgroundGroupLayer.addSublayer(dropOverlayLayer)
         layer?.addSublayer(backgroundGroupLayer)
+
+        dropOverlayLayer.zPosition = 2
+        layer?.addSublayer(dropOverlayLayer)
 
         labelClipView.wantsLayer = true
         labelClipView.layer?.masksToBounds = true
@@ -300,7 +262,8 @@ final class SideTabItemView: FlippedView {
 
     override func hitTest(_ point: NSPoint) -> NSView? {
         guard interactive else { return nil }
-        return super.hitTest(point)
+        let local = convert(point, from: superview)
+        return bounds.contains(local) ? self : nil
     }
 
     override func mouseDown(with event: NSEvent) {
@@ -339,6 +302,7 @@ final class SideTabItemView: FlippedView {
         row: SideTabLayout,
         language: String,
         color: DotistGroupColor,
+        material: DotistPanelMaterial = .regular,
         selected: Bool,
         hovered: Bool,
         dropTarget: Bool,
@@ -369,13 +333,16 @@ final class SideTabItemView: FlippedView {
         resolvedAppearance.performAsCurrentDrawingAppearance {
             let overlayColor = color == .none ? DotistDesign.ink : DotistTheme.swatch(color)
             if useLiveGlass {
-                let glassWashAlpha: CGFloat = emphasized
-                    ? (isDark ? 0.12 : 0.08)
-                    : hovered ? (isDark ? 0.08 : 0.05) : (isDark ? 0.04 : 0.025)
-                fillCG = overlayColor.withAlphaComponent(glassWashAlpha).cgColor
                 if color != .none {
+                    let tintAlpha: CGFloat = emphasized
+                        ? (isDark ? 0.36 : 0.32)
+                        : hovered ? (isDark ? 0.24 : 0.20) : (isDark ? 0.16 : 0.14)
                     glassTintNS = DotistTheme.tint(color, isDark ? .dark : .light)
-                        .withAlphaComponent(emphasized ? (isDark ? 0.34 : 0.30) : (isDark ? 0.16 : 0.14))
+                        .withAlphaComponent(tintAlpha)
+                } else if emphasized {
+                    glassTintNS = DotistDesign.ink.withAlphaComponent(isDark ? 0.12 : 0.07)
+                } else if hovered {
+                    glassTintNS = DotistDesign.ink.withAlphaComponent(isDark ? 0.08 : 0.04)
                 }
             } else {
                 fillCG = DotistTheme.mix(DotistDesign.paper, with: overlayColor, by: tintFraction).cgColor
@@ -387,63 +354,48 @@ final class SideTabItemView: FlippedView {
 
         let size = CGSize(width: row.rect.width, height: SideTabGeometry.height)
         let localBounds = CGRect(origin: .zero, size: size)
-        let path = SideTabGeometry.tabPath(in: localBounds, inwardProgress: inwardProgress, flipped: true)
-        let rimInsetRect = CGRect(
-            x: inwardProgress <= 0.5 ? 0.45 : 0,
-            y: 0.45,
-            width: max(0, size.width - 0.45),
-            height: max(0, size.height - 0.9)
-        )
-        let rimPath = SideTabGeometry.exposedRimPath(in: rimInsetRect, inwardProgress: inwardProgress)
+        let pillRadius = min(size.width / 2, size.height / 2)
+        let fallbackPath = SideTabGeometry.tabPath(in: localBounds, inwardProgress: inwardProgress, flipped: true)
+        let dropPath = useLiveGlass
+            ? DotistContinuousPath.roundedRect(in: localBounds, cornerRadius: pillRadius)
+            : fallbackPath
+
+        // Embed labelClipView inside NSGlassEffectView.contentView during live glass so macOS 27
+        // interactive Liquid Glass optics & press feedback match PopAgent and our main panel.
+        if useLiveGlass {
+            if glassView.contentView !== labelClipView {
+                labelClipView.removeFromSuperview()
+                glassView.contentView = labelClipView
+            }
+        } else {
+            if glassView.contentView === labelClipView {
+                glassView.contentView = nil
+            }
+            if labelClipView.superview !== self {
+                addSubview(labelClipView)
+            }
+        }
 
         DotistMotion.disableActions {
+            layer?.masksToBounds = !useLiveGlass
             glassView.isHidden = !useLiveGlass
             if useLiveGlass {
-                // Bleed NSGlassEffectView beyond the panel-flush seam so macOS's built-in 4-corner
-                // glass bevel on the flush side falls completely outside the clipped mask.
-                let flushBleed: CGFloat = 14
-                if inwardProgress <= 0.5 {
-                    glassView.frame = CGRect(x: 0, y: 0, width: size.width + flushBleed, height: size.height)
-                    glassMaskLayer.frame = CGRect(origin: .zero, size: glassView.frame.size)
-                    glassMaskLayer.path = path
-                } else {
-                    glassView.frame = CGRect(x: -flushBleed, y: 0, width: size.width + flushBleed, height: size.height)
-                    glassMaskLayer.frame = CGRect(origin: .zero, size: glassView.frame.size)
-                    var shift = CGAffineTransform(translationX: flushBleed, y: 0)
-                    glassMaskLayer.path = path.copy(using: &shift)
-                }
-                glassView.style = .regular
-                glassView.cornerRadius = 8
+                glassView.frame = localBounds
+                glassView.style = material == .clear ? .clear : .regular
+                glassView.cornerRadius = pillRadius
                 glassView.tintColor = glassTintNS
                 glassView.alphaValue = CGFloat(alpha)
             }
 
-            glassGlossLayer.isHidden = !useLiveGlass
-            glassRimLayer.isHidden = !useLiveGlass
-            if useLiveGlass {
-                glassGlossLayer.frame = localBounds
-                glassGlossMaskLayer.frame = localBounds
-                glassGlossMaskLayer.path = path
-                let topAlpha: CGFloat = hovered ? (isDark ? 0.18 : 0.44) : emphasized ? (isDark ? 0.14 : 0.36) : (isDark ? 0.09 : 0.26)
-                glassGlossLayer.colors = [
-                    NSColor.white.withAlphaComponent(topAlpha).cgColor,
-                    NSColor.white.withAlphaComponent(topAlpha * 0.15).cgColor,
-                    NSColor.clear.cgColor
-                ]
-                glassRimLayer.frame = localBounds
-                glassRimLayer.path = rimPath
-                glassRimLayer.strokeColor = NSColor.white.withAlphaComponent(
-                    emphasized ? (isDark ? 0.30 : 0.72) : hovered ? (isDark ? 0.26 : 0.65) : (isDark ? 0.18 : 0.50)
-                ).cgColor
-            }
-
+            backgroundGroupLayer.isHidden = useLiveGlass
             backgroundGroupLayer.frame = localBounds
-            backgroundGroupLayer.opacity = useLiveGlass ? 1.0 : alpha
+            backgroundGroupLayer.opacity = alpha
             backgroundShapeLayer.frame = localBounds
-            backgroundShapeLayer.path = path
+            backgroundShapeLayer.path = useLiveGlass ? nil : fallbackPath
             backgroundShapeLayer.fillColor = fillCG
+
             dropOverlayLayer.frame = localBounds
-            dropOverlayLayer.path = dropTarget ? path : nil
+            dropOverlayLayer.path = dropTarget ? dropPath : nil
             dropOverlayLayer.fillColor = dropCG
             layer?.opacity = Float(row.opacity)
         }
@@ -471,8 +423,6 @@ final class SideTabsCanvasView: FlippedView {
     var onPointer: ((String, NSEvent.EventType, CGPoint) -> Void)?
     var onSelect: ((String?) -> Void)?
 
-    private let glassContainer = NSGlassEffectContainerView()
-    private let itemsHost = FlippedView()
     private var itemViews: [String: SideTabItemView] = [:]
     private var previousY: [String: CGFloat] = [:]
 
@@ -481,21 +431,11 @@ final class SideTabsCanvasView: FlippedView {
         wantsLayer = true
         layer?.backgroundColor = NSColor.clear.cgColor
         layer?.masksToBounds = false
-
-        glassContainer.spacing = 8
-        glassContainer.contentView = itemsHost
-        addSubview(glassContainer)
     }
 
     required init?(coder: NSCoder) { nil }
     override var isOpaque: Bool { false }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-
-    override func layout() {
-        super.layout()
-        glassContainer.frame = bounds
-        itemsHost.frame = glassContainer.bounds
-    }
 
     override func hitTest(_ point: NSPoint) -> NSView? {
         if let screenHitRects, let window {
@@ -516,6 +456,7 @@ final class SideTabsCanvasView: FlippedView {
         inwardProgress: CGFloat,
         textOpacity: Double,
         opacity: UInt8,
+        material: DotistPanelMaterial = .regular,
         reduceMotion: Bool,
         reduceTransparency: Bool,
         contrast: DotistColorContrast,
@@ -525,8 +466,6 @@ final class SideTabsCanvasView: FlippedView {
     ) {
         if let appearanceOverride { appearance = appearanceOverride }
         setAccessibilityHidden(!visible)
-        glassContainer.frame = CGRect(origin: .zero, size: size)
-        itemsHost.frame = glassContainer.bounds
 
         let visibleRows = rows.filter { $0.opacity > 0 }
         let activeIDs = Set(visibleRows.map(\.id))
@@ -543,7 +482,7 @@ final class SideTabsCanvasView: FlippedView {
                 item = existing
             } else {
                 item = SideTabItemView(id: row.id)
-                itemsHost.addSubview(item)
+                addSubview(item)
                 itemViews[row.id] = item
             }
             item.onPointer = onPointer
@@ -569,6 +508,7 @@ final class SideTabsCanvasView: FlippedView {
                 row: row,
                 language: language,
                 color: color(row.groupID),
+                material: material,
                 selected: selectedGroupID == row.groupID,
                 hovered: hovered == row.id,
                 dropTarget: dropTarget == row.id,
@@ -1056,6 +996,7 @@ final class SideTabsController: NSObject {
             inwardProgress: inwardProgress,
             textOpacity: sample.textOpacity,
             opacity: model.settings.sideTabOpacity,
+            material: model.settings.resolvedPanelMaterial,
             reduceMotion: environment.reduceMotion(),
             reduceTransparency: reduceTransparency,
             contrast: contrast,

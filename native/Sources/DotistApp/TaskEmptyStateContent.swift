@@ -3,89 +3,75 @@ import DotistCore
 import QuartzCore
 
 /// Pure AppKit empty-state block centered at 38% of the list viewport height,
-/// with in-place inline task creation so clicking `+` keeps attention right where the user clicked.
+/// with clickable bottom-composer guidance copy and a delicate dashed loopy arrow pointing down to the composer.
 @MainActor
-final class TaskEmptyStateView: FlippedView, NSTextFieldDelegate {
+final class TaskEmptyStateView: FlippedView {
     private let titleLabel = OpticalTextView(title: "", size: 15, weight: .semibold, language: "en", color: DotistDesign.ink)
-    private let hintLabel = OpticalTextView(title: "", size: 12, weight: .regular, language: "en", color: DotistDesign.faint)
     let addButton = DotistPlainButton()
-    private let addIcon = OpticalSymbolView(name: "plus", size: 14, weight: .medium, color: DotistDesign.muted)
+    private let hintLabel = OpticalTextView(title: "", size: 12.5, weight: .regular, language: "en", color: DotistDesign.muted)
 
-    private let inlineContainer = FlippedView()
-    private let inlineGlass = TransientGlassView()
-    private let inlineHost = FlippedView()
-    private let inlineBorderLayer = CAShapeLayer()
-    let inlineField = ComposerTextField()
+    private let trailLayer = CAShapeLayer()
+    private let arrowHeadLayer = CAShapeLayer()
 
     var minimumTop: CGFloat = 0 { didSet { needsLayout = true } }
     var onAdd: (() -> Void)? {
         didSet { addButton.onAction = onAdd }
     }
-    var onCommitInline: ((String) -> Void)?
-    private(set) var isAddingInline = false
+
     private var showsHint = false
     private var showsAdd = false
     private var currentLanguage = "en"
-    private var inlinePlaceholder = ""
+    private(set) var trailVisible = false
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
+        wantsLayer = true
         titleLabel.alignment = .center
         hintLabel.alignment = .center
 
         addButton.wantsLayer = true
         addButton.title = ""
-        addButton.pressedCornerRadius = 16
-        addButton.pressScale = 0.91
-        addButton.hoverBackground = DotistDesign.ink.withAlphaComponent(0.06)
-        addButton.pressedBackground = DotistDesign.ink.withAlphaComponent(0.12)
+        addButton.pressedCornerRadius = 8
+        addButton.pressScale = 0.98
+        addButton.hoverBackground = DotistDesign.ink.withAlphaComponent(0.04)
+        addButton.pressedBackground = DotistDesign.ink.withAlphaComponent(0.08)
         addButton.setAccessibilityIdentifier("empty-state-add")
-        addButton.addSubview(addIcon)
+        addButton.addSubview(hintLabel)
         addButton.onHoverChange = { [weak self] hovering in
             guard let self else { return }
-            self.addIcon.tintColor = hovering ? DotistDesign.ink : DotistDesign.muted
+            self.hintLabel.textColor = hovering ? DotistDesign.ink : DotistDesign.muted
         }
 
-        inlineContainer.wantsLayer = true
-        inlineContainer.isHidden = true
-        inlineGlass.cornerRadius = 11
-        inlineGlass.interactive = true
-        inlineGlass.showsSpecularRim = false
-        inlineGlass.activeGlow = true
-        inlineGlass.embeddedContentView = inlineHost
-        inlineContainer.addSubview(inlineGlass)
+        trailLayer.fillColor = NSColor.clear.cgColor
+        trailLayer.lineWidth = 1.25
+        trailLayer.lineCap = .round
+        trailLayer.lineJoin = .round
+        trailLayer.lineDashPattern = [3.5, 4.5]
+        layer?.addSublayer(trailLayer)
 
-        inlineBorderLayer.fillColor = NSColor.clear.cgColor
-        inlineBorderLayer.lineWidth = 1
-        inlineContainer.layer?.addSublayer(inlineBorderLayer)
-
-        inlineField.rowHeight = 36
-        inlineField.delegate = self
-        inlineField.setAccessibilityIdentifier("empty-state-inline-input")
-        inlineHost.addSubview(inlineField)
+        arrowHeadLayer.fillColor = NSColor.clear.cgColor
+        arrowHeadLayer.lineWidth = 1.35
+        arrowHeadLayer.lineCap = .round
+        arrowHeadLayer.lineJoin = .round
+        layer?.addSublayer(arrowHeadLayer)
 
         addSubview(titleLabel)
-        addSubview(hintLabel)
         addSubview(addButton)
+        updateTrailColors()
     }
 
     required init?(coder: NSCoder) { nil }
 
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
-        updateInlineBorderColor()
+        updateTrailColors()
     }
 
     override func hitTest(_ point: NSPoint) -> NSView? {
-        guard !isHidden, showsAdd else { return nil }
+        guard !isHidden, showsAdd, !addButton.isHidden else { return nil }
         let local = convert(point, from: superview)
-        if isAddingInline && !inlineContainer.isHidden {
-            guard inlineContainer.frame.contains(local) else { return nil }
-            let inInline = inlineContainer.convert(local, from: self)
-            return inlineContainer.hitTest(inInline) ?? inlineField
-        }
-        guard !addButton.isHidden, addButton.frame.contains(local) else { return nil }
-        return addButton.hitTest(local) ?? addButton
+        guard addButton.frame.contains(local) else { return nil }
+        return addButton
     }
 
     func configure(
@@ -93,117 +79,58 @@ final class TaskEmptyStateView: FlippedView, NSTextFieldDelegate {
         hint: String?,
         allowsAdding: Bool,
         addAccessibilityLabel: String,
-        inlinePlaceholder: String = "",
-        groupColor: DotistGroupColor = .none,
         language: String
     ) {
         currentLanguage = language
-        self.inlinePlaceholder = inlinePlaceholder
         titleLabel.title = title
         titleLabel.language = language
         showsHint = hint != nil
-        hintLabel.isHidden = !showsHint
+        showsAdd = allowsAdding
         hintLabel.title = hint ?? ""
         hintLabel.language = language
-        showsAdd = allowsAdding
-        if !allowsAdding && isAddingInline {
-            cancelInlineAdd(clearText: true, animated: false)
-        }
-        addButton.isHidden = !allowsAdding || isAddingInline
+        addButton.isHidden = !(showsHint && allowsAdding)
         addButton.setAccessibilityLabel(addAccessibilityLabel)
-        inlineGlass.groupColor = groupColor
-        inlineGlass.updateAppearance()
-        configureInlineFieldTypography()
+        updateTrailColors()
         needsLayout = true
     }
 
-    func beginInlineAdd(animated: Bool = true) {
-        guard showsAdd else { return }
-        if isAddingInline {
-            if inlineField.currentEditor() == nil {
-                window?.makeFirstResponder(inlineField)
-            }
-            return
-        }
-        isAddingInline = true
-        configureInlineFieldTypography()
-        addButton.isHidden = true
-        if inlineContainer.superview !== self {
-            addSubview(inlineContainer)
-        }
-        inlineContainer.isHidden = false
-        needsLayout = true
-        layoutSubtreeIfNeeded()
-        updateInlineBorderColor()
+    func animateGuideDrawIn() {
+        guard trailVisible, !DotistMotion.shouldReduceMotion else { return }
+        trailLayer.removeAnimation(forKey: "guideStroke")
+        arrowHeadLayer.removeAnimation(forKey: "guideArrow")
 
-        if animated && !DotistMotion.shouldReduceMotion && window?.isVisible == true {
-            inlineContainer.alphaValue = 0
-            if let layer = inlineContainer.layer {
-                let cx = inlineContainer.bounds.midX
-                let cy = inlineContainer.bounds.midY
-                var start = CATransform3DIdentity
-                start = CATransform3DTranslate(start, cx, cy, 0)
-                start = CATransform3DScale(start, 0.96, 0.96, 1)
-                start = CATransform3DTranslate(start, -cx, -cy, 0)
-                DotistMotion.disableActions { layer.transform = start }
-                DotistMotion.animate(duration: 0.16, timingFunction: DotistMotion.snappyEaseOut) {
-                    self.inlineContainer.animator().alphaValue = 1
-                    let anim = CABasicAnimation(keyPath: "transform")
-                    anim.fromValue = start
-                    anim.toValue = CATransform3DIdentity
-                    anim.duration = 0.16
-                    anim.timingFunction = DotistMotion.snappyEaseOut
-                    layer.transform = CATransform3DIdentity
-                    layer.add(anim, forKey: "inlineReveal")
-                }
-            }
-        } else {
-            inlineContainer.alphaValue = 1
-        }
-        window?.makeFirstResponder(inlineField)
+        let stroke = CABasicAnimation(keyPath: "strokeEnd")
+        stroke.fromValue = 0.0
+        stroke.toValue = 1.0
+        stroke.duration = 0.52
+        stroke.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
+        trailLayer.strokeEnd = 1.0
+        trailLayer.add(stroke, forKey: "guideStroke")
+
+        let arrow = CABasicAnimation(keyPath: "opacity")
+        arrow.fromValue = 0.0
+        arrow.toValue = 1.0
+        arrow.beginTime = CACurrentMediaTime() + 0.34
+        arrow.duration = 0.18
+        arrow.fillMode = .backwards
+        arrow.timingFunction = CAMediaTimingFunction(name: .easeOut)
+        arrowHeadLayer.opacity = 1.0
+        arrowHeadLayer.add(arrow, forKey: "guideArrow")
     }
 
-    func cancelInlineAdd(clearText: Bool = true, animated: Bool = false) {
-        guard isAddingInline || clearText else { return }
-        let wasActive = isAddingInline
-        isAddingInline = false
-        if clearText {
-            inlineField.stringValue = ""
-        }
-        if inlineField.currentEditor() != nil {
-            window?.makeFirstResponder(nil)
-        }
-        inlineContainer.isHidden = true
-        inlineContainer.alphaValue = 1
-        inlineContainer.removeFromSuperview()
-        addButton.isHidden = !showsAdd
-        if wasActive {
-            needsLayout = true
-        }
-    }
-
-    private func configureInlineFieldTypography() {
-        let font = DotistDesign.nativeFont(13.5, language: currentLanguage)
-        let ph = inlinePlaceholder
-        let ref = inlineField.stringValue.isEmpty ? (ph.isEmpty ? "Task" : ph) : inlineField.stringValue
-        inlineField.configure(font: font, reference: ref)
-        inlineField.placeholderAttributedString = NSAttributedString(
-            string: ph,
-            attributes: [.font: font, .foregroundColor: DotistDesign.faint]
-        )
-        inlineField.setAccessibilityLabel(ph.isEmpty ? "新任务" : ph)
-    }
-
-    private func updateInlineBorderColor() {
+    private func updateTrailColors() {
+        let dark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        let trailColor = DotistDesign.resolve(DotistDesign.ink, opacity: dark ? 0.30 : 0.25, in: effectiveAppearance)
+        let headColor = DotistDesign.resolve(DotistDesign.ink, opacity: dark ? 0.42 : 0.36, in: effectiveAppearance)
         DotistMotion.disableActions {
-            inlineBorderLayer.strokeColor = DotistDesign.resolve(DotistDesign.accent, opacity: 0.42, in: effectiveAppearance)
+            trailLayer.strokeColor = trailColor
+            arrowHeadLayer.strokeColor = headColor
         }
     }
 
     var contentHeight: CGFloat {
         var h: CGFloat = 22
-        if showsHint { h += 6 + 18 }
-        if showsAdd { h += 12 + (isAddingInline ? 36 : 32) }
+        if showsHint && showsAdd { h += 6 + 24 }
         return h
     }
 
@@ -215,64 +142,74 @@ final class TaskEmptyStateView: FlippedView, NSTextFieldDelegate {
         let w = max(0, bounds.width - insetX * 2)
         titleLabel.frame = CGRect(x: insetX, y: y, width: w, height: 22)
         y += 22
-        if showsHint {
+        if showsHint && showsAdd {
             y += 6
-            hintLabel.frame = CGRect(x: insetX, y: y, width: w, height: 18)
-            y += 18
+            let hintWidth = min(w, max(120, ceil(hintLabel.intrinsicContentSize.width) + 20))
+            addButton.frame = CGRect(x: (bounds.width - hintWidth) / 2, y: y, width: hintWidth, height: 24)
+            hintLabel.frame = CGRect(x: 8, y: 2, width: max(0, hintWidth - 16), height: 20)
+            y += 24
         }
-        if showsAdd {
-            y += 12
-            addButton.frame = CGRect(x: (bounds.width - 32) / 2, y: y, width: 32, height: 32)
-            addIcon.frame = addButton.bounds
+        layoutDashedGuide(startY: y + 14)
+    }
 
-            let inlineW = min(280, max(160, bounds.width - 36))
-            inlineContainer.frame = CGRect(x: (bounds.width - inlineW) / 2, y: y, width: inlineW, height: 36)
-            inlineGlass.frame = inlineContainer.bounds
-            inlineGlass.updateAppearance()
-            inlineHost.frame = inlineContainer.bounds
+    private func layoutDashedGuide(startY: CGFloat) {
+        let endY = bounds.height - 14
+        let span = endY - startY
+        guard showsAdd, showsHint, span >= 40, bounds.width >= 120 else {
+            trailVisible = false
             DotistMotion.disableActions {
-                inlineBorderLayer.frame = inlineContainer.bounds
-                inlineBorderLayer.path = DotistContinuousPath.roundedRect(
-                    in: inlineContainer.bounds.insetBy(dx: 0.5, dy: 0.5),
-                    cornerRadius: 10.5
-                )
+                trailLayer.isHidden = true
+                arrowHeadLayer.isHidden = true
+                trailLayer.path = nil
+                arrowHeadLayer.path = nil
             }
-            let alignRect = CGRect(x: 12, y: 0, width: max(0, inlineW - 24), height: 36)
-            inlineField.frame = inlineField.frame(forAlignmentRect: alignRect)
-            updateInlineBorderColor()
+            return
         }
-    }
 
-    // MARK: - NSTextFieldDelegate
+        trailVisible = true
+        let cx = bounds.midX
+        let amp = min(30, max(18, span * 0.14))
 
-    func controlTextDidBeginEditing(_ notification: Notification) {
-        if let editor = notification.userInfo?["NSFieldEditor"] as? NSTextView {
-            editor.insertionPointColor = DotistDesign.accent
-            editor.allowsUndo = true
+        func pt(_ u: CGFloat, _ v: CGFloat) -> CGPoint {
+            CGPoint(x: cx + u * amp, y: startY + v * span)
         }
-    }
 
-    func controlTextDidEndEditing(_ notification: Notification) {
-        if isAddingInline && inlineField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            cancelInlineAdd(clearText: true, animated: false)
+        let path = CGMutablePath()
+        if span >= 130 {
+            // Graceful 2-loop cursive dashed path descending to the bottom composer.
+            path.move(to: pt(0.00, 0.00))
+            path.addCurve(to: pt(0.52, 0.30), control1: pt(-0.22, 0.11), control2: pt(0.15, 0.24))
+            path.addCurve(to: pt(0.58, 0.14), control1: pt(0.89, 0.36), control2: pt(0.96, 0.16))
+            path.addCurve(to: pt(-0.60, 0.56), control1: pt(0.20, 0.12), control2: pt(-0.22, 0.38))
+            path.addCurve(to: pt(-0.54, 0.43), control1: pt(-0.98, 0.74), control2: pt(-0.98, 0.44))
+            path.addCurve(to: pt(0.14, 0.78), control1: pt(-0.10, 0.42), control2: pt(0.24, 0.64))
+            path.addCurve(to: pt(0.00, 1.00), control1: pt(0.04, 0.92), control2: pt(0.00, 0.93))
+        } else if span >= 72 {
+            // Compact 1-loop cursive dashed path for shorter windows.
+            path.move(to: pt(0.00, 0.00))
+            path.addCurve(to: pt(0.58, 0.50), control1: pt(-0.18, 0.16), control2: pt(0.22, 0.44))
+            path.addCurve(to: pt(0.52, 0.25), control1: pt(0.94, 0.56), control2: pt(0.92, 0.24))
+            path.addCurve(to: pt(0.00, 1.00), control1: pt(0.12, 0.26), control2: pt(0.00, 0.66))
+        } else {
+            // Minimal S-curve dashed pointer for very tight viewports.
+            path.move(to: pt(0.00, 0.00))
+            path.addCurve(to: pt(0.00, 1.00), control1: pt(0.32, 0.32), control2: pt(-0.24, 0.68))
         }
-    }
 
-    func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
-        guard !textView.hasMarkedText() else { return false }
-        if selector == #selector(NSResponder.insertNewline(_:)) {
-            let raw = inlineField.stringValue
-            if raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                cancelInlineAdd(clearText: true, animated: false)
-            } else {
-                onCommitInline?(raw)
-            }
-            return true
+        let head = CGMutablePath()
+        let wing: CGFloat = 5.5
+        head.move(to: CGPoint(x: cx - wing, y: endY - 6))
+        head.addLine(to: CGPoint(x: cx, y: endY))
+        head.addLine(to: CGPoint(x: cx + wing, y: endY - 6))
+
+        DotistMotion.disableActions {
+            trailLayer.frame = bounds
+            trailLayer.path = path
+            trailLayer.isHidden = false
+            arrowHeadLayer.frame = bounds
+            arrowHeadLayer.path = head
+            arrowHeadLayer.isHidden = false
         }
-        if selector == #selector(NSResponder.cancelOperation(_:)) {
-            cancelInlineAdd(clearText: true, animated: false)
-            return true
-        }
-        return false
+        updateTrailColors()
     }
 }

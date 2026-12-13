@@ -305,6 +305,7 @@ final class DotistDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, N
         guard let window = notification.object as? NSWindow, window === panel,
               !bubble, !animationInProgress, panel.frame.width >= 320, panel.frame.height >= 440 else { return }
         expandedSize = panel.frame.size
+        motion.expandedSize = expandedSize
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {

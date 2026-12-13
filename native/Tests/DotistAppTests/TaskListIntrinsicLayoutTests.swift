@@ -166,8 +166,8 @@ final class TaskListIntrinsicLayoutTests: XCTestCase {
             } else {
                 baselineContentHeight = emptyView.contentHeight
             }
-            XCTAssertEqual(emptyView.contentHeight, 90, accuracy: 0.5)
-            XCTAssertEqual(emptyView.addButton.frame.height, 32, accuracy: 0.5)
+            XCTAssertEqual(emptyView.contentHeight, 52, accuracy: 0.5)
+            XCTAssertEqual(emptyView.addButton.frame.height, 24, accuracy: 0.5)
         }
     }
 

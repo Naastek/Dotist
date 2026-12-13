@@ -70,7 +70,7 @@ final class TaskEmptyStateTests: XCTestCase {
                 XCTAssertEqual(state.dueDate, due, scope)
                 XCTAssertEqual(state.groupID, groupID ?? DotistGroup.inboxID)
                 XCTAssertEqual(state.allowsAdding, adding)
-                XCTAssertEqual(state.hint, adding ? "点下方 + 直接记一件事。" : nil)
+                XCTAssertEqual(state.hint, adding ? "点击底部输入框直接添加。" : nil)
             }
         }
         XCTAssertEqual(TaskEmptyState.addTitle, "添加任务")
@@ -158,34 +158,40 @@ final class TaskEmptyStateTests: XCTestCase {
         }
     }
 
-    func testEmptyAddGlyphIsCenteredInsteadOfATaskRow() throws {
+    func testEmptyStateShowsClickableHintAndDashedTrailWithoutPlusButton() throws {
         _ = NSApplication.shared
-        let canvas = BackingCanvas(frame: CGRect(x: 0, y: 0, width: 364, height: 120), fill: .white)
+        let canvas = BackingCanvas(frame: CGRect(x: 0, y: 0, width: 364, height: 420), fill: .white)
         let emptyView = TaskEmptyStateView(frame: canvas.bounds)
         emptyView.configure(
-            title: "",
-            hint: nil,
+            title: "这里什么都没有",
+            hint: "点击底部输入框直接添加。",
             allowsAdding: true,
             addAccessibilityLabel: TaskEmptyState.addAccessibilityLabel,
-            language: "en"
+            language: "zh-CN"
         )
         canvas.addSubview(emptyView)
-        let bitmap = try XCTUnwrap(renderAppKitView(canvas, size: CGSize(width: 364, height: 120), scale: 2, appearance: .aqua))
-        let buttonFrame = emptyView.addButton.frame
-        let yStart = max(0, Int(floor(buttonFrame.minY * 2)))
-        let yEnd = min(bitmap.pixelsHigh, Int(ceil(buttonFrame.maxY * 2)))
-        var left = bitmap.pixelsWide, right = -1
+        emptyView.layoutSubtreeIfNeeded()
+        XCTAssertTrue(emptyView.trailVisible, "Tall empty viewport must display the dashed curly guide toward the bottom composer")
+        XCTAssertEqual(emptyView.addButton.frame.midX, emptyView.bounds.midX, accuracy: 0.5)
+
+        let bitmap = try XCTUnwrap(renderAppKitView(canvas, size: canvas.bounds.size, scale: 2, appearance: .aqua))
+        let yStart = max(0, Int(ceil((emptyView.addButton.frame.maxY + 12) * 2)))
+        let yEnd = min(bitmap.pixelsHigh, Int(floor((emptyView.bounds.height - 10) * 2)))
+        var trailPixels = 0
         for y in yStart..<yEnd {
             for x in 0..<bitmap.pixelsWide {
                 if let c = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB),
-                   max(c.redComponent, c.greenComponent, c.blueComponent) < 0.8 {
-                    left = min(left, x); right = max(right, x)
+                   max(c.redComponent, c.greenComponent, c.blueComponent) < 0.92 {
+                    trailPixels += 1
                 }
             }
         }
-        XCTAssertGreaterThanOrEqual(right, left)
-        XCTAssertEqual(CGFloat(left + right + 1) / 4, 182, accuracy: 0.5, "Only a centered plus belongs below the empty-state copy")
-        XCTAssertLessThanOrEqual(CGFloat(right - left + 1) / 2, 16, "The empty action is a plus, not a task row")
+        XCTAssertGreaterThan(trailPixels, 40, "Dashed loopy trail and downward arrow must render visibly below the hint copy")
+
+        // Very short viewport hides the trail cleanly instead of colliding with text.
+        emptyView.frame = CGRect(x: 0, y: 0, width: 364, height: 80)
+        emptyView.layoutSubtreeIfNeeded()
+        XCTAssertFalse(emptyView.trailVisible)
     }
 
     func testTodayPanelRendersCountForOneOverdueTask() async throws {
@@ -248,7 +254,7 @@ final class TaskEmptyStateTests: XCTestCase {
             panel.layoutSubtreeIfNeeded()
             try await Task.sleep(for: .milliseconds(80))
 
-            let field = panel.emptyStateView.inlineField
+            let field = panel.composerField
             if scope == "all", let dir = TestArtifacts.optionalDirectory(subdir: "empty-state"),
                let root = window.contentView,
                let bitmap = renderAppKitView(root, size: root.bounds.size, scale: window.backingScaleFactor, appearance: .aqua) {
@@ -257,25 +263,23 @@ final class TaskEmptyStateTests: XCTestCase {
             }
 
             let button = try XCTUnwrap(allSubviews(in: panel).first { $0.accessibilityIdentifier() == "empty-state-add" } as? NSButton,
-                                       "Missing empty-state add button")
+                                       "Missing empty-state clickable hint")
             XCTAssertFalse(window.isVisible)
             XCTAssertEqual(button.accessibilityLabel(), model.text(TaskEmptyState.addAccessibilityLabel))
             let buttonFrame = panel.convert(button.bounds, from: button)
             XCTAssertEqual(buttonFrame.midX, panel.bounds.midX, accuracy: 0.5)
-            XCTAssertGreaterThanOrEqual(buttonFrame.width, 32)
-            XCTAssertGreaterThanOrEqual(buttonFrame.height, 32)
+            XCTAssertGreaterThanOrEqual(buttonFrame.width, 120)
+            XCTAssertGreaterThanOrEqual(buttonFrame.height, 24)
 
-            let hintView = try XCTUnwrap(panel.emptyStateView.subviews.compactMap { $0 as? OpticalTextView }.first {
+            let hintView = try XCTUnwrap(button.subviews.compactMap { $0 as? OpticalTextView }.first {
                 $0.title == model.text(expectedHintKey)
             })
-            let hintFrame = panel.convert(hintView.bounds, from: hintView)
-            XCTAssertEqual(buttonFrame.minY - hintFrame.maxY, 12, accuracy: 0.5, "Plus follows the existing copy")
+            XCTAssertFalse(hintView.isHidden)
 
             XCTAssertTrue(button.accessibilityPerformPress())
             try await Task.sleep(for: .milliseconds(80))
-            XCTAssertTrue(panel.emptyStateView.isAddingInline)
             let editor = try XCTUnwrap(field.currentEditor() as? ComposerFieldEditor,
-                                       "Empty add must focus the in-place inline input where the user clicked")
+                                       "Empty hint must focus the bottom composer input directly")
             XCTAssertTrue(window.firstResponder === editor)
             XCTAssertTrue(editor.composer === field)
             XCTAssertTrue(try store.listTasks().isEmpty, "Focusing must never create an empty task")
@@ -283,7 +287,7 @@ final class TaskEmptyStateTests: XCTestCase {
             editor.insertText("Keep this draft", replacementRange: NSRange(location: 0, length: 0))
             editor.setSelectedRange(NSRange(location: 5, length: 4))
             let selected = editor.selectedRanges
-            panel.beginEmptyStateInlineAdd(panel.emptyStateContext)
+            panel.focusEmptyStateComposer(panel.emptyStateContext)
             try await Task.sleep(for: .milliseconds(80))
             XCTAssertTrue(field.currentEditor() === editor)
             XCTAssertEqual(editor.string, "Keep this draft")
@@ -375,10 +379,10 @@ final class TaskEmptyStateTests: XCTestCase {
         let repo = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         DotistDesign.registerFonts(in: repo.appendingPathComponent(".cache/native-migration/fonts"))
         let samples = [
-            ("zh-CN", "这个日期范围内没有任务", "点下方 + 直接记一件事。"),
-            ("en", "No tasks in this date range", "Click + below to add one right here."),
-            ("fr", "Aucune tâche dans cette période", "Cliquez sur + ci-dessous pour en ajouter une ici."),
-            ("zh-Hant", "這個日期範圍內沒有任務", "點下方 + 直接記一件事。"),
+            ("zh-CN", "这个日期范围内没有任务", "点击底部输入框直接添加。"),
+            ("en", "No tasks in this date range", "Click the input below to add a task."),
+            ("fr", "Aucune tâche dans cette période", "Cliquez sur le champ en bas pour ajouter une tâche."),
+            ("zh-Hant", "這個日期範圍內沒有任務", "點擊底部輸入框直接添加。"),
         ]
         _ = NSApplication.shared
         for (language, title, hint) in samples {
@@ -409,5 +413,45 @@ final class TaskEmptyStateTests: XCTestCase {
         XCTAssertEqual(TaskEmptyStateLayout.top(height: 60, contentHeight: 80), 0)
         XCTAssertGreaterThanOrEqual(TaskEmptyStateLayout.top(height: 160, contentHeight: 92, minimumTop: 92), 92,
                                     "Folded auxiliary section hit boxes must remain unobstructed")
+    }
+
+    func testPanelResizeGeometryCoversAllEdgesRoundedCornersAndClampsFrames() {
+        let bounds = CGRect(x: 0, y: 0, width: 364, height: 620)
+        // 4 straight edges
+        XCTAssertEqual(PanelResizeGeometry.edge(at: CGPoint(x: 182, y: 3), in: bounds), .top)
+        XCTAssertEqual(PanelResizeGeometry.edge(at: CGPoint(x: 182, y: 617), in: bounds), .bottom)
+        XCTAssertEqual(PanelResizeGeometry.edge(at: CGPoint(x: 3, y: 310), in: bounds), .left)
+        XCTAssertEqual(PanelResizeGeometry.edge(at: CGPoint(x: 361, y: 310), in: bounds), .right)
+
+        // 4 rounded corner curved bezels (visible R=20 glass rim sits around ~6..10pt diagonally inward)
+        XCTAssertEqual(PanelResizeGeometry.edge(at: CGPoint(x: 8, y: 8), in: bounds), .topLeft)
+        XCTAssertEqual(PanelResizeGeometry.edge(at: CGPoint(x: 356, y: 8), in: bounds), .topRight)
+        XCTAssertEqual(PanelResizeGeometry.edge(at: CGPoint(x: 8, y: 612), in: bounds), .bottomLeft)
+        XCTAssertEqual(PanelResizeGeometry.edge(at: CGPoint(x: 356, y: 612), in: bounds), .bottomRight)
+
+        // Interior controls (top-right collapse circle & bottom composer pill) must never be intercepted
+        XCTAssertNil(PanelResizeGeometry.edge(at: CGPoint(x: 340, y: 22), in: bounds))
+        XCTAssertNil(PanelResizeGeometry.edge(at: CGPoint(x: 20, y: 600), in: bounds))
+        XCTAssertNil(PanelResizeGeometry.edge(at: CGPoint(x: 344, y: 600), in: bounds))
+        XCTAssertNil(PanelResizeGeometry.edge(at: CGPoint(x: 182, y: 310), in: bounds))
+
+        // Drag frame clamping preserves opposite edge and respects minSize + screen visibleFrame top
+        let start = NSRect(x: 500, y: 200, width: 364, height: 620)
+        let minSize = NSSize(width: 320, height: 440)
+        let visible = NSRect(x: 0, y: 0, width: 1440, height: 900)
+
+        let shrunkLeft = PanelResizeGeometry.resizedFrame(from: start, edge: .left, delta: CGPoint(x: 100, y: 0), minSize: minSize, visibleFrame: visible)
+        XCTAssertEqual(shrunkLeft.width, 320)
+        XCTAssertEqual(shrunkLeft.maxX, start.maxX)
+
+        let grownTopRight = PanelResizeGeometry.resizedFrame(from: start, edge: .topRight, delta: CGPoint(x: 40, y: 200), minSize: minSize, visibleFrame: visible)
+        XCTAssertEqual(grownTopRight.width, 404)
+        XCTAssertEqual(grownTopRight.maxY, visible.maxY)
+        XCTAssertEqual(grownTopRight.minX, start.minX)
+        XCTAssertEqual(grownTopRight.minY, start.minY)
+
+        let shrunkBottom = PanelResizeGeometry.resizedFrame(from: start, edge: .bottom, delta: CGPoint(x: 0, y: 300), minSize: minSize, visibleFrame: visible)
+        XCTAssertEqual(shrunkBottom.height, 440)
+        XCTAssertEqual(shrunkBottom.maxY, start.maxY)
     }
 }

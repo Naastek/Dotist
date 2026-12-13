@@ -924,39 +924,6 @@ extension MainPanelView: NSTextFieldDelegate {
         reloadListEntries()
     }
 
-    func beginEmptyStateInlineAdd(_ context: TaskEmptyState) {
-        clearInputs()
-        selection.update { $0.clear() }
-        category = context.groupID
-        composerDate.contextDay = context.dueDate
-        emptyStateView.beginInlineAdd(animated: true)
-    }
-
-    func commitEmptyStateInlineTask(_ rawText: String, context: TaskEmptyState) {
-        guard !composerSubmitting else { return }
-        var entryDate = TaskEntryDate()
-        entryDate.contextDay = context.dueDate
-        let entry = entryDate.resolve(rawText)
-        guard !entry.title.isEmpty else {
-            emptyStateView.cancelInlineAdd(clearText: true, animated: false)
-            return
-        }
-        let plan = state.planScope
-        let targetCategory = dropGroupIDs.contains(context.groupID) ? context.groupID : DotistGroup.inboxID
-        let targetDue = plan == nil ? entry.day : nil
-        composerSubmitting = true
-        model.change(completed: { [weak self] in
-            guard let self else { return }
-            self.composerSubmitting = false
-            self.emptyStateView.cancelInlineAdd(clearText: true, animated: false)
-            self.updateComposerBar()
-        }, failed: { [weak self] in
-            self?.composerSubmitting = false
-        }) {
-            _ = try $0.addTask(title: entry.title, category: targetCategory, dueDate: targetDue, plan: plan)
-        }
-    }
-
     func focusEmptyStateComposer(_ context: TaskEmptyState) {
         clearInputs()
         selection.update { $0.clear() }

@@ -54,6 +54,7 @@ final class FloatingPanelHostView: FlippedView {
     private let maskedContainer = FlippedView()
     private let contentMaskLayer = CAShapeLayer()
     private let shadowInvalidation = ShadowInvalidationView()
+    let resizeBorderView = PanelResizeBorderView()
 
     private var hoverReveal: CGFloat = 0
     private var hoverTimer: Timer?
@@ -108,6 +109,7 @@ final class FloatingPanelHostView: FlippedView {
         maskedContainer.addSubview(expandedContentView)
         maskedContainer.addSubview(bubbleView)
         addSubview(maskedContainer)
+        addSubview(resizeBorderView)
 
         lastBubbleState = motion.bubble
         motion.filterState = colorState
@@ -270,6 +272,7 @@ final class FloatingPanelHostView: FlippedView {
         super.layout()
         shadowInvalidation.frame = bounds
         maskedContainer.frame = bounds
+        resizeBorderView.frame = bounds
         updateLayoutGeometry()
     }
 
@@ -309,6 +312,7 @@ final class FloatingPanelHostView: FlippedView {
         bubbleView.isHidden = !isBubble && !animating && targetBubbleAlpha == 0
         bubbleView.setAccessibilityHidden(!isBubble || animating)
         expandedContentView.setAccessibilityHidden(isBubble || animating)
+        resizeBorderView.isResizable = !isBubble && !animating && (window?.styleMask.contains(.resizable) ?? true)
         lastBubbleState = isBubble
     }
 
@@ -417,6 +421,9 @@ final class FloatingPanelHostView: FlippedView {
         if motion.animationInProgress { return nil }
         if motion.bubble {
             return bubbleView.hitTest(convert(local, to: bubbleView.superview))
+        }
+        if let resizeHit = resizeBorderView.hitTest(convert(local, to: resizeBorderView.superview)) {
+            return resizeHit
         }
         return expandedContentView.hitTest(convert(local, to: expandedContentView.superview))
     }

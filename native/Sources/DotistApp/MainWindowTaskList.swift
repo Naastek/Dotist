@@ -97,11 +97,7 @@ extension MainPanelView: NSTableViewDataSource, NSTableViewDelegate {
 
         emptyStateView.onAdd = { [weak self] in
             guard let self else { return }
-            self.beginEmptyStateInlineAdd(self.emptyStateContext)
-        }
-        emptyStateView.onCommitInline = { [weak self] raw in
-            guard let self else { return }
-            self.commitEmptyStateInlineTask(raw, context: self.emptyStateContext)
+            self.focusEmptyStateComposer(self.emptyStateContext)
         }
         listHostView.addSubview(emptyStateView)
 
@@ -629,7 +625,6 @@ extension MainPanelView: NSTableViewDataSource, NSTableViewDelegate {
         emptyStateView.isHidden = !show
         guard show else {
             emptyStateView.alphaValue = 1
-            emptyStateView.cancelInlineAdd(clearText: true, animated: false)
             return
         }
         let ctx = emptyStateContext
@@ -639,8 +634,6 @@ extension MainPanelView: NSTableViewDataSource, NSTableViewDelegate {
             hint: ctx.hint.map { model.text($0) },
             allowsAdding: ctx.allowsAdding,
             addAccessibilityLabel: model.text(TaskEmptyState.addAccessibilityLabel),
-            inlinePlaceholder: model.text("写下一件小事"),
-            groupColor: model.themeColor(forGroup: state.groupID),
             language: model.language
         )
         syncEmptyStateFrame()
@@ -649,6 +642,7 @@ extension MainPanelView: NSTableViewDataSource, NSTableViewDelegate {
             DotistMotion.animate(duration: 0.2, timingFunction: DotistMotion.snappyEaseOut) {
                 self.emptyStateView.animator().alphaValue = 1
             }
+            emptyStateView.animateGuideDrawIn()
         } else {
             emptyStateView.alphaValue = 1
         }
