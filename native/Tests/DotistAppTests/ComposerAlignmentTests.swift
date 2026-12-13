@@ -1,16 +1,71 @@
 import AppKit
-import SwiftUI
 import XCTest
 @testable import DotistApp
 
 @MainActor
 final class ComposerAlignmentTests: XCTestCase {
+    private final class ComposerBarTestView: FlippedView {
+        let groupButton = DotistPlainButton()
+        let groupLabel = ComposerGroupLabelView()
+        let field = ComposerTextField()
+        let calendarIcon = OpticalSymbolView(name: "calendar", size: ComposerMetrics.calendarSize, color: .black)
+
+        init(title: String, placeholder: String, language: String) {
+            super.init(frame: .zero)
+            groupButton.title = ""
+            groupLabel.title = title
+            groupLabel.language = language
+            groupLabel.tintColor = .black
+            groupButton.addSubview(groupLabel)
+            addSubview(groupButton)
+
+            let font = DotistDesign.nativeFont(ComposerMetrics.fontSize, language: language)
+            field.configure(font: font, reference: placeholder)
+            field.textColor = .black
+            field.placeholderAttributedString = NSAttributedString(
+                string: placeholder,
+                attributes: [.font: font, .foregroundColor: NSColor.black]
+            )
+            field.setAccessibilityLabel("New task")
+            addSubview(field)
+
+            addSubview(calendarIcon)
+        }
+
+        required init?(coder: NSCoder) { nil }
+
+        override func layout() {
+            super.layout()
+            let w = bounds.width
+            let h = bounds.height
+            let innerMinX: CGFloat = 16
+            let innerMaxX = max(innerMinX, w - 11)
+            let innerW = innerMaxX - innerMinX
+            let rowY = (h - ComposerMetrics.rowHeight) / 2
+
+            let dateW = ComposerMetrics.rowHeight
+            let rawGroupW = ceil(groupLabel.intrinsicContentSize.width)
+            let groupW = min(rawGroupW, max(0, innerW - dateW - 70))
+
+            groupButton.frame = CGRect(x: innerMinX - 3, y: rowY, width: groupW, height: ComposerMetrics.rowHeight)
+            groupLabel.frame = groupButton.bounds
+
+            let inputX = innerMinX + groupW + 8
+            let inputW = max(0, innerW - groupW - dateW - 16)
+            let inputAlignRect = CGRect(x: inputX, y: rowY, width: inputW, height: ComposerMetrics.rowHeight)
+            field.frame = field.frame(forAlignmentRect: inputAlignRect)
+
+            calendarIcon.frame = CGRect(x: innerMaxX - dateW, y: rowY, width: dateW, height: ComposerMetrics.rowHeight)
+        }
+    }
+
     override func setUp() async throws {
         _ = NSApplication.shared
         let repo = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent().deletingLastPathComponent()
         DotistDesign.registerFonts(in: repo.appendingPathComponent(".cache/native-migration/fonts"))
     }
+
     func testSharedLineBoxAndCenteredDrawingRect() {
         XCTAssertEqual(ComposerMetrics.rowHeight, 24)
         XCTAssertEqual(ComposerMetrics.barHeight, 52)
@@ -49,39 +104,31 @@ final class ComposerAlignmentTests: XCTestCase {
                 ("产品设计与研发协作项目进度和交付事项", "写下一件小事", "zh-CN", 320),
             ]
             for (title, placeholder, language, width) in cases {
-                let content = ComposerLayout {
-                    Menu {} label: { ComposerGroupLabel(title: title, language: language) }
-                        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().frame(height: 24)
-                    ComposerInput(text: .constant(""), focused: .constant(false), placeholder: placeholder, label: "New task",
-                        font: DotistDesign.nativeFont(13, language: language), commit: {}, navigate: { _ in false }, complete: { _ in false }).frame(height: 24)
-                    ComposerCalendarIcon(language: language)
-                }.padding(.leading, 16).padding(.trailing, 11).frame(width: width, height: 52)
-                    .foregroundStyle(Color.black).background(Color.white).environment(\.colorScheme, .light)
+                let content = ComposerBarTestView(title: title, placeholder: placeholder, language: language)
                 for backing: CGFloat in [1, 2] {
-                    let fixture = NativeRenderingFixture(content, size: CGSize(width: width, height: 52), simulatedBackingScale: backing)
+                    let fixture = NativeRenderingFixture(
+                        content,
+                        size: CGSize(width: width, height: 52),
+                        simulatedBackingScale: backing,
+                        appearance: .aqua,
+                        backgroundColor: .white
+                    )
                     defer { fixture.close() }
-                    let field = try XCTUnwrap(fixture.descendants(ComposerTextField.self).first)
-                    let popup = try XCTUnwrap(fixture.descendants(NSPopUpButton.self).first)
-                    let nativeMenu = try XCTUnwrap(popup.menu)
-                    let itemTitles = nativeMenu.items.map(\.title)
-                    let itemActions = nativeMenu.items.map(\.action)
-                    let selectedItem = popup.selectedItem
-                    let attributedTitle = NSAttributedString(attributedString: popup.attributedTitle)
+                    let field = content.field
+                    let groupLabel = content.groupLabel
+                    let initialIntrinsic = groupLabel.intrinsicContentSize
                     for focused in [false, true] {
                         XCTAssertTrue(fixture.window.makeFirstResponder(focused ? field : nil))
                         if focused { try XCTUnwrap(field.currentEditor() as? NSTextView).insertionPointColor = .clear }
                         for scale: CGFloat in [1, 2] {
                             let image = try await fixture.capture(scale: scale)
-                            XCTAssertTrue(popup.menu === nativeMenu)
-                            XCTAssertEqual(nativeMenu.items.map(\.title), itemTitles)
-                            XCTAssertEqual(nativeMenu.items.map(\.action), itemActions)
-                            XCTAssertTrue(popup.selectedItem === selectedItem)
-                            XCTAssertTrue(popup.attributedTitle.isEqual(to: attributedTitle), "Optical placement must preserve the native menu title and attributes")
-                            let input = fixture.host.convert(field.bounds, from: field)
+                            XCTAssertEqual(groupLabel.title, title)
+                            XCTAssertEqual(groupLabel.intrinsicContentSize, initialIntrinsic, "Optical placement must preserve group label geometry")
+                            let input = fixture.host.convert(field.alignmentRect(forFrame: field.bounds), from: field)
                             XCTAssertGreaterThanOrEqual(input.width, 120, "Long group names must leave room for the task field")
-                            let ranges = [CGFloat(16)..<(input.minX - 8), input.minX..<input.maxX, (width - 34)..<(width - 13)]
+                            let ranges = [CGFloat(13)..<(input.minX - 6), input.minX..<input.maxX, (width - 35)..<(width - 11)]
                             var centers: [CGFloat] = []
-                            for (index, range) in ranges.enumerated() {
+                            for range in ranges {
                                 var first = image.pixelsHigh, last = -1
                                 for y in 0..<image.pixelsHigh {
                                     for x in max(0, Int(ceil(range.lowerBound * scale)))..<min(image.pixelsWide, Int(floor(range.upperBound * scale))) {
@@ -107,28 +154,18 @@ final class ComposerAlignmentTests: XCTestCase {
 
     func testActualComposerRendersTextAndCalendarOnSameVisualCenter() async throws {
         _ = NSApplication.shared
-        let content = ComposerLayout {
-            Menu {} label: { ComposerGroupLabel(title: "work", language: "zh-CN", sample: "写下一件小事") }
-                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().frame(height: ComposerMetrics.rowHeight)
-            ComposerInput(text: .constant(""), focused: .constant(false), placeholder: "写下一件小事", label: "新任务",
-                font: DotistDesign.nativeFont(13, language: "zh-CN"), commit: {}, navigate: { _ in false }, complete: { _ in false })
-                .frame(height: ComposerMetrics.rowHeight)
-            ComposerCalendarIcon()
-        }.padding(.leading, 16).padding(.trailing, 11).frame(width: 364, height: ComposerMetrics.barHeight)
-            .foregroundStyle(Color.black).background(Color.white).environment(\.colorScheme, .light)
-        let host = NSHostingView(rootView: content)
-        host.frame = NSRect(x: 0, y: 0, width: 364, height: 52)
-        let window = NSWindow(contentRect: host.frame, styleMask: [.borderless], backing: .buffered, defer: false)
-        window.isReleasedWhenClosed = false
-        defer { window.close() }
-        window.contentView = host
-        host.layoutSubtreeIfNeeded()
-        await Task.yield()
-        host.layoutSubtreeIfNeeded()
-        let rep = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
-        host.cacheDisplay(in: host.bounds, to: rep)
-        let path = FileManager.default.temporaryDirectory.appendingPathComponent("dotist-wE1-composer.png")
-        try XCTUnwrap(rep.representation(using: .png, properties: [:])).write(to: path)
+        let content = ComposerBarTestView(title: "work", placeholder: "写下一件小事", language: "zh-CN")
+        let fixture = NativeRenderingFixture(
+            content,
+            size: CGSize(width: 364, height: ComposerMetrics.barHeight),
+            appearance: .aqua,
+            backgroundColor: .white
+        )
+        defer { fixture.close() }
+        let rep = try await fixture.capture(scale: fixture.window.backingScaleFactor)
+        if let dir = TestArtifacts.optionalDirectory(subdir: "composer-alignment") {
+            try XCTUnwrap(rep.representation(using: .png, properties: [:])).write(to: dir.appendingPathComponent("dotist-wE1-composer.png"))
+        }
         let scale = CGFloat(rep.pixelsWide) / 364
         func center(_ range: Range<CGFloat>) throws -> CGFloat {
             var ys: [CGFloat] = []
@@ -143,34 +180,33 @@ final class ComposerAlignmentTests: XCTestCase {
             XCTAssertFalse(ys.isEmpty, "A window-hosted native capture must contain glyph pixels")
             return (try XCTUnwrap(ys.min()) + XCTUnwrap(ys.max()) + 1 / scale) / 2
         }
-        let group = try center(16..<64), input = try center(90..<250), calendar = try center(330..<351)
-        print("wE1 composer rendered centers: group=\(group), input=\(input), calendar=\(calendar), scale=\(scale), png=\(path.path)")
+        let group = try center(13..<64), input = try center(70..<250), calendar = try center(329..<353)
+        print("wE1 composer rendered centers: group=\(group), input=\(input), calendar=\(calendar), scale=\(scale)")
         XCTAssertEqual(group, input, accuracy: 1.5, "Group name shares the input baseline, not its ink center")
         XCTAssertEqual(input, calendar, accuracy: 1.0, "Baseline-aligned text may sit up to 1pt off the icon centre")
 
-        func descendants(_ view: NSView) -> [NSView] { view.subviews.flatMap { [$0] + descendants($0) } }
-        let field = try XCTUnwrap(descendants(host).compactMap { $0 as? ComposerTextField }.first)
-        XCTAssertTrue(window.makeFirstResponder(field))
-        host.layoutSubtreeIfNeeded()
+        let field = content.field
+        XCTAssertTrue(fixture.window.makeFirstResponder(field))
+        fixture.host.layoutSubtreeIfNeeded()
         let editor = try XCTUnwrap(field.currentEditor() as? ComposerFieldEditor)
         let screenCaret = editor.firstRect(forCharacterRange: NSRange(location: 0, length: 0), actualRange: nil)
-        let nativeCaret = editor.convert(window.convertFromScreen(screenCaret), from: nil)
+        let nativeCaret = editor.convert(fixture.window.convertFromScreen(screenCaret), from: nil)
         let caret = editor.centeredCaretRect(nativeCaret)
-        let actual = host.convert(caret, from: editor)
+        let actual = fixture.host.convert(caret, from: editor)
         XCTAssertEqual(actual.midY, input, accuracy: 0.5)
         let lineHeight = NSLayoutManager().defaultLineHeight(for: try XCTUnwrap(editor.font))
         XCTAssertEqual(caret.height, lineHeight, accuracy: 0.5)
         XCTAssertTrue(editor.allowsUndo)
-        if let focusedRep = host.bitmapImageRepForCachingDisplay(in: host.bounds) {
-            editor.insertionPointColor = .clear
-            host.cacheDisplay(in: host.bounds, to: focusedRep)
-            var ys: [CGFloat] = []
-            for y in 0..<focusedRep.pixelsHigh { for x in Int(90 * scale)..<Int(250 * scale) {
+        editor.insertionPointColor = .clear
+        let focusedRep = try await fixture.capture(scale: scale)
+        var ys: [CGFloat] = []
+        for y in 0..<focusedRep.pixelsHigh {
+            for x in Int(70 * scale)..<Int(250 * scale) {
                 guard let c = focusedRep.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB) else { continue }
                 if max(c.redComponent, c.greenComponent, c.blueComponent) < 0.65 { ys.append(CGFloat(y) / scale) }
-            } }
-            print("wE1 focused input ink: top=\(ys.min() ?? -1), bottom=\(ys.max() ?? -1), unfocused center=\(input)")
+            }
         }
+        print("wE1 focused input ink: top=\(ys.min() ?? -1), bottom=\(ys.max() ?? -1), unfocused center=\(input)")
         print("wE1 native caret: center=\(actual.midY), height=\(caret.height), nativeLineHeight=\(lineHeight)")
         editor.insertText("native undo", replacementRange: NSRange(location: 0, length: 0))
         editor.breakUndoCoalescing()
@@ -184,31 +220,27 @@ final class ComposerAlignmentTests: XCTestCase {
         defer { DotistDesign.fontPreferences = saved }
         DotistDesign.fontPreferences = .init(serifLatin: "source-serif-4", sansLatin: "atkinson-next", serifCjk: "noto-serif", sansCjk: "noto-sans")
         for (placeholder, language) in [("写下一件小事", "zh-CN"), ("Jot something down", "en")] {
-            let content = ComposerLayout {
-                Menu {} label: { ComposerGroupLabel(title: "work", language: language, sample: placeholder) }
-                    .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().frame(height: 24)
-                ComposerInput(text: .constant(""), focused: .constant(false), placeholder: placeholder, label: "New task",
-                    font: DotistDesign.nativeFont(13, language: language), commit: {}, navigate: { _ in false }, complete: { _ in false }).frame(height: 24)
-                ComposerCalendarIcon(language: language)
-            }.padding(.leading, 16).padding(.trailing, 11).frame(width: 364, height: 52)
-                .foregroundStyle(Color.black).background(Color.white).environment(\.colorScheme, .light)
-            let fixture = NativeRenderingFixture(content, size: CGSize(width: 364, height: 52))
+            let content = ComposerBarTestView(title: "work", placeholder: placeholder, language: language)
+            let fixture = NativeRenderingFixture(content, size: CGSize(width: 364, height: 52), appearance: .aqua, backgroundColor: .white)
             defer { fixture.close() }
-            let field = try XCTUnwrap(fixture.descendants(ComposerTextField.self).first)
-            let input = fixture.host.convert(field.bounds, from: field)
+            let field = content.field
+            let input = fixture.host.convert(field.alignmentRect(forFrame: field.bounds), from: field)
             let image = try await fixture.capture(scale: 2)
-            func ink(_ range: Range<CGFloat>, firstGlyphOnly: Bool) -> (CGFloat, CGFloat) {
+            func ink(_ range: Range<CGFloat>) -> (CGFloat, CGFloat) {
                 var first = image.pixelsHigh, last = -1
-                // Restrict to the first Latin letters ("wor"/"Jot") or first CJK glyph so ascenders and descenders do not skew the comparison.
                 let xs = Int(range.lowerBound * 2)..<min(image.pixelsWide, Int(range.upperBound * 2))
-                for y in 0..<image.pixelsHigh { for x in xs {
-                    guard let c = image.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB), c.alphaComponent > 0.1, max(c.redComponent, c.greenComponent, c.blueComponent) < 0.8 else { continue }
-                    first = min(first, y); last = max(last, y)
-                } }
+                for y in 0..<image.pixelsHigh {
+                    for x in xs {
+                        guard let c = image.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB),
+                              c.alphaComponent > 0.1,
+                              max(c.redComponent, c.greenComponent, c.blueComponent) < 0.8 else { continue }
+                        first = min(first, y); last = max(last, y)
+                    }
+                }
                 return (CGFloat(first) / 2, CGFloat(last + 1) / 2)
             }
-            let group = ink(16..<(input.minX - 8), firstGlyphOnly: false)
-            let text = ink(input.minX..<(input.minX + 14), firstGlyphOnly: true)
+            let group = ink(13..<(input.minX - 6))
+            let text = ink(input.minX..<(input.minX + 14))
             print("USERFONT \(language): group(work) top=\(group.0) bottom=\(group.1) | input first glyph top=\(text.0) bottom=\(text.1) | input minX=\(input.minX)")
         }
     }

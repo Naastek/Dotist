@@ -1,145 +1,113 @@
 import AppKit
+import Combine
 import DotistCore
-import SwiftUI
+import QuartzCore
 
-struct GroupManager: View {
-    @ObservedObject var model: AppModel
-    let close: () -> Void
-    let tags: () -> Void
-    @State private var adding = ""
-    @State private var addingFocused = false
-    @State private var addingGroup = false
-    @State private var renaming: String?
-    @State private var name = ""
-    @State private var renameSaving = false
-    @State private var pendingRename: DotistGroup?
-    @State private var drag = ManagerDragState()
-    @State private var hovered: String?
-    @State private var colorGroup: String?
-    private func font(_ size: CGFloat, _ weight: NSFont.Weight = .regular, serif: Bool = false) -> Font {
-        DotistDesign.font(size, weight: weight, serif: serif, language: model.language)
+/// Shared circular color swatch palette view (used in toolbar popover, group manager, and settings).
+@MainActor
+final class DotistColorPaletteView: FlippedView {
+    private static let colorNames = ["无颜色", "红色", "橙色", "黄色", "绿色", "青色", "蓝色", "紫色", "粉色"]
+    let model: AppModel
+    var selected: DotistGroupColor { didSet { rebuild() } }
+    var identifierPrefix: String
+    var onChoose: (DotistGroupColor) -> Void
+
+    init(model: AppModel, selected: DotistGroupColor, identifierPrefix: String, onChoose: @escaping (DotistGroupColor) -> Void) {
+        self.model = model
+        self.selected = selected
+        self.identifierPrefix = identifierPrefix
+        self.onChoose = onChoose
+        super.init(frame: NSRect(x: 0, y: 0, width: 270, height: 30))
+        setAccessibilityElement(false)
+        rebuild()
     }
-    var body: some View {
-        VStack(spacing: 0) {
-            HStack(alignment: .opticalCenter, spacing: 8) {
-                Button(action: close) { OpticalSymbol(name: "chevron.left", size: 11).frame(width: 24, height: 24) }.buttonStyle(.plain).modifier(DotistFocusRing()).accessibilityLabel(Text(model.text("返回任务列表")))
-                OpticalText(title: model.text("分组"), size: 14, weight: .semibold, language: model.language)
-                Button(action: tags) { OpticalText(title: model.text("标签"), size: 14, weight: .semibold, language: model.language) }.buttonStyle(.plain).modifier(DotistFocusRing()).foregroundColor(DotistDesign.faint)
-                Spacer()
-                OpticalText(title: model.text("{n} 个").replacingOccurrences(of: "{n}", with: "\(model.visibleGroups.count)"), size: 12, language: model.language).foregroundColor(DotistDesign.muted)
-            }.padding(.horizontal, 16).frame(height: 44).background(FloatingWindowDragArea())
-            ScrollView {
-                VStack(alignment: .leading, spacing: 0) {
-                    ForEach(Array(model.visibleGroups.enumerated()), id: \.element.id) { index, group in
-                        HStack(alignment: .opticalCenter, spacing: 8) {
-                            OpticalSymbol(name: "line.3.horizontal", size: 11)
-                                .foregroundColor(hovered == group.id ? DotistDesign.muted : DotistDesign.faint)
-                                .frame(width: 18)
-                            if renaming == group.id {
-                                OpticalInput(text: $name, placeholder: model.text("分组名称"), font: DotistDesign.nativeFont(14, weight: .semibold, serif: true, language: model.language), focusOnAppear: true, commit: { save(group) }, cancel: { renaming = nil }, blur: { save(group) }).frame(height: 24)
-                            } else {
-                                Button { begin(group) } label: { OpticalText(title: group.name, size: 14, weight: .semibold, serif: true, language: model.language).frame(maxWidth: .infinity, alignment: .leading) }.buttonStyle(.plain).modifier(DotistFocusRing()).disabled(group.id == DotistGroup.inboxID)
-                            }
-                            Button { colorGroup = group.id } label: {
-                                ManagerColorSwatch(color: DotistGroupColor(rawValue: group.color), selected: false)
-                            }.buttonStyle(.plain)
-                                .accessibilityLabel(Text(model.text("分组颜色")))
-                                .popover(isPresented: Binding(get: { colorGroup == group.id }, set: { if !$0 { colorGroup = nil } })) {
-                                    ManagerColorPalette(model: model, selected: DotistGroupColor(rawValue: group.color)) { color in
-                                        model.setGroupColor(group.id, color); colorGroup = nil
-                                    }.padding(12)
-                                }
-                            Button { model.deleteGroup(group) } label: { OpticalSymbol(name: "xmark", size: 11).frame(width: 24, height: 24) }.buttonStyle(.plain).modifier(DotistFocusRing())
-                        }.frame(height: 40).contentShape(Rectangle())
-                            .onHover { hovered = $0 ? group.id : nil }
-                            .modifier(ManagerReorderRow(id: group.id, index: index, count: model.visibleGroups.count, drag: $drag) { model.moveGroup(group.id, toIndex: $0) })
-                    }
-                    OpticalInput(
-                        text: $adding,
-                        placeholder: model.text("新分组，回车添加"),
-                        font: DotistDesign.nativeFont(13, language: model.language),
-                        rowHeight: 36,
-                        identifier: "group-manager-add-input",
-                        commit: addGroup,
-                        onFocusChange: { addingFocused = $0 }
-                    )
-                    .frame(height: 36)
-                    .padding(.horizontal, 12)
-                    .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    // Glass stays behind the native NSTextField so AppKit never double-composites text.
-                    .background { GroupInputGlass(focused: addingFocused) }
-                    .padding(.top, 12)
-                    Text(model.text("该分组的任务会移到「无分组」（全部）里，不会被删除。"))
-                        .font(font(12)).foregroundColor(DotistDesign.muted).padding(.top, 10)
-                }.padding(.horizontal, 16)
+
+    required init?(coder: NSCoder) { nil }
+
+    private func rebuild() {
+        subviews.forEach { $0.removeFromSuperview() }
+        let stride: CGFloat = 30
+        for (index, color) in DotistGroupColor.allCases.enumerated() {
+            let btn = ColorSwatchButton(color: color, selected: selected == color)
+            btn.frame = CGRect(x: CGFloat(index) * stride, y: 0, width: 30, height: 30)
+            let name = model.text(Self.colorNames[index])
+            btn.toolTip = name
+            btn.setAccessibilityLabel(name)
+            btn.setAccessibilitySelected(selected == color)
+            btn.setAccessibilityIdentifier("\(identifierPrefix)-\(color.rawValue)")
+            btn.onAction = { [weak self] in
+                self?.onChoose(color)
             }
-        }.foregroundColor(DotistDesign.ink)
-            .onExitCommand {
-                if renaming != nil { renaming = nil } else { close() }
-            }
+            addSubview(btn)
+        }
+        invalidateIntrinsicContentSize()
     }
-    private func addGroup() {
-        let value = adding.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !value.isEmpty, !addingGroup else { return }
-        addingGroup = true
-        model.change(completed: {
-            addingGroup = false
-            if adding.trimmingCharacters(in: .whitespacesAndNewlines) == value { adding = "" }
-        }, failed: { addingGroup = false }) { _ = try $0.addGroup(name: value) }
-    }
-    private func begin(_ group: DotistGroup) {
-        if renameSaving { pendingRename = group; return }
-        let open = { renaming = group.id; name = group.name }
-        if let id = renaming, let current = model.groups.first(where: { $0.id == id }) { save(current, then: open) } else { open() }
-    }
-    private func save(_ group: DotistGroup, then: @escaping () -> Void = {}) {
-        guard renaming == group.id, !renameSaving else { return }
-        let value = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !value.isEmpty && value != group.name else { renaming = nil; then(); return }
-        renameSaving = true
-        model.change(completed: {
-            renameSaving = false; renaming = nil
-            if let pending = pendingRename { pendingRename = nil; renaming = pending.id; name = pending.name } else { then() }
-        }, failed: { renameSaving = false; pendingRename = nil }) { _ = try $0.updateGroup(group.id, name: value) }
-    }
-}
 
+    override var intrinsicContentSize: NSSize {
+        NSSize(width: CGFloat(DotistGroupColor.allCases.count) * 30, height: 30)
+    }
 
-private struct GroupInputGlass: View {
-    let focused: Bool
-    @Environment(\.colorSchemeContrast) private var contrast
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    final class ColorSwatchButton: DotistPlainButton {
+        let swatchColor: DotistGroupColor
+        let isSelectedSwatch: Bool
 
-    var body: some View {
-        let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
-        Group {
-            if reduceTransparency || contrast == .increased {
-                shape.fill(DotistDesign.surface)
-                    .overlay {
-                        shape.strokeBorder(
-                            focused ? DotistDesign.accent.opacity(0.5) : DotistDesign.rule,
-                            lineWidth: 1
-                        )
-                    }
+        init(color: DotistGroupColor, selected: Bool) {
+            self.swatchColor = color
+            self.isSelectedSwatch = selected
+            super.init(frame: NSRect(x: 0, y: 0, width: 30, height: 30))
+            self.title = ""
+        }
+
+        required init?(coder: NSCoder) { nil }
+
+        override func draw(_ dirtyRect: NSRect) {
+            guard let ctx = NSGraphicsContext.current?.cgContext else { return }
+            ctx.saveGState()
+            defer { ctx.restoreGState() }
+            let circleRect = CGRect(x: (bounds.width - 22) / 2, y: (bounds.height - 22) / 2, width: 22, height: 22)
+            if swatchColor == .none {
+                ctx.setStrokeColor(DotistDesign.resolve(DotistDesign.faint, in: effectiveAppearance))
+                ctx.setLineWidth(1)
+                ctx.strokeEllipse(in: circleRect.insetBy(dx: 0.5, dy: 0.5))
+                ctx.move(to: CGPoint(x: circleRect.minX + 4, y: circleRect.maxY - 4))
+                ctx.addLine(to: CGPoint(x: circleRect.maxX - 4, y: circleRect.minY + 4))
+                ctx.strokePath()
             } else {
-                GlassEffectContainer(spacing: 0) {
-                    Color.clear.glassEffect(.regular.interactive(), in: shape)
-                }
-                .overlay {
-                    shape.strokeBorder(
-                        DotistDesign.accent.opacity(focused ? 0.45 : 0),
-                        lineWidth: 1
-                    )
-                }
+                ctx.setFillColor(DotistDesign.resolve(DotistTheme.swatch(swatchColor), in: effectiveAppearance))
+                ctx.fillEllipse(in: circleRect)
+            }
+            if isSelectedSwatch {
+                let ringRect = bounds.insetBy(dx: 1, dy: 1)
+                ctx.setStrokeColor(DotistDesign.resolve(DotistDesign.accent, in: effectiveAppearance))
+                ctx.setLineWidth(2)
+                ctx.strokeEllipse(in: ringRect)
             }
         }
-        .animation(LayoutMotionInputs.shouldReduceMotion(reduceMotion) ? nil : .easeOut(duration: 0.15), value: focused)
-        .accessibilityHidden(true)
     }
 }
 
-// The rows retain their original positions during a drag; neighbours shift to reveal the destination.
+/// Popover wrapper around DotistColorPaletteView.
+@MainActor
+final class ColorPalettePopoverController: NSViewController {
+    private let paletteView: DotistColorPaletteView
+
+    init(model: AppModel, selected: DotistGroupColor, identifierPrefix: String, onChoose: @escaping (DotistGroupColor) -> Void) {
+        self.paletteView = DotistColorPaletteView(model: model, selected: selected, identifierPrefix: identifierPrefix, onChoose: onChoose)
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override func loadView() {
+        let size = paletteView.intrinsicContentSize
+        let container = FlippedView(frame: NSRect(x: 0, y: 0, width: size.width + 24, height: size.height + 24))
+        paletteView.frame = CGRect(x: 12, y: 12, width: size.width, height: size.height)
+        container.addSubview(paletteView)
+        preferredContentSize = container.frame.size
+        view = container
+    }
+}
+
 struct ManagerDragState {
     var id: String?
     var source = 0
@@ -147,74 +115,432 @@ struct ManagerDragState {
     var translation: CGFloat = 0
 }
 
-struct ManagerReorderRow: ViewModifier {
-    let id: String
-    let index: Int
-    let count: Int
-    @Binding var drag: ManagerDragState
-    let move: (Int) -> Void
-    private let height: CGFloat = 40
+/// Pure AppKit group management view (used inline in MainPanelView and as a sheet in SettingsWindow).
+@MainActor
+final class GroupManagerView: FlippedView, NSTextFieldDelegate {
+    let model: AppModel
+    let onClose: () -> Void
+    let onSwitchToTags: () -> Void
 
-    private var offset: CGFloat {
-        guard drag.id != nil else { return 0 }
-        if drag.id == id { return drag.translation }
-        if drag.source < drag.target && index > drag.source && index <= drag.target { return -height }
-        if drag.target < drag.source && index >= drag.target && index < drag.source { return height }
-        return 0
-    }
-    func body(content: Content) -> some View {
-        content.offset(y: offset).zIndex(drag.id == id ? 1 : 0)
-            .shadow(color: .black.opacity(drag.id == id ? 0.16 : 0), radius: 4, y: 3)
-            .animation(.easeInOut(duration: 0.15), value: drag.target)
-            .simultaneousGesture(DragGesture(minimumDistance: 6)
-                .onChanged { value in
-                    if drag.id == nil { drag.id = id; drag.source = index; drag.target = index }
-                    guard drag.id == id else { return }
-                    drag.translation = value.translation.height
-                    drag.target = min(max(drag.source + Int((value.translation.height / height).rounded()), 0), max(count - 1, 0))
-                }
-                .onEnded { _ in
-                    guard drag.id == id else { return }
-                    let target = drag.target
-                    let source = drag.source
-                    drag = ManagerDragState()
-                    if target != source { move(target) }
-                })
-    }
-}
+    private let headerDrag = WindowDragHandleView()
+    private let backBtn = DotistPlainButton()
+    private let groupsTitle = OpticalTextView(title: "", size: 14, weight: .semibold, language: "en", color: DotistDesign.ink)
+    private let tagsTabBtn = DotistPlainButton()
+    private let tagsTabLabel = OpticalTextView(title: "", size: 14, weight: .semibold, language: "en", color: DotistDesign.faint)
+    private let countLabel = OpticalTextView(title: "", size: 12, language: "en", color: DotistDesign.muted)
 
-struct ManagerColorSwatch: View {
-    let color: DotistGroupColor
-    let selected: Bool
-    var body: some View {
-        Circle().fill(color == .none ? Color.clear : DotistTheme.swatch(color))
-            .overlay {
-                if color == .none {
-                    Circle().strokeBorder(DotistDesign.faint, lineWidth: 1)
-                    Path { path in
-                        path.move(to: CGPoint(x: 3, y: 13)); path.addLine(to: CGPoint(x: 13, y: 3))
-                    }.stroke(DotistDesign.faint, lineWidth: 1)
-                }
+    private let scrollView = NSScrollView()
+    private let documentView = FlippedView()
+    private let addInputContainer = FlippedView()
+    private let addInputGlass = TransientGlassView()
+    private let addInputBorderLayer = CAShapeLayer()
+    let addInputField = ComposerTextField()
+    private let footerLabel = NSTextField(wrappingLabelWithString: "")
+
+    private var renamingID: String?
+    private var renameField: ComposerTextField?
+    private var renameSaving = false
+    private var addingGroup = false
+    private var addingFocused = false
+    private var rowViews: [GroupRowView] = []
+    private var activePopover: NSPopover?
+    private var subscriptions: Set<AnyCancellable> = []
+
+    init(model: AppModel, close: @escaping () -> Void, tags: @escaping () -> Void) {
+        self.model = model
+        self.onClose = close
+        self.onSwitchToTags = tags
+        super.init(frame: NSRect(x: 0, y: 0, width: 364, height: 500))
+        wantsLayer = true
+        setupHeader()
+        setupBody()
+        reload()
+
+        model.$groups.dropFirst().sink { [weak self] _ in self?.reload() }.store(in: &subscriptions)
+        model.$settings.dropFirst().sink { [weak self] _ in self?.reload() }.store(in: &subscriptions)
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    private func setupHeader() {
+        addSubview(headerDrag)
+
+        backBtn.title = ""
+        let backIcon = OpticalSymbolView(name: "chevron.left", size: 11, color: DotistDesign.ink)
+        backIcon.autoresizingMask = [.width, .height]
+        backBtn.addSubview(backIcon)
+        backBtn.onAction = { [weak self] in self?.onClose() }
+        addSubview(backBtn)
+
+        addSubview(groupsTitle)
+
+        tagsTabBtn.title = ""
+        tagsTabLabel.autoresizingMask = [.width, .height]
+        tagsTabBtn.addSubview(tagsTabLabel)
+        tagsTabBtn.onAction = { [weak self] in self?.onSwitchToTags() }
+        addSubview(tagsTabBtn)
+
+        countLabel.alignment = .right
+        addSubview(countLabel)
+    }
+
+    private func setupBody() {
+        scrollView.drawsBackground = false
+        scrollView.borderType = .noBorder
+        scrollView.hasVerticalScroller = true
+        scrollView.autohidesScrollers = true
+        scrollView.documentView = documentView
+        addSubview(scrollView)
+
+        addInputContainer.wantsLayer = true
+        addInputGlass.cornerRadius = 12
+        addInputGlass.interactive = true
+        addInputContainer.addSubview(addInputGlass)
+
+        addInputBorderLayer.fillColor = NSColor.clear.cgColor
+        addInputBorderLayer.lineWidth = 1
+        addInputContainer.layer?.addSublayer(addInputBorderLayer)
+
+        addInputField.rowHeight = 36
+        addInputField.delegate = self
+        addInputField.setAccessibilityIdentifier("group-manager-add-input")
+        addInputContainer.addSubview(addInputField)
+        documentView.addSubview(addInputContainer)
+
+        footerLabel.isEditable = false
+        footerLabel.isSelectable = false
+        footerLabel.drawsBackground = false
+        footerLabel.isBezeled = false
+        footerLabel.textColor = DotistDesign.muted
+        documentView.addSubview(footerLabel)
+    }
+
+    func reload() {
+        let lang = model.language
+        backBtn.setAccessibilityLabel(model.text("返回任务列表"))
+        groupsTitle.title = model.text("分组")
+        groupsTitle.language = lang
+        tagsTabLabel.title = model.text("标签")
+        tagsTabLabel.language = lang
+        tagsTabBtn.setAccessibilityLabel(model.text("标签"))
+        countLabel.title = model.text("{n} 个").replacingOccurrences(of: "{n}", with: "\(model.visibleGroups.count)")
+        countLabel.language = lang
+
+        let inputFont = DotistDesign.nativeFont(13, language: lang)
+        let placeholder = model.text("新分组，回车添加")
+        addInputField.configure(font: inputFont, reference: addInputField.stringValue.isEmpty ? placeholder : addInputField.stringValue)
+        addInputField.placeholderAttributedString = NSAttributedString(string: placeholder, attributes: [.font: inputFont, .foregroundColor: DotistDesign.faint])
+        addInputField.setAccessibilityLabel(placeholder)
+
+        footerLabel.font = DotistDesign.font(12, language: lang)
+        footerLabel.stringValue = model.text("该分组的任务会移到「无分组」（全部）里，不会被删除。")
+
+        rowViews.forEach { $0.removeFromSuperview() }
+        rowViews.removeAll()
+        renameField = nil
+
+        let groups = model.visibleGroups
+        for (index, group) in groups.enumerated() {
+            let row = GroupRowView(
+                group: group,
+                index: index,
+                totalCount: groups.count,
+                isRenaming: renamingID == group.id,
+                language: lang,
+                model: model
+            )
+            row.onBeginRename = { [weak self] in
+                self?.renamingID = group.id
+                self?.reload()
             }
-            .frame(width: 16, height: 16)
-            .padding(3)
-            .overlay { if selected { Circle().strokeBorder(DotistDesign.accent, lineWidth: 2) } }
-            .frame(width: 24, height: 24).contentShape(Rectangle())
-    }
-}
-
-struct ManagerColorPalette: View {
-    @ObservedObject var model: AppModel
-    let selected: DotistGroupColor
-    let choose: (DotistGroupColor) -> Void
-    private let names = ["无颜色", "红色", "橙色", "黄色", "绿色", "青色", "蓝色", "紫色", "粉色"]
-    var body: some View {
-        HStack(spacing: 2) {
-            ForEach(Array(DotistGroupColor.allCases.enumerated()), id: \.element.rawValue) { index, color in
-                Button { choose(color) } label: { ManagerColorSwatch(color: color, selected: color == selected) }
-                    .buttonStyle(.plain).accessibilityLabel(Text(model.text(names[index])))
-                    .accessibilityAddTraits(color == selected ? .isSelected : [])
+            row.onCommitRename = { [weak self] newName in
+                self?.saveRename(group, newName: newName)
             }
+            row.onCancelRename = { [weak self] in
+                self?.renamingID = nil
+                self?.reload()
+            }
+            row.onOpenColor = { [weak self, weak row] anchorView in
+                guard let self, let row else { return }
+                self.openColorPopover(for: group, relativeTo: anchorView)
+                _ = row
+            }
+            row.onDelete = { [weak self] in
+                self?.model.deleteGroup(group)
+            }
+            row.onMoveTo = { [weak self] targetIndex in
+                self?.model.moveGroup(group.id, toIndex: targetIndex)
+            }
+            documentView.addSubview(row)
+            rowViews.append(row)
+            if renamingID == group.id {
+                renameField = row.renameTextField
+            }
+        }
+        needsLayout = true
+        layout()
+        if let renameField {
+            DispatchQueue.main.async { [weak self, weak renameField] in
+                guard let renameField, let window = self?.window else { return }
+                window.makeFirstResponder(renameField)
+            }
+        }
+    }
+
+    private func openColorPopover(for group: DotistGroup, relativeTo anchor: NSView) {
+        activePopover?.close()
+        let pop = NSPopover()
+        pop.behavior = .transient
+        let vc = ColorPalettePopoverController(
+            model: model,
+            selected: DotistGroupColor(rawValue: group.color),
+            identifierPrefix: "manager-color-\(group.id)"
+        ) { [weak self, weak pop] color in
+            self?.model.setGroupColor(group.id, color)
+            pop?.close()
+        }
+        pop.contentViewController = vc
+        pop.show(relativeTo: anchor.bounds, of: anchor, preferredEdge: .maxY)
+        activePopover = pop
+    }
+
+    private func saveRename(_ group: DotistGroup, newName: String) {
+        guard renamingID == group.id, !renameSaving else { return }
+        let value = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !value.isEmpty && value != group.name else {
+            renamingID = nil
+            reload()
+            return
+        }
+        renameSaving = true
+        model.change(completed: { [weak self] in
+            self?.renameSaving = false
+            self?.renamingID = nil
+            self?.reload()
+        }, failed: { [weak self] in
+            self?.renameSaving = false
+        }) { _ = try $0.updateGroup(group.id, name: value) }
+    }
+
+    private func addGroup() {
+        let value = addInputField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !value.isEmpty, !addingGroup else { return }
+        addingGroup = true
+        model.change(completed: { [weak self] in
+            guard let self else { return }
+            self.addingGroup = false
+            if self.addInputField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines) == value {
+                self.addInputField.stringValue = ""
+            }
+        }, failed: { [weak self] in self?.addingGroup = false }) { _ = try $0.addGroup(name: value) }
+    }
+
+    private func updateAddInputBorder() {
+        let color = addingFocused
+            ? DotistDesign.accent.withAlphaComponent(0.45)
+            : NSColor.clear
+        DotistMotion.animate(duration: 0.15) {
+            self.addInputBorderLayer.strokeColor = DotistDesign.resolve(color, in: self.effectiveAppearance)
+        }
+    }
+
+    override func layout() {
+        super.layout()
+        let w = bounds.width
+        headerDrag.frame = CGRect(x: 0, y: 0, width: w, height: 44)
+        backBtn.frame = CGRect(x: 16, y: 10, width: 24, height: 24)
+        let gw = ceil(groupsTitle.intrinsicContentSize.width)
+        groupsTitle.frame = CGRect(x: 48, y: 10, width: gw, height: 24)
+        let tw = ceil(tagsTabLabel.intrinsicContentSize.width)
+        tagsTabBtn.frame = CGRect(x: 48 + gw + 12, y: 10, width: tw, height: 24)
+        let cw = ceil(countLabel.intrinsicContentSize.width)
+        countLabel.frame = CGRect(x: w - 16 - cw, y: 10, width: cw, height: 24)
+
+        scrollView.frame = CGRect(x: 0, y: 44, width: w, height: max(0, bounds.height - 44))
+        let contentW = max(100, w - 32)
+        var y: CGFloat = 0
+        for row in rowViews {
+            row.frame = CGRect(x: 16, y: y, width: contentW, height: 40)
+            y += 40
+        }
+        y += 12
+        addInputContainer.frame = CGRect(x: 16, y: y, width: contentW, height: 36)
+        addInputGlass.frame = addInputContainer.bounds
+        addInputGlass.updateAppearance()
+        DotistMotion.disableActions {
+            addInputBorderLayer.frame = addInputContainer.bounds
+            addInputBorderLayer.path = DotistContinuousPath.roundedRect(in: addInputContainer.bounds.insetBy(dx: 0.5, dy: 0.5), cornerRadius: 11.5)
+        }
+        let fieldAlign = CGRect(x: 12, y: 0, width: max(0, contentW - 24), height: 36)
+        addInputField.frame = addInputField.frame(forAlignmentRect: fieldAlign)
+        y += 36 + 10
+
+        footerLabel.preferredMaxLayoutWidth = contentW
+        let footerH = max(18, footerLabel.fittingSize.height)
+        footerLabel.frame = CGRect(x: 16, y: y, width: contentW, height: footerH)
+        y += footerH + 16
+        documentView.frame = CGRect(x: 0, y: 0, width: w, height: max(scrollView.bounds.height, y))
+    }
+
+    override func cancelOperation(_ sender: Any?) {
+        if renamingID != nil {
+            renamingID = nil
+            reload()
+        } else {
+            onClose()
+        }
+    }
+
+    // MARK: - NSTextFieldDelegate (Add Group Input)
+
+    func controlTextDidBeginEditing(_ notification: Notification) {
+        if let editor = notification.userInfo?["NSFieldEditor"] as? NSTextView {
+            editor.insertionPointColor = DotistDesign.accent
+        }
+        addingFocused = true
+        updateAddInputBorder()
+    }
+
+    func controlTextDidEndEditing(_ notification: Notification) {
+        addingFocused = false
+        updateAddInputBorder()
+    }
+
+    func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
+        guard !textView.hasMarkedText() else { return false }
+        if selector == #selector(NSResponder.insertNewline(_:)) {
+            addGroup()
+            return true
+        }
+        if selector == #selector(NSResponder.cancelOperation(_:)) {
+            onClose()
+            return true
+        }
+        return false
+    }
+
+    // MARK: - Group Row
+
+    private final class GroupRowView: FlippedView, NSTextFieldDelegate {
+        let group: DotistGroup
+        let index: Int
+        let totalCount: Int
+        var onBeginRename: (() -> Void)?
+        var onCommitRename: ((String) -> Void)?
+        var onCancelRename: (() -> Void)?
+        var onOpenColor: ((NSView) -> Void)?
+        var onDelete: (() -> Void)?
+        var onMoveTo: ((Int) -> Void)?
+
+        private let dragIcon = OpticalSymbolView(name: "line.3.horizontal", size: 11, color: DotistDesign.faint)
+        private let nameBtn = DotistPlainButton()
+        private let nameLabel: OpticalTextView
+        private(set) var renameTextField: ComposerTextField?
+        private let swatchBtn: DotistColorPaletteView.ColorSwatchButton
+        private let deleteBtn = DotistPlainButton()
+        private var trackingArea: NSTrackingArea?
+        private var dragStartY: CGFloat?
+
+        init(group: DotistGroup, index: Int, totalCount: Int, isRenaming: Bool, language: String, model: AppModel) {
+            self.group = group
+            self.index = index
+            self.totalCount = totalCount
+            self.nameLabel = OpticalTextView(title: group.name, size: 14, weight: .semibold, serif: true, language: language, color: DotistDesign.ink)
+            self.swatchBtn = DotistColorPaletteView.ColorSwatchButton(color: DotistGroupColor(rawValue: group.color), selected: false)
+            super.init(frame: NSRect(x: 0, y: 0, width: 320, height: 40))
+
+            addSubview(dragIcon)
+
+            if isRenaming {
+                let tf = ComposerTextField()
+                tf.rowHeight = 24
+                let font = DotistDesign.nativeFont(14, weight: .semibold, serif: true, language: language)
+                tf.configure(font: font, reference: group.name)
+                tf.stringValue = group.name
+                tf.delegate = self
+                addSubview(tf)
+                renameTextField = tf
+            } else {
+                nameBtn.title = ""
+                nameLabel.autoresizingMask = [.width, .height]
+                nameBtn.addSubview(nameLabel)
+                nameBtn.isEnabled = group.id != DotistGroup.inboxID
+                nameBtn.onAction = { [weak self] in self?.onBeginRename?() }
+                addSubview(nameBtn)
+            }
+
+            swatchBtn.setAccessibilityLabel(model.text("分组颜色"))
+            swatchBtn.onAction = { [weak self] in
+                guard let self else { return }
+                self.onOpenColor?(self.swatchBtn)
+            }
+            addSubview(swatchBtn)
+
+            deleteBtn.title = ""
+            let xIcon = OpticalSymbolView(name: "xmark", size: 11, color: DotistDesign.muted)
+            xIcon.autoresizingMask = [.width, .height]
+            deleteBtn.addSubview(xIcon)
+            deleteBtn.onAction = { [weak self] in self?.onDelete?() }
+            deleteBtn.setAccessibilityLabel(model.text("删除"))
+            addSubview(deleteBtn)
+        }
+
+        required init?(coder: NSCoder) { nil }
+
+        override func updateTrackingAreas() {
+            super.updateTrackingAreas()
+            if let trackingArea { removeTrackingArea(trackingArea) }
+            let area = NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect], owner: self, userInfo: nil)
+            addTrackingArea(area)
+            trackingArea = area
+        }
+
+        override func mouseEntered(with event: NSEvent) { dragIcon.tintColor = DotistDesign.muted }
+        override func mouseExited(with event: NSEvent) { dragIcon.tintColor = DotistDesign.faint }
+
+        override func mouseDown(with event: NSEvent) {
+            let pt = convert(event.locationInWindow, from: nil)
+            if pt.x <= 26 {
+                dragStartY = event.locationInWindow.y
+            }
+        }
+
+        override func mouseUp(with event: NSEvent) {
+            guard let startY = dragStartY else { return }
+            dragStartY = nil
+            let delta = startY - event.locationInWindow.y
+            let target = min(max(0, index + Int((delta / 40).rounded())), max(0, totalCount - 1))
+            if target != index { onMoveTo?(target) }
+        }
+
+        override func layout() {
+            super.layout()
+            dragIcon.frame = CGRect(x: 0, y: 10, width: 18, height: 20)
+            deleteBtn.frame = CGRect(x: bounds.width - 24, y: 8, width: 24, height: 24)
+            swatchBtn.frame = CGRect(x: deleteBtn.frame.minX - 34, y: 5, width: 30, height: 30)
+            let nameW = max(40, swatchBtn.frame.minX - 26 - 8)
+            if let tf = renameTextField {
+                tf.frame = tf.frame(forAlignmentRect: CGRect(x: 26, y: 8, width: nameW, height: 24))
+            } else {
+                nameBtn.frame = CGRect(x: 26, y: 8, width: nameW, height: 24)
+            }
+        }
+
+        func controlTextDidEndEditing(_ notification: Notification) {
+            if let tf = renameTextField { onCommitRename?(tf.stringValue) }
+        }
+
+        func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
+            guard !textView.hasMarkedText() else { return false }
+            if selector == #selector(NSResponder.insertNewline(_:)) {
+                if let tf = renameTextField { onCommitRename?(tf.stringValue) }
+                return true
+            }
+            if selector == #selector(NSResponder.cancelOperation(_:)) {
+                onCancelRename?()
+                return true
+            }
+            return false
         }
     }
 }

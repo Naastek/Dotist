@@ -1,6 +1,6 @@
 import AppKit
 import DotistCore
-import SwiftUI
+import QuartzCore
 
 /// The navigation and search registry share the same stable section identifiers.
 enum SettingsModule: String, CaseIterable, Identifiable {
@@ -61,8 +61,12 @@ enum SettingsSearchIndex {
         ]
         return rows.flatMap { module, titles in
             titles.map { title in
-                SettingsSearchEntry(module: module, title: title, target: SettingsSearchEntry.rowID(module, title),
-                                    keywords: [module.title, moduleAliases[module] ?? ""] + translations(title) + translations(module.title) + aliases(title))
+                SettingsSearchEntry(
+                    module: module,
+                    title: title,
+                    target: SettingsSearchEntry.rowID(module, title),
+                    keywords: [module.title, moduleAliases[module] ?? ""] + translations(title) + translations(module.title) + aliases(title)
+                )
             }
         }
     }()
@@ -77,20 +81,28 @@ enum SettingsSearchIndex {
     }
 
     static func groupEntry(id: String, name: String) -> SettingsSearchEntry {
-        SettingsSearchEntry(module: .appearance, title: name, target: "appearance.color-" + id,
-                            keywords: ["颜色主题 分组颜色 group color colour カラー グループの色 顏色主題 群組顏色", name], isGroupName: true)
+        SettingsSearchEntry(
+            module: .appearance,
+            title: name,
+            target: "appearance.color-" + id,
+            keywords: ["颜色主题 分组颜色 group color colour カラー グループの色 顏色主題 群組顏色", name],
+            isGroupName: true
+        )
     }
 
     private static func normalized(_ value: String) -> String {
         value.folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: Locale(identifier: "en_US_POSIX"))
     }
+
     private static let dictionaries: [[String: [String: String]]] = ["locales", "native-locales"].compactMap { name in
         guard let url = AppResources.url(forResource: name, withExtension: "json"), let data = try? Data(contentsOf: url) else { return nil }
         return try? JSONDecoder().decode([String: [String: String]].self, from: data)
     }
+
     private static func translations(_ title: String) -> [String] {
         dictionaries.flatMap { dictionary in dictionary.values.compactMap { $0[title] } }
     }
+
     private static func aliases(_ title: String) -> [String] {
         switch title {
         case "玻璃材质": return ["glass material preset clear regular adaptive frost opacity transparency 玻璃预设 主面板材质 清透 清透水滴 柔和 柔和自适应 磨砂 透明程度 不透明度 透過率"] + translations("主面板材质") + translations("清透水滴") + translations("柔和自适应")
@@ -192,199 +204,301 @@ enum SettingsFontAvailability {
         if language.hasPrefix("de") { return "Nicht installiert" }
         return "Not installed"
     }
-    static func options(role: DotistFontRole, language: String, translate: (String) -> String = { $0 }, check: (String) -> Bool = { DotistDesign.familyFont($0, size: 13, weight: .regular) != nil }) -> [SettingsFontOption] {
+    static func options(
+        role: DotistFontRole,
+        language: String,
+        translate: (String) -> String = { $0 },
+        check: (String) -> Bool = { DotistDesign.familyFont($0, size: 13, weight: .regular) != nil }
+    ) -> [SettingsFontOption] {
         role.choices.map { id in
             let available = DotistDesign.localFontAvailable(id, check: check)
-            return SettingsFontOption(id: id, title: translate(role.label(id)) + (available ? "" : " — " + status(language: language)), available: available, explanation: available ? nil : message(language: language))
+            return SettingsFontOption(
+                id: id,
+                title: translate(role.label(id)) + (available ? "" : " — " + status(language: language)),
+                available: available,
+                explanation: available ? nil : message(language: language)
+            )
         }
     }
 }
 
-/// A grouped form container. Row separators belong to the rows so conditional
-/// settings keep the same spacing and baseline when they appear.
-struct SettingsGroup<Content: View>: View {
-    @ObservedObject private var typography = DotistTypography.shared
-    let title: String
-    let footer: String
-    let language: String
-    let emphasized: Bool
-    @ViewBuilder let content: () -> Content
-    init(_ title: String, footer: String = "", language: String, emphasized: Bool = false, @ViewBuilder content: @escaping () -> Content) {
-        self.title = title; self.footer = footer; self.language = language; self.emphasized = emphasized; self.content = content
+// MARK: - Pure AppKit Settings Form Components
+
+/// Grouped card container matching macOS Settings form aesthetics (10pt continuous radius, surface fill, hairline border).
+@MainActor
+final class SettingsGroupView: FlippedView {
+    private let titleLabel = NSTextField(labelWithString: "")
+    private let cardView = FlippedView()
+    private let footerLabel = NSTextField(wrappingLabelWithString: "")
+    private let rows: [NSView]
+    private let hasFooter: Bool
+
+    init(title: String, footer: String = "", language: String, emphasized: Bool = false, rows: [NSView]) {
+        self.rows = rows
+        self.hasFooter = !footer.isEmpty
+        super.init(frame: .zero)
+
+        titleLabel.stringValue = title
+        titleLabel.font = DotistDesign.font(12, weight: .semibold, language: language)
+        titleLabel.textColor = emphasized ? DotistDesign.accent : DotistDesign.muted
+        addSubview(titleLabel)
+
+        cardView.wantsLayer = true
+        cardView.layer?.cornerRadius = 10
+        cardView.layer?.cornerCurve = .continuous
+        cardView.layer?.borderWidth = 0.5
+        cardView.layer?.masksToBounds = true
+        for row in rows {
+            cardView.addSubview(row)
+        }
+        addSubview(cardView)
+
+        if hasFooter {
+            footerLabel.stringValue = footer
+            footerLabel.font = DotistDesign.font(12, language: language)
+            footerLabel.textColor = DotistDesign.muted
+            addSubview(footerLabel)
+        }
+        updateColors()
     }
-    var body: some View {
-        VStack(alignment: .leading, spacing: 7) {
-            Text(title).font(DotistDesign.font(12, weight: .semibold, language: language))
-                .foregroundStyle(emphasized ? DotistDesign.accent : DotistDesign.muted).padding(.horizontal, 12)
-            VStack(alignment: .leading, spacing: 0, content: content)
-                .background(DotistDesign.surface, in: RoundedRectangle(cornerRadius: 10))
-                .overlay(RoundedRectangle(cornerRadius: 10).stroke(DotistDesign.rule, lineWidth: 0.5))
-                .clipShape(RoundedRectangle(cornerRadius: 10))
-            if !footer.isEmpty {
-                Text(footer).font(DotistDesign.font(12, language: language)).foregroundStyle(DotistDesign.muted)
-                    .fixedSize(horizontal: false, vertical: true).padding(.horizontal, 12)
+
+    required init?(coder: NSCoder) { nil }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateColors()
+    }
+
+    private func updateColors() {
+        DotistMotion.disableActions {
+            cardView.layer?.backgroundColor = DotistDesign.resolve(DotistDesign.surface, in: effectiveAppearance)
+            cardView.layer?.borderColor = DotistDesign.resolve(DotistDesign.rule, in: effectiveAppearance)
+        }
+    }
+
+    @discardableResult
+    func layoutToWidth(_ width: CGFloat) -> CGFloat {
+        var y: CGFloat = 0
+        titleLabel.sizeToFit()
+        let titleH = ceil(titleLabel.bounds.height)
+        titleLabel.frame = CGRect(x: 12, y: y, width: max(0, width - 24), height: titleH)
+        y += titleH + 7
+
+        var cardY: CGFloat = 0
+        for row in rows {
+            if let formRow = row as? SettingsFormRowView {
+                let h = formRow.layoutToWidth(width)
+                formRow.frame = CGRect(x: 0, y: cardY, width: width, height: h)
+                cardY += h
+            } else if let sizing = row as? SettingsAutoSizingRow {
+                let h = sizing.layoutToWidth(width)
+                row.frame = CGRect(x: 0, y: cardY, width: width, height: h)
+                cardY += h
+            } else {
+                let h = max(44, row.frame.height)
+                row.frame = CGRect(x: 0, y: cardY, width: width, height: h)
+                cardY += h
             }
         }
+        cardView.frame = CGRect(x: 0, y: y, width: width, height: cardY)
+        y += cardY
+
+        if hasFooter {
+            y += 7
+            let maxW = max(0, width - 24)
+            footerLabel.preferredMaxLayoutWidth = maxW
+            let fSize = footerLabel.sizeThatFits(NSSize(width: maxW, height: .greatestFiniteMagnitude))
+            footerLabel.frame = CGRect(x: 12, y: y, width: maxW, height: ceil(fSize.height))
+            y += ceil(fSize.height)
+        }
+
+        frame = CGRect(x: 0, y: 0, width: width, height: y)
+        return y
     }
 }
 
-struct SettingsFormRow<Control: View>: View {
-    let title: String
-    let language: String
-    var emphasized = false
-    var serif = false
-    var stacked = false
-    @ViewBuilder let control: () -> Control
-    private var label: some View {
-        OpticalText(title: title, size: 13, weight: emphasized ? .semibold : .regular, serif: serif, language: language)
-            .foregroundStyle(emphasized ? DotistDesign.accent : DotistDesign.ink)
+@MainActor
+protocol SettingsAutoSizingRow: AnyObject {
+    @discardableResult func layoutToWidth(_ width: CGFloat) -> CGFloat
+}
+
+/// Standard settings row with optical label on the left, controls on the right (or stacked when narrow/requested),
+/// and a bottom hairline separator inset by 14pt.
+@MainActor
+final class SettingsFormRowView: FlippedView, SettingsAutoSizingRow {
+    private let labelView = OpticalTextView()
+    private let controls: [NSView]
+    private let stacked: Bool
+    private let showDivider: Bool
+    private let dividerLayer = CALayer()
+    private var controlWidths: [CGFloat]
+
+    init(
+        title: String,
+        language: String,
+        emphasized: Bool = false,
+        serif: Bool = false,
+        stacked: Bool = false,
+        showDivider: Bool = true,
+        controls: [NSView]
+    ) {
+        self.controls = controls
+        self.stacked = stacked
+        self.showDivider = showDivider
+        self.controlWidths = controls.map { view in
+            view.frame.width > 0 ? view.frame.width : max(24, ceil(view.intrinsicContentSize.width))
+        }
+        super.init(frame: .zero)
+        wantsLayer = true
+
+        labelView.configure(
+            title: title,
+            size: 13,
+            weight: emphasized ? .semibold : .regular,
+            serif: serif,
+            language: language,
+            color: emphasized ? DotistDesign.accent : DotistDesign.ink
+        )
+        addSubview(labelView)
+        for c in controls { addSubview(c) }
+        if showDivider { layer?.addSublayer(dividerLayer) }
     }
-    private var controls: some View {
-        HStack(alignment: .opticalCenter, spacing: 8, content: control)
+
+    required init?(coder: NSCoder) { nil }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateDivider()
     }
-    private var vertical: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            label.fixedSize(horizontal: false, vertical: true)
-            controls.frame(maxWidth: .infinity, alignment: .trailing)
+
+    private func updateDivider() {
+        guard showDivider else { return }
+        DotistMotion.disableActions {
+            dividerLayer.backgroundColor = DotistDesign.resolve(DotistDesign.rule, in: effectiveAppearance)
+            dividerLayer.frame = CGRect(x: 14, y: bounds.height - 0.5, width: max(0, bounds.width - 14), height: 0.5)
         }
     }
-    var body: some View {
-        Group {
-            if stacked { vertical }
-            else {
-                ViewThatFits(in: .horizontal) {
-                    HStack(alignment: .opticalCenter, spacing: 12) {
-                        label.fixedSize()
-                        Spacer(minLength: 8)
-                        controls
-                    }
-                    vertical
-                }
-            }
-        }.padding(.horizontal, 14).padding(.vertical, 6).frame(minHeight: 44)
-            .overlay(alignment: .bottom) { Rectangle().fill(DotistDesign.rule).frame(height: 0.5).padding(.leading, 14) }
-    }
-}
 
-struct SettingsColorPalette: View {
-    @ObservedObject var model: AppModel
-    let selected: DotistGroupColor
-    let identifier: String
-    let choose: (DotistGroupColor) -> Void
-    private let names = ["无颜色", "红色", "橙色", "黄色", "绿色", "青色", "蓝色", "紫色", "粉色"]
-    var body: some View {
-        HStack(spacing: 0) {
-            ForEach(Array(DotistGroupColor.allCases.enumerated()), id: \.element.rawValue) { index, color in
-                Button { choose(color) } label: {
-                    Circle().fill(color == .none ? Color.clear : DotistTheme.swatch(color))
-                        .overlay {
-                            if color == .none {
-                                Circle().strokeBorder(DotistDesign.faint, lineWidth: 1)
-                                Path { path in
-                                    path.move(to: CGPoint(x: 4, y: 18)); path.addLine(to: CGPoint(x: 18, y: 4))
-                                }.stroke(DotistDesign.faint, lineWidth: 1)
-                            }
-                        }.frame(width: 22, height: 22)
-                        .padding(4)
-                        .overlay { if selected == color { Circle().strokeBorder(DotistDesign.accent, lineWidth: 2) } }
-                        .contentShape(Circle())
-                }.buttonStyle(.plain).modifier(DotistFocusRing())
-                    .help(model.text(names[index])).accessibilityLabel(model.text(names[index]))
-                    .accessibilityAddTraits(selected == color ? .isSelected : [])
-                    .accessibilityIdentifier(identifier + "-" + color.rawValue)
-            }
-        }.accessibilityElement(children: .contain)
-    }
-}
+    @discardableResult
+    func layoutToWidth(_ width: CGFloat) -> CGFloat {
+        let padX: CGFloat = 14
+        let padY: CGFloat = 6
+        let innerW = max(0, width - padX * 2)
 
-/// Use the same font tokens for AppKit segment labels as for SwiftUI row text.
-struct SettingsSegmentedPicker: NSViewRepresentable {
-    @ObservedObject private var typography = DotistTypography.shared
-    @Binding var selection: String
-    let options: [(String, String)]
-    let label: String
-    let language: String
-    func makeCoordinator() -> Coordinator { Coordinator(self) }
-    func makeNSView(context: Context) -> FocusSegmentedControl {
-        let control = FocusSegmentedControl(labels: options.map(\.1), trackingMode: .selectOne,
-                                            target: context.coordinator, action: #selector(Coordinator.changed(_:)))
-        control.segmentStyle = .rounded
-        control.segmentDistribution = .fillProportionally
-        control.controlSize = .small
-        control.focusRingType = .none
-        control.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        control.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        return control
-    }
-    func sizeThatFits(_ proposal: ProposedViewSize, nsView: FocusSegmentedControl, context: Context) -> CGSize? {
-        CGSize(width: proposal.width ?? nsView.intrinsicContentSize.width, height: nsView.intrinsicContentSize.height)
-    }
-    func updateNSView(_ control: FocusSegmentedControl, context: Context) {
-        context.coordinator.parent = self
-        control.font = DotistDesign.nativeFont(12, language: language)
-        control.setAccessibilityLabel(label)
-        control.segmentCount = options.count
-        for (index, option) in options.enumerated() { control.setLabel(option.1, forSegment: index) }
-        control.selectedSegment = options.firstIndex { $0.0 == selection } ?? -1
-    }
-    final class Coordinator: NSObject {
-        var parent: SettingsSegmentedPicker
-        init(_ parent: SettingsSegmentedPicker) { self.parent = parent }
-        @objc func changed(_ sender: NSSegmentedControl) {
-            guard parent.options.indices.contains(sender.selectedSegment) else { return }
-            parent.selection = parent.options[sender.selectedSegment].0
+        let labelSize = labelView.intrinsicContentSize
+        let lw = ceil(labelSize.width)
+        let lh = max(20, ceil(labelSize.height))
+
+        let spacing: CGFloat = 8
+        let totalControlsW = controlWidths.reduce(0, +) + CGFloat(max(0, controls.count - 1)) * spacing
+        let maxControlH = controls.map { max(22, $0.frame.height > 0 ? $0.frame.height : ceil($0.intrinsicContentSize.height)) }.max() ?? 24
+
+        let useVertical = stacked || (lw + 12 + totalControlsW > innerW)
+        let rowH: CGFloat
+
+        if useVertical {
+            labelView.frame = CGRect(x: padX, y: padY + 4, width: min(innerW, lw), height: lh)
+            let ctrlY = labelView.frame.maxY + 8
+            var cx = width - padX - min(innerW, totalControlsW)
+            for (idx, c) in controls.enumerated() {
+                let cw = controlWidths[idx]
+                let ch = max(22, c.frame.height > 0 ? c.frame.height : ceil(c.intrinsicContentSize.height))
+                c.frame = CGRect(x: cx, y: ctrlY + (maxControlH - ch) / 2, width: cw, height: ch)
+                cx += cw + spacing
+            }
+            rowH = max(44, ctrlY + maxControlH + padY + 2)
+        } else {
+            rowH = max(44, max(lh, maxControlH) + padY * 2)
+            labelView.frame = CGRect(x: padX, y: (rowH - lh) / 2, width: lw, height: lh)
+            var cx = width - padX - totalControlsW
+            for (idx, c) in controls.enumerated() {
+                let cw = controlWidths[idx]
+                let ch = max(22, c.frame.height > 0 ? c.frame.height : ceil(c.intrinsicContentSize.height))
+                c.frame = CGRect(x: cx, y: (rowH - ch) / 2, width: cw, height: ch)
+                cx += cw + spacing
+            }
         }
+
+        frame = CGRect(x: 0, y: 0, width: width, height: rowH)
+        updateDivider()
+        return rowH
     }
 }
 
+/// Pure AppKit settings segmented control reusing `FocusSegmentedControl`.
+typealias SettingsSegmentedControl = FocusSegmentedControl
 
-/// A native popup with a shared actual control width. SwiftUI's menu Picker
-/// centers an intrinsic-width AppKit bezel inside its fixed outer frame.
-struct SettingsFontPicker: NSViewRepresentable {
+extension FocusSegmentedControl {
+    convenience init(
+        options: [(String, String)],
+        selection: String,
+        label: String,
+        language: String,
+        width: CGFloat = 244,
+        onSelect: @escaping (String) -> Void
+    ) {
+        self.init(
+            options: options,
+            selection: selection,
+            label: label,
+            controlSize: .small,
+            font: DotistDesign.nativeFont(12, language: language),
+            onChange: onSelect
+        )
+        frame = NSRect(x: 0, y: 0, width: width, height: 24)
+    }
+}
+
+/// Native popup button with optically-centered title cell and shared column width.
+@MainActor
+final class SettingsFontPopupButton: NSPopUpButton {
     static let previewWidth: CGFloat = 110
     static let columnWidth: CGFloat = 244
-    @Binding var selection: String
-    let options: [SettingsFontOption]
-    let label: String
-    func makeCoordinator() -> Coordinator { Coordinator(self) }
-    func makeNSView(context: Context) -> NSPopUpButton {
-        let popup = NSPopUpButton(frame: .zero, pullsDown: false)
-        popup.cell = SettingsFontPickerCell(textCell: "", pullsDown: false)
-        popup.controlSize = .small
-        popup.font = .systemFont(ofSize: 13)
-        popup.alignment = .left
-        popup.lineBreakMode = .byTruncatingTail
-        popup.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        popup.target = context.coordinator
-        popup.action = #selector(Coordinator.changed(_:))
-        return popup
+
+    private var options: [SettingsFontOption] = []
+    var onSelect: ((String) -> Void)?
+
+    convenience init(
+        options: [SettingsFontOption],
+        selection: String,
+        label: String,
+        onSelect: @escaping (String) -> Void
+    ) {
+        self.init(frame: NSRect(x: 0, y: 0, width: Self.columnWidth, height: 28), pullsDown: false)
+        self.onSelect = onSelect
+        cell = SettingsFontPickerCell(textCell: "", pullsDown: false)
+        controlSize = .small
+        font = .systemFont(ofSize: 13)
+        alignment = .left
+        lineBreakMode = .byTruncatingTail
+        target = self
+        action = #selector(selectionChanged(_:))
+        configure(options: options, selection: selection, label: label)
     }
-    func updateNSView(_ popup: NSPopUpButton, context: Context) {
-        context.coordinator.parent = self
+
+    func configure(options: [SettingsFontOption], selection: String, label: String) {
+        self.options = options
         let titles = options.map(\.title)
-        if popup.itemTitles != titles { popup.removeAllItems(); popup.addItems(withTitles: titles) }
-        popup.menu?.autoenablesItems = false
-        popup.selectItem(at: options.firstIndex { $0.id == selection } ?? 0)
+        if itemTitles != titles {
+            removeAllItems()
+            addItems(withTitles: titles)
+        }
+        menu?.autoenablesItems = false
+        selectItem(at: options.firstIndex { $0.id == selection } ?? 0)
         for (index, option) in options.enumerated() {
-            popup.item(at: index)?.isEnabled = option.available
-            popup.item(at: index)?.toolTip = option.explanation
+            item(at: index)?.isEnabled = option.available
+            item(at: index)?.toolTip = option.explanation
         }
-        popup.toolTip = options.first(where: { $0.id == selection && !$0.available })?.explanation
-        popup.setAccessibilityLabel(label)
+        toolTip = options.first(where: { $0.id == selection && !$0.available })?.explanation
+        setAccessibilityLabel(label)
     }
-    func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSPopUpButton, context: Context) -> CGSize? {
-        CGSize(width: proposal.width ?? Self.columnWidth, height: 28)
-    }
-    final class Coordinator: NSObject {
-        var parent: SettingsFontPicker
-        init(_ parent: SettingsFontPicker) { self.parent = parent }
-        @objc func changed(_ popup: NSPopUpButton) {
-            guard parent.options.indices.contains(popup.indexOfSelectedItem), parent.options[popup.indexOfSelectedItem].available else { return }
-            parent.selection = parent.options[popup.indexOfSelectedItem].id
-        }
+
+    @objc private func selectionChanged(_ sender: NSPopUpButton) {
+        guard options.indices.contains(sender.indexOfSelectedItem),
+              options[sender.indexOfSelectedItem].available else { return }
+        onSelect?(options[sender.indexOfSelectedItem].id)
     }
 }
-
 
 /// The popup still owns its bezel, menu, focus, selection and AX value. Its
 /// title cell centers the final native glyph run, including descenders, within
@@ -392,23 +506,36 @@ struct SettingsFontPicker: NSViewRepresentable {
 private final class SettingsFontPickerCell: NSPopUpButtonCell {
     private var rasterKey = ""
     private var raster: GroupHeaderInkView.InkRaster?
+
     override func drawTitle(_ title: NSAttributedString, withFrame frame: NSRect, in controlView: NSView) -> NSRect {
         let scale = controlView.window?.backingScaleFactor ?? 1
         let key = "\(title)|\(controlView.effectiveAppearance.name)|\(scale)"
         if key != rasterKey {
             rasterKey = key
             controlView.effectiveAppearance.performAsCurrentDrawingAppearance {
-                raster = GroupHeaderInkView.inkImage(size: title.size(), scale: scale,
-                    colorSpace: controlView.window?.colorSpace ?? .sRGB) { title.draw(at: $0) }
+                raster = GroupHeaderInkView.inkImage(
+                    size: title.size(),
+                    scale: scale,
+                    colorSpace: controlView.window?.colorSpace ?? .sRGB
+                ) { title.draw(at: $0) }
             }
         }
         guard let raster else { return super.drawTitle(title, withFrame: frame, in: controlView) }
         let inkCenter = controlView.isFlipped ? raster.size.height - raster.alignmentRect.midY : raster.alignmentRect.midY
-        let rect = CGRect(x: frame.minX - raster.alignmentRect.minX,
-                          y: ((controlView.bounds.midY - inkCenter) * scale).rounded() / scale,
-                          width: raster.size.width, height: raster.size.height)
-        NSImage(cgImage: raster.image, size: raster.size).draw(in: rect, from: .zero,
-            operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+        let rect = CGRect(
+            x: frame.minX - raster.alignmentRect.minX,
+            y: ((controlView.bounds.midY - inkCenter) * scale).rounded() / scale,
+            width: raster.size.width,
+            height: raster.size.height
+        )
+        NSImage(cgImage: raster.image, size: raster.size).draw(
+            in: rect,
+            from: .zero,
+            operation: .sourceOver,
+            fraction: 1,
+            respectFlipped: true,
+            hints: nil
+        )
         return rect
     }
 }

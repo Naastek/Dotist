@@ -1,7 +1,6 @@
 import AppKit
 import CoreGraphics
 import DotistCore
-import SwiftUI
 import XCTest
 @testable import DotistApp
 
@@ -85,7 +84,7 @@ final class CompactGlassDesktopCaptureTests: XCTestCase {
         let area = NSRect(x: (screen.visibleFrame.midX - 160).rounded(.down),
                           y: (screen.visibleFrame.midY - 60).rounded(.down), width: 320, height: 120)
         for backdrop in ["white", "dark", "colored"] {
-            let scheme: ColorScheme = backdrop == "dark" ? .dark : .light
+            let scheme: DotistColorScheme = backdrop == "dark" ? .dark : .light
             for color in [DotistGroupColor.none, .pink] {
                 for width in [48, 240] {
                     for protection in ["normal", "reduce-transparency", "increased-contrast"] {
@@ -95,10 +94,7 @@ final class CompactGlassDesktopCaptureTests: XCTestCase {
                             selectedCount += 1
                             let background = NSPanel(contentRect: area, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
                             background.isReleasedWhenClosed = false
-                            let backdropHost = NSHostingView(rootView: backdropView(backdrop).frame(width: 320, height: 120))
-                            backdropHost.sizingOptions = []
-                            backdropHost.frame = NSRect(origin: .zero, size: area.size)
-                            background.contentView = backdropHost
+                            background.contentView = DesktopMatrixBackdropView(mode: backdrop, frame: NSRect(origin: .zero, size: area.size))
                             background.hasShadow = false
                             CompactGlassDesktopEvidence.configure(background, frame: area)
                             let identity = try CompactGlassDesktopEvidence.markBackdrop(background)
@@ -110,20 +106,40 @@ final class CompactGlassDesktopCaptureTests: XCTestCase {
                             panel.hasShadow = true
                             defer { panel.close(); background.close() }
                             panel.appearance = NSAppearance(named: scheme == .dark ? .darkAqua : .aqua)
-                            let surface = FloatingSurface(material: .regular, compact: true, transitioning: false,
-                                onRight: true, size: CGSize(width: width, height: 48), reveal: 1, color: color)
-                                .environment(\.glassDebugParameters, version == "old" ? GlassDebugParameters() : nil)
-                            let content = ZStack {
-                                surface
-                                Text(width == 48 ? "7" : "Review the next small thing   7")
-                                    .font(.system(size: width == 48 ? 20 : 13, weight: .medium))
-                                    .foregroundStyle(DotistDesign.ink)
-                            }.frame(width: CGFloat(width), height: 48)
-                                .environment(\.colorScheme, scheme)
-                                .environment(\._accessibilityReduceTransparency, protection == "reduce-transparency")
-                                .environment(\._colorSchemeContrast, protection == "increased-contrast" ? .increased : .standard)
-                            let host = NSHostingView(rootView: content)
-                            host.sizingOptions = []; host.frame = NSRect(origin: .zero, size: rect.size)
+
+                            let host = FlippedView(frame: NSRect(origin: .zero, size: rect.size))
+                            host.wantsLayer = true
+                            host.appearance = panel.appearance
+
+                            let surface = FloatingSurfaceView(frame: host.bounds)
+                            surface.material = .regular
+                            surface.compact = true
+                            surface.transitioning = false
+                            surface.onRight = true
+                            surface.reveal = 1
+                            surface.groupColor = color
+                            surface.schemeOverride = scheme
+                            surface.reduceTransparencyOverride = (protection == "reduce-transparency")
+                            surface.increasedContrastOverride = (protection == "increased-contrast")
+                            #if DEBUG
+                            surface.debugParameters = version == "old" ? GlassDebugParameters() : nil
+                            #endif
+                            surface.syncAll()
+                            host.addSubview(surface)
+
+                            let label = NSTextField(labelWithString: width == 48 ? "7" : "Review the next small thing   7")
+                            label.font = NSFont.systemFont(ofSize: width == 48 ? 20 : 13, weight: .medium)
+                            label.textColor = DotistDesign.ink
+                            label.alignment = .center
+                            label.sizeToFit()
+                            label.frame = NSRect(
+                                x: (host.bounds.width - label.bounds.width) / 2,
+                                y: (host.bounds.height - label.bounds.height) / 2,
+                                width: label.bounds.width,
+                                height: label.bounds.height
+                            )
+                            host.addSubview(label)
+
                             panel.contentView = host
                             CompactGlassDesktopEvidence.configure(panel, frame: rect)
                             background.orderFrontRegardless()
@@ -141,15 +157,40 @@ final class CompactGlassDesktopCaptureTests: XCTestCase {
         if let selected, selectedCount == 0 { XCTFail("Unknown DOTIST_COMPACT_DESKTOP_CASE: \(selected)") }
     }
 
-    private func backdropView(_ name: String) -> some View {
-        ZStack {
-            name == "dark" ? Color(white: 0.08) : Color(white: 0.96)
-            if name == "colored" {
-                LinearGradient(colors: [.blue.opacity(0.8), .purple.opacity(0.7), .orange.opacity(0.65)], startPoint: .topLeading, endPoint: .bottomTrailing)
-                HStack(spacing: 18) {
-                    ForEach(0..<12) { _ in Rectangle().fill(.white.opacity(0.25)).frame(width: 8) }
-                }.rotationEffect(.degrees(20))
+    private final class DesktopMatrixBackdropView: FlippedView {
+        let mode: String
+        init(mode: String, frame: NSRect) {
+            self.mode = mode
+            super.init(frame: frame)
+        }
+        required init?(coder: NSCoder) { nil }
+        override func draw(_ dirtyRect: NSRect) {
+            guard let ctx = NSGraphicsContext.current?.cgContext else { return }
+            ctx.saveGState()
+            defer { ctx.restoreGState() }
+            ctx.clip(to: bounds)
+            (mode == "dark" ? NSColor(white: 0.08, alpha: 1) : NSColor(white: 0.96, alpha: 1)).setFill()
+            bounds.fill()
+            if mode == "colored" {
+                let gradient = NSGradient(colors: [
+                    NSColor.systemBlue.withAlphaComponent(0.8),
+                    NSColor.systemPurple.withAlphaComponent(0.7),
+                    NSColor.systemOrange.withAlphaComponent(0.65)
+                ])
+                gradient?.draw(in: bounds, angle: -45)
+                ctx.translateBy(x: bounds.midX, y: bounds.midY)
+                ctx.rotate(by: 20 * .pi / 180)
+                ctx.translateBy(x: -bounds.midX, y: -bounds.midY)
+                NSColor.white.withAlphaComponent(0.25).setFill()
+                let stripeW: CGFloat = 8
+                let spacing: CGFloat = 18
+                let totalW = CGFloat(12) * stripeW + CGFloat(11) * spacing
+                var x = bounds.midX - totalW / 2
+                for _ in 0..<12 {
+                    NSRect(x: x, y: -bounds.height, width: stripeW, height: bounds.height * 3).fill()
+                    x += stripeW + spacing
+                }
             }
-        }.clipped()
+        }
     }
 }

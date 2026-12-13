@@ -1,6 +1,5 @@
 import AppKit
 import DotistCore
-import SwiftUI
 import XCTest
 @testable import DotistApp
 
@@ -16,7 +15,8 @@ final class SearchDragTests: XCTestCase {
         let store = try TaskStore(databasePath: directory.appendingPathComponent("tasks.sqlite").path)
         _ = try store.addTask(title: "QA-warm-pointer-hit", category: DotistGroup.inboxID)
         let model = try AppModel(store: store)
-        let state = TaskPanelState()
+        let defaults = try makeTestDefaults(prefix: "warm-pointer")
+        let state = TaskPanelState(collapseStore: TaskGroupCollapseStore(defaults: defaults))
         let size = NSSize(width: 364, height: 620)
         let window = DotistPanel(contentRect: NSRect(origin: NSPoint(x: 200, y: 200), size: size),
             styleMask: [.borderless, .resizable, .nonactivatingPanel], backing: .buffered, defer: false)
@@ -25,18 +25,24 @@ final class SearchDragTests: XCTestCase {
         let motion = PanelMotion(model: model, panel: window, size: size, title: { model.bubbleTitle })
         defer { motion.stop(); window.close(); try? FileManager.default.removeItem(at: directory) }
         let container = NSView(frame: NSRect(origin: .zero, size: size))
-        let content = MainWindow(model: model, state: state, showViews: {}, showSearch: {}, showSettings: {},
+        let content = MainPanelView(model: model, state: state, showViews: {}, showSearch: {}, showSettings: {},
             showGroupPanel: { _ in }, collapse: motion.toggleBubble)
-        let hosting = DotistHostingView(rootView: FloatingPanelView(model: model, motion: motion, colorState: state, title: model.bubbleTitle,
-            remaining: model.remainingCount, total: model.topLevelTasks.count, groupName: nil, contextMenu: { _, _ in }, content: content))
-        hosting.sizingOptions = []
-        hosting.frame = container.bounds
-        hosting.autoresizingMask = [.width, .height]
-        container.addSubview(hosting)
+        let host = FloatingPanelHostView(
+            model: model,
+            motion: motion,
+            colorState: state,
+            title: { model.bubbleTitle },
+            groupName: nil,
+            contextMenu: { _, _ in },
+            content: content
+        )
+        host.frame = container.bounds
+        host.autoresizingMask = [.width, .height]
+        container.addSubview(host)
         window.contentView = container
-        hosting.layoutSubtreeIfNeeded()
+        host.layoutSubtreeIfNeeded()
         await Task.yield()
-        hosting.layoutSubtreeIfNeeded()
+        host.layoutSubtreeIfNeeded()
 
         XCTAssertFalse(motion.bubble)
         // The expanded toolbar and task-list backdrop share the AppKit drag
@@ -53,7 +59,7 @@ final class SearchDragTests: XCTestCase {
             }
             print("WARM_BUBBLE_POINTER frame=\(pointer.frame) inPanel=\(pointer.convert(pointer.bounds, to: container)) hidden=\(pointer.isHidden) ancestorHidden=\(pointer.isHiddenOrHasHiddenAncestor) alpha=\(pointer.alphaValue) ancestors=\(frames)")
         }
-        // Header (44), group tabs (36), filters (42), Inbox header (32), then the first 32pt task row.
+        // Header (44), active filter line (22), then the first 32pt task row.
         let taskTitlePoint = NSPoint(x: 90, y: 450)
         let taskHit = try XCTUnwrap(container.hitTest(taskTitlePoint))
         print("WARM_BUBBLE_TASK_HIT \(type(of: taskHit)) at \(taskTitlePoint)")

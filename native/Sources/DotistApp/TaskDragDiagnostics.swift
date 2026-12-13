@@ -1,8 +1,5 @@
 import AppKit
-import Combine
-import CoreText
 import DotistCore
-import SwiftUI
 
 /// Explicit, QA-only diagnostics. The queued writer avoids file IO on the
 /// gesture path, and no task titles or document contents are recorded.

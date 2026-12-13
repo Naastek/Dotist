@@ -1,360 +1,13 @@
 import AppKit
-import Combine
 import DotistCore
-import SwiftUI
+import QuartzCore
 
-extension MainWindow {
-    private var sortableToolbarItems: [ToolbarItem] {
+extension MainPanelView {
+    var sortableToolbarItems: [ToolbarItem] {
         toolbarConfig.order.filter { $0 != .collapse && toolbarConfig.visibility(of: $0) != .hidden }
     }
 
-    private var toolbarAnimation: Animation? {
-        NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? nil : .easeOut(duration: 0.16)
-    }
-
-    var header: some View {
-        HStack(spacing: 4) {
-            Spacer(minLength: 4)
-            ForEach(sortableToolbarItems, id: \.self) { item in
-                headerControl(item)
-                    .opacity(toolbarConfig.visibility(of: item) == .always || panelHovered || toolbarDrag != nil || isActive(item) ? 1 : 0)
-                    .allowsHitTesting(toolbarConfig.visibility(of: item) == .always || panelHovered || isActive(item))
-                    .accessibilityHidden(toolbarConfig.visibility(of: item) == .hover && !panelHovered)
-                    .offset(x: toolbarDrag?.offset(for: item) ?? 0)
-                    .zIndex(toolbarDrag?.item == item ? 1 : 0)
-                    .animation(toolbarDrag?.item == item ? nil : toolbarAnimation, value: toolbarDrag?.target)
-                    .animation(toolbarAnimation, value: panelHovered)
-                    .highPriorityGesture(toolbarReorderGesture(item))
-            }
-            if !primary, let close { toolbarButton("xmark", label: model.text("关闭面板"), action: close) }
-            toolbarItem(.collapse)
-        }.padding(.leading, 16).padding(.trailing, 10).frame(height: 44).background(FloatingWindowDragArea(onClick: dismissActiveFocus))
-    }
-
-    /// A control whose state differs from the default stays visible even when hover-only.
-    private func isActive(_ item: ToolbarItem) -> Bool {
-        switch item {
-        // Filter and calendar state is named by the line under the header, so their
-        // visibility follows the user setting; only an open popover or the completion toggle pins.
-        case .filter: filterPresentation.isOpen
-        case .completion: hideCompleted
-        case .calendar: showCalendar
-        default: false
-        }
-    }
-
-    @ViewBuilder private func headerControl(_ item: ToolbarItem) -> some View {
-        switch item {
-        case .filter: filterButton.background(frameReporter(item))
-        case .completion: completionToggle.background(frameReporter(item))
-        case .calendar: calendarButton.background(frameReporter(item))
-        default: toolbarItem(item)
-        }
-    }
-
-    private func frameReporter(_ item: ToolbarItem) -> some View {
-        GeometryReader { geometry in
-            Color.clear.preference(key: ToolbarFrameKey.self, value: [item: geometry.frame(in: .named(Self.listSpace))])
-        }
-    }
-
-    private func toolbarReorderGesture(_ item: ToolbarItem) -> some Gesture {
-        DragGesture(minimumDistance: 3, coordinateSpace: .named(Self.listSpace))
-            .updating($toolbarGestureActive) { _, active, _ in active = true }
-            .onChanged { value in
-                guard item != .collapse else { return }
-                if toolbarDrag == nil {
-                    guard (NSApp.currentEvent?.modifierFlags ?? NSEvent.modifierFlags).contains(.command) else { return }
-                    toolbarDrag = ToolbarDragSession(item: item, items: sortableToolbarItems)
-                }
-                guard toolbarDrag?.item == item else { return }
-                toolbarDrag?.translation = value.translation.width
-            }
-            .onEnded { _ in
-                guard let session = toolbarDrag, session.item == item else { return }
-                withAnimation(toolbarAnimation) {
-                    if session.items.indices.contains(session.target) {
-                        toolbarConfig.move(item, onto: session.items[session.target])
-                    }
-                    toolbarDrag = nil
-                }
-            }
-    }
-
-    @ViewBuilder private func toolbarItem(_ item: ToolbarItem) -> some View {
-        let symbol: String = switch item {
-        case .filter, .completion, .calendar: ""
-        case .views: "rectangle.split.2x1"
-        case .pin: model.settings.alwaysOnTop ? "pin.fill" : "pin"
-        case .lock: model.settings.locked ? "lock.fill" : "lock.open"
-        case .color: "circle"
-        case .collapse: "arrow.down.right.and.arrow.up.left"
-        }
-        let labelKey: String = switch item {
-        case .filter, .completion, .calendar: ""
-        case .views: "任务视图"
-        case .pin: "置顶窗口"
-        case .lock: "保持展开"
-        case .color: "颜色"
-        case .collapse: "收起为悬浮球"
-        }
-        let label = model.text(labelKey)
-        let control = Button {
-            guard toolbarDrag == nil else { return }
-            switch item {
-            case .filter, .completion, .calendar: break
-            case .views: showViews()
-            case .color: showColorPicker.toggle()
-            case .collapse: collapse()
-            case .pin: var patch = DotistSettingsPatch(); patch.alwaysOnTop = !model.settings.alwaysOnTop; model.updateSettings(patch)
-            case .lock: var patch = DotistSettingsPatch(); patch.locked = !model.settings.locked; model.updateSettings(patch)
-            }
-        } label: {
-            Group {
-                if item == .color {
-                    let color = state.selectedColor(in: model)
-                    Circle().fill(color == .none ? Color.clear : DotistTheme.swatch(color))
-                        .overlay { if color == .none { Circle().strokeBorder(DotistDesign.faint, lineWidth: 1) } }
-                        .frame(width: 14, height: 14)
-                } else { OpticalSymbol(name: symbol, size: 14) }
-            }.frame(width: 28, height: 28).contentShape(Rectangle())
-        }
-        Group {
-            if item == .collapse {
-                control.buttonStyle(CollapseToolbarButtonStyle())
-            } else {
-                control.buttonStyle(.plain)
-            }
-        }
-            .modifier(DotistFocusRing()).foregroundColor(DotistDesign.muted)
-            .help(label).accessibilityLabel(Text(label)).accessibilityIdentifier("toolbar:\(item.rawValue)")
-            .popover(isPresented: Binding(get: { item == .color && showColorPicker }, set: { if item == .color { showColorPicker = $0 } })) { colorPicker }
-            .background(GeometryReader { geometry in
-                Color.clear.preference(key: ToolbarFrameKey.self, value: [item: geometry.frame(in: .named(Self.listSpace))])
-            })
-    }
-
-    private var colorPicker: some View {
-        HStack(spacing: 8) {
-            ForEach(DotistGroupColor.allCases, id: \.self) { color in
-                let selected = state.selectedColor(in: model) == color
-                Button {
-                    state.selectColor(color, in: model)
-                    showColorPicker = false
-                } label: {
-                    Circle().fill(color == .none ? Color.clear : DotistTheme.swatch(color))
-                        .overlay {
-                            if color == .none {
-                                Circle().strokeBorder(DotistDesign.faint, lineWidth: 1)
-                                Path { path in
-                                    path.move(to: CGPoint(x: 4, y: 18)); path.addLine(to: CGPoint(x: 18, y: 4))
-                                }.stroke(DotistDesign.faint, lineWidth: 1)
-                            }
-                        }.frame(width: 22, height: 22)
-                        .padding(4)
-                        .overlay { if selected { Circle().strokeBorder(DotistDesign.accent, lineWidth: 2) } }
-                        .contentShape(Circle())
-                }.buttonStyle(.plain)
-                    .help(model.text(colorLabel(color)))
-                    .accessibilityLabel(Text(model.text(colorLabel(color))))
-                    .accessibilityAddTraits(selected ? .isSelected : [])
-                    .accessibilityIdentifier("panel-color:\(color.rawValue)")
-            }
-        }.padding(12)
-    }
-
-    @ViewBuilder private func groupColorMenu(_ groupID: String) -> some View {
-        let current = model.groups.first { $0.id == groupID }.map { DotistGroupColor(rawValue: $0.color) } ?? .none
-        ForEach(DotistGroupColor.allCases, id: \.self) { color in
-            Button { model.setGroupColor(groupID, color) } label: {
-                if current == color { Label(model.text(colorLabel(color)), systemImage: "checkmark") }
-                else { Text(model.text(colorLabel(color))) }
-            }.accessibilityIdentifier("group-color:\(groupID):\(color.rawValue)")
-        }
-    }
-
-    private func colorLabel(_ color: DotistGroupColor) -> String {
-        switch color {
-        case .none: "无颜色"
-        case .red: "红色"
-        case .orange: "橙色"
-        case .yellow: "黄色"
-        case .green: "绿色"
-        case .teal: "青色"
-        case .blue: "蓝色"
-        case .purple: "紫色"
-        case .pink: "粉色"
-        }
-    }
-
-    /// The toolbar names the scope; clicking opens a timed, in-flow filter row.
-    private var currentScopeLabel: String {
-        if let start = customStart {
-            let end = customEnd ?? start
-            return start == end ? model.dueLabel(start) : model.dueLabel(start) + " – " + model.dueLabel(end)
-        }
-        return model.text(filterLabel(state.scope))
-    }
-
-    private var dateFilterActive: Bool { state.dateFilterActive }
-
-    private var filterButton: some View {
-        Button { filterPresentation.toggle() } label: {
-            OpticalSymbol(name: "line.3.horizontal.decrease", size: 14).frame(width: 28, height: 28).contentShape(Rectangle())
-        }.buttonStyle(.plain).modifier(DotistFocusRing())
-            .foregroundColor(dateFilterActive || filterPresentation.isOpen ? DotistDesign.accent : DotistDesign.muted)
-            .animation(DateFilterSelectionMotion.animation(reduceMotion: reduceMotion), value: dateFilterActive || filterPresentation.isOpen)
-            .help(model.text("日期筛选")).accessibilityLabel(Text(model.text("日期筛选")))
-            .accessibilityValue(Text(currentScopeLabel))
-            .accessibilityIdentifier("date-filter-current")
-    }
-
-    /// Reserve the summary's 22pt even for All. Selection must not insert a
-    /// second, instantaneous push below the independently animated filter strip.
-    var activeFilterLine: some View {
-        let summary = state.filterSummary(in: model)
-        let count = state.todayAgenda(in: model)?.openCount
-        return HStack(spacing: 5) {
-            Spacer(minLength: 0)
-            Text(summary ?? "").font(DotistDesign.textFont(12, language: model.language))
-                .foregroundStyle(DotistDesign.faint).lineLimit(1)
-                .contentTransition(.opacity)
-                .accessibilityIdentifier("active-filter-line")
-            if let count {
-                let label = model.todayCountLabel(count)
-                Text("\(count)").monospacedDigit()
-                    .font(DotistDesign.textFont(12, language: model.language))
-                    .foregroundStyle(DotistDesign.faint)
-                    .fixedSize()
-                    .help(label)
-                    .accessibilityElement(children: .ignore)
-                    .accessibilityLabel(Text(label))
-                    .accessibilityIdentifier("today-agenda-count")
-            }
-        }.padding(.horizontal, 16).frame(height: 22)
-            .accessibilityHidden(summary == nil)
-            .animation(DateFilterSelectionMotion.animation(reduceMotion: reduceMotion), value: summary)
-    }
-
-    var filterStrip: some View {
-        var filters = model.settings.filters
-        let planIndex = min(3, filters.count)
-        filters.insert(contentsOf: TaskPlanScope.allCases.map(\.rawValue), at: planIndex)
-        return filterStrip(filters)
-    }
-
-    private func filterStrip(_ filters: [String]) -> some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 16) {
-                ForEach(filters, id: \.self) { id in
-                    DraggableFilterButton(title: model.text(filterLabel(id)), selected: customStart == nil && state.scope == id, language: model.language,
-                                          distance: TaskDateFilterMetrics.distance(of: id, selected: customStart == nil ? state.scope : nil, in: filters)) {
-                        state.scope = id; customStart = nil; customEnd = nil
-                        filterPresentation.selected()
-                    }.accessibilityIdentifier("date-filter:\(id)")
-                }
-            }.padding(.horizontal, DateFilterEdgeMask.contentInset)
-        }.frame(height: TaskDateFilterMetrics.rowHeight)
-            .mask { DateFilterEdgeMask() }
-            .glassEffect(.regular, in: .rect(cornerRadius: 12))
-            .background(DateFilterHoverObserver(enabled: filterPresentation.isOpen, changed: filterPresentation.hoverChanged))
-            .padding(.horizontal, TaskRowMetrics.inset)
-            .allowsHitTesting(filterPresentation.isOpen)
-    }
-
-    private var completionToggle: some View {
-        let label = model.text(hideCompleted ? "显示已完成任务" : "只看未完成")
-        return Button {
-            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) { hideCompleted.toggle() }
-        } label: {
-            OpticalSymbol(name: hideCompleted ? "checkmark.circle.badge.xmark" : "checkmark.circle", size: 14).frame(width: 28, height: 28).contentShape(Rectangle())
-        }.buttonStyle(.plain).modifier(DotistFocusRing())
-            .foregroundColor(hideCompleted ? DotistDesign.accent : DotistDesign.muted)
-            .opacity(hideCompleted || panelHovered ? 1 : 0)
-            .allowsHitTesting(hideCompleted || panelHovered)
-            .help(label).accessibilityLabel(Text(label))
-            .accessibilityValue(Text(model.text(hideCompleted ? "已隐藏已完成" : "显示全部")))
-            .accessibilityIdentifier("completion-filter")
-            .animation(toolbarAnimation, value: panelHovered)
-    }
-
-    private var calendarButton: some View {
-        Button { showCalendar.toggle() } label: { OpticalSymbol(name: "calendar", size: 14).frame(width: 28, height: 28).contentShape(Rectangle()) }
-            .buttonStyle(.plain).modifier(DotistFocusRing())
-            .foregroundColor(customStart == nil ? DotistDesign.muted : DotistDesign.accent)
-            .help(model.text("日历")).accessibilityLabel(Text(model.text("日历")))
-            .popover(isPresented: $showCalendar) {
-                RangeCalendar(model: model, start: customStart ?? "", end: customEnd ?? "", choose: { start, end in
-                    customStart = start
-                    customEnd = end
-                }, close: { showCalendar = false }, clear: {
-                    customStart = nil
-                    customEnd = nil
-                    showCalendar = false
-                })
-            }
-    }
-
-    private func toolbarButton(_ symbol: String, label: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) { OpticalSymbol(name: symbol, size: 14).frame(width: 28, height: 28).contentShape(Rectangle()) }
-            .buttonStyle(.plain).modifier(DotistFocusRing()).foregroundColor(DotistDesign.muted).help(label).accessibilityLabel(Text(label))
-    }
-
-    var tagBar: some View {
-        HStack(spacing: 14) {
-            ForEach(model.tagCounts.filter { $0.open > 0 }) { tag in
-                Button { state.activeTag = state.activeTag == tag.tag ? nil : tag.tag } label: {
-                    OpticalText(title: "#" + tag.tag, size: 12, weight: state.activeTag == tag.tag ? .medium : .regular, language: model.language).frame(height: 24)
-                }.buttonStyle(.plain).modifier(DotistFocusRing()).foregroundColor(state.activeTag == tag.tag ? DotistDesign.ink : DotistDesign.faint)
-            }
-            Spacer()
-            Button { manageTags = true } label: { OpticalText(title: model.text("管理…"), size: 12, language: model.language).frame(height: 24) }.buttonStyle(.plain).modifier(DotistFocusRing()).foregroundColor(DotistDesign.faint)
-        }.font(font(12)).padding(.horizontal, 16).frame(height: 24)
-    }
-
-    private func icon(_ symbol: String, label: String, active: Bool? = nil, action: @escaping () -> Void) -> some View {
-        Button(action: action) { Image(systemName: symbol).font(font(15, .regular)).frame(width: 24, height: 24).contentShape(Rectangle()).foregroundColor(active == true ? DotistDesign.accent : DotistDesign.faint) }
-            .buttonStyle(.plain).modifier(DotistFocusRing()).help(label).accessibilityLabel(Text(label))
-            .accessibilityValue(Text(active.map { model.text($0 ? "已开启" : "已关闭") } ?? ""))
-    }
-
-    private func filterLabel(_ id: String) -> String {
-        TaskPanelState.scopeLabel(id)
-    }
-
     var dropGroupIDs: [String] { [DotistGroup.inboxID] + model.visibleGroups.map(\.id) }
-
-    var groupCollapseAnimation: Animation? {
-        NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? nil : .easeInOut(duration: 0.16)
-    }
-
-    private func toggleGroup(_ id: String) {
-        leaveInputs()
-        withAnimation(groupCollapseAnimation) { state.setGroupCollapsed(!state.collapsedGroups.contains(id), id: id) }
-    }
-
-    func groupHeader(_ group: DotistGroup, empty: Bool, after task: DotistTask?, region: String? = nil) -> some View {
-        let hoverID = region ?? group.id
-        return GroupCollapseHeader(title: group.name, language: model.language, collapsed: state.collapsedGroups.contains(group.id),
-                            hovered: hoveredGroup == hoverID, empty: empty, toggle: { toggleGroup(group.id) })
-            .accessibilityLabel(Text(model.text(state.collapsedGroups.contains(group.id) ? "展开 {name}" : "折叠 {name}").replacingOccurrences(of: "{name}", with: group.name)))
-            .accessibilityIdentifier("group-header:\(group.id)")
-            .overlay(alignment: .trailing) {
-                Button { beginGroupDraft(group, after: task) } label: { OpticalSymbol(name: "plus", size: 11).frame(width: 22, height: 22) }
-                    .buttonStyle(.plain).modifier(DotistFocusRing()).foregroundStyle(DotistDesign.faint)
-                    .accessibilityLabel(Text(model.text("添加任务（{name}）").replacingOccurrences(of: "{name}", with: group.name)))
-                    .accessibilityIdentifier("group-add:\(group.id)")
-                    .opacity(hoveredGroup == hoverID || addingToGroup == group.id ? 1 : 0)
-                    .allowsHitTesting(hoveredGroup == hoverID || addingToGroup == group.id)
-            }
-            .frame(height: 32)
-            .onHover { over in if over { hoveredGroup = hoverID } else if hoveredGroup == hoverID { hoveredGroup = nil } }
-            .contextMenu {
-                Button(model.text("添加任务")) { beginGroupDraft(group, after: task) }
-                Button(model.text("在独立面板中打开")) { showGroupPanel(group.id) }
-                Menu(model.text("颜色")) { groupColorMenu(group.id) }
-            }
-    }
 
     var customDateRange: TaskDateRange? {
         customStart.map { TaskDateRange($0, customEnd ?? $0) }
@@ -366,20 +19,611 @@ extension MainWindow {
     }
 
     func dateFilterResult(completed: Bool = false, range: TaskDateRange? = nil) -> TaskFilterResult {
-        model.filteredTasks(scope: state.scope, groupID: state.groupID, tag: state.activeTag,
-                            customRange: range ?? customDateRange, completed: completed)
+        model.filteredTasks(
+            scope: state.scope,
+            groupID: state.groupID,
+            tag: state.activeTag,
+            customRange: range ?? customDateRange,
+            completed: completed
+        )
     }
 
+    func setupToolbar() {
+        headerDragBackground.onClick = { [weak self] in self?.dismissActiveFocus() }
+        headerContainer.addSubview(headerDragBackground)
+
+        activeFilterLabel.alignment = .right
+        activeFilterLabel.setAccessibilityIdentifier("active-filter-line")
+        todayCountLabel.monospacedDigits = true
+        todayCountLabel.setAccessibilityIdentifier("today-agenda-count")
+        activeFilterLineView.addSubview(activeFilterLabel)
+        activeFilterLineView.addSubview(todayCountLabel)
+
+        contentClickObserver.dismiss = { [weak self] in self?.filterPresentation.contentClicked() }
+        composerClickObserver.dismiss = { [weak self] in self?.filterPresentation.contentClicked() }
+    }
+
+    func setupFilterStrip() {
+        filterStripClipView.wantsLayer = true
+        filterStripClipView.layer?.masksToBounds = true
+
+        filterStripGlass.cornerRadius = 12
+        filterStripClipView.addSubview(filterStripGlass)
+
+        filterStripScroll.drawsBackground = false
+        filterStripScroll.borderType = .noBorder
+        filterStripScroll.hasHorizontalScroller = false
+        filterStripScroll.hasVerticalScroller = false
+        filterStripScroll.wantsLayer = true
+        filterStripScroll.layer?.mask = filterStripMaskLayer
+        filterStripScroll.documentView = filterStripDoc
+        filterStripClipView.addSubview(filterStripScroll)
+
+        filterStripHoverView.changed = { [weak self] inside in
+            self?.filterPresentation.hoverChanged(inside)
+        }
+        filterStripClipView.addSubview(filterStripHoverView)
+    }
+
+    private func isToolbarItemActive(_ item: ToolbarItem) -> Bool {
+        switch item {
+        case .filter: return filterPresentation.isOpen
+        case .completion: return hideCompleted
+        case .calendar: return activePopoverKind == .calendar
+        default: return false
+        }
+    }
+
+    func rebuildToolbarControls() {
+        for (_, view) in toolbarItemViews { view.removeFromSuperview() }
+        toolbarItemViews.removeAll()
+        closePanelButton?.removeFromSuperview()
+        closePanelButton = nil
+
+        for item in sortableToolbarItems {
+            let btn = makeToolbarControl(item)
+            headerContainer.addSubview(btn)
+            toolbarItemViews[item] = btn
+        }
+        if !primary, let close {
+            let btn = ToolbarIconButton(item: nil, symbol: "xmark", label: model.text("关闭面板"), isCollapse: false)
+            btn.onAction = close
+            headerContainer.addSubview(btn)
+            closePanelButton = btn
+        }
+        let collapseBtn = makeToolbarControl(.collapse)
+        headerContainer.addSubview(collapseBtn)
+        toolbarItemViews[.collapse] = collapseBtn
+
+        updateToolbarButtonStates()
+        updateToolbarVisibility(animated: false)
+        layoutToolbar()
+    }
+
+    private func makeToolbarControl(_ item: ToolbarItem) -> ToolbarIconButton {
+        let symbol = toolbarSymbol(for: item)
+        let label = model.text(toolbarLabelKey(for: item))
+        let btn = ToolbarIconButton(item: item, symbol: symbol, label: label, isCollapse: item == .collapse)
+        btn.setAccessibilityIdentifier(toolbarAccessibilityIdentifier(for: item))
+        btn.onAction = { [weak self, weak btn] in
+            guard let self, self.toolbarDrag == nil, let btn else { return }
+            self.handleToolbarTap(item, anchor: btn)
+        }
+        if item != .collapse {
+            btn.onCommandDragBegin = { [weak self] in
+                guard let self else { return }
+                self.toolbarDrag = ToolbarDragSession(item: item, items: self.sortableToolbarItems)
+                self.updateToolbarVisibility(animated: false)
+            }
+            btn.onCommandDragChange = { [weak self] dx in
+                guard let self, self.toolbarDrag?.item == item else { return }
+                self.toolbarDrag?.translation = dx
+                self.layoutToolbar(animatedNeighbors: true)
+            }
+            btn.onCommandDragEnd = { [weak self] in
+                guard let self, let session = self.toolbarDrag, session.item == item else { return }
+                if session.items.indices.contains(session.target) {
+                    self.toolbarConfig.move(item, onto: session.items[session.target])
+                }
+                self.toolbarDrag = nil
+                self.rebuildToolbarControls()
+            }
+        }
+        return btn
+    }
+
+    private func toolbarSymbol(for item: ToolbarItem) -> String {
+        switch item {
+        case .filter: return "line.3.horizontal.decrease"
+        case .completion: return hideCompleted ? "checkmark.circle.badge.xmark" : "checkmark.circle"
+        case .calendar: return "calendar"
+        case .views: return "rectangle.split.2x1"
+        case .pin: return model.settings.alwaysOnTop ? "pin.fill" : "pin"
+        case .lock: return model.settings.locked ? "lock.fill" : "lock.open"
+        case .color: return "circle"
+        case .collapse: return "arrow.down.right.and.arrow.up.left"
+        }
+    }
+
+    private func toolbarLabelKey(for item: ToolbarItem) -> String {
+        switch item {
+        case .filter: return "日期筛选"
+        case .completion: return hideCompleted ? "显示已完成任务" : "只看未完成"
+        case .calendar: return "日历"
+        case .views: return "任务视图"
+        case .pin: return "置顶窗口"
+        case .lock: return "保持展开"
+        case .color: return "颜色"
+        case .collapse: return "收起为悬浮球"
+        }
+    }
+
+    private func toolbarAccessibilityIdentifier(for item: ToolbarItem) -> String {
+        switch item {
+        case .filter: return "date-filter-current"
+        case .completion: return "completion-filter"
+        default: return "toolbar:\(item.rawValue)"
+        }
+    }
+
+    private func handleToolbarTap(_ item: ToolbarItem, anchor: NSView) {
+        switch item {
+        case .filter:
+            filterPresentation.toggle()
+        case .completion:
+            hideCompleted.toggle()
+            pruneStaleInputState()
+            reloadListEntries()
+            updateToolbarButtonStates()
+            updateToolbarVisibility(animated: true)
+        case .calendar:
+            togglePopover(.calendar, anchor: anchor) { [weak self] pop in
+                guard let self else { return nil }
+                return RangeCalendarViewController(
+                    model: self.model,
+                    start: self.customStart ?? "",
+                    end: self.customEnd ?? "",
+                    single: false,
+                    choose: { [weak self] s, e in
+                        self?.customStart = s
+                        self?.customEnd = e
+                    },
+                    close: { [weak self, weak pop] in
+                        pop?.close()
+                        self?.filterPresentation.dateControlsChanged(false)
+                    },
+                    clear: { [weak self, weak pop] in
+                        self?.customStart = nil
+                        self?.customEnd = nil
+                        pop?.close()
+                        self?.filterPresentation.dateControlsChanged(false)
+                    }
+                )
+            }
+            filterPresentation.dateControlsChanged(activePopoverKind == .calendar)
+        case .views:
+            showViews()
+        case .color:
+            togglePopover(.color, anchor: anchor) { [weak self] pop in
+                guard let self else { return nil }
+                return ColorPalettePopoverController(
+                    model: self.model,
+                    selected: self.state.selectedColor(in: self.model),
+                    identifierPrefix: "panel-color"
+                ) { [weak self, weak pop] color in
+                    guard let self else { return }
+                    self.state.selectColor(color, in: self.model)
+                    pop?.close()
+                    self.updateToolbarButtonStates()
+                }
+            }
+        case .pin:
+            var patch = DotistSettingsPatch()
+            patch.alwaysOnTop = !model.settings.alwaysOnTop
+            model.updateSettings(patch)
+        case .lock:
+            var patch = DotistSettingsPatch()
+            patch.locked = !model.settings.locked
+            model.updateSettings(patch)
+        case .collapse:
+            collapse()
+        }
+    }
+
+    func togglePopover(_ kind: PopoverKind, anchor: NSView, makeController: (NSPopover) -> NSViewController?) {
+        if activePopoverKind == kind, activePopover?.isShown == true {
+            activePopover?.close()
+            activePopover = nil
+            activePopoverKind = nil
+            updateToolbarButtonStates()
+            return
+        }
+        activePopover?.close()
+        let pop = NSPopover()
+        pop.behavior = .transient
+        guard let vc = makeController(pop) else { return }
+        pop.contentViewController = vc
+        activePopover = pop
+        activePopoverKind = kind
+        pop.show(relativeTo: anchor.bounds, of: anchor, preferredEdge: .maxY)
+        updateToolbarButtonStates()
+    }
+
+    func updateToolbarButtonStates() {
+        for (item, view) in toolbarItemViews {
+            guard let btn = view as? ToolbarIconButton else { continue }
+            let label = model.text(toolbarLabelKey(for: item))
+            btn.toolTip = label
+            btn.setAccessibilityLabel(label)
+            if item == .color {
+                btn.swatchColor = state.selectedColor(in: model)
+            } else {
+                btn.symbolName = toolbarSymbol(for: item)
+            }
+            switch item {
+            case .filter:
+                let active = state.dateFilterActive || filterPresentation.isOpen
+                btn.iconColor = active ? DotistDesign.accent : DotistDesign.muted
+                btn.setAccessibilityValue(currentScopeLabel)
+            case .completion:
+                btn.iconColor = hideCompleted ? DotistDesign.accent : DotistDesign.muted
+                btn.setAccessibilityValue(model.text(hideCompleted ? "已隐藏已完成" : "显示全部"))
+            case .calendar:
+                btn.iconColor = customStart == nil ? DotistDesign.muted : DotistDesign.accent
+            default:
+                btn.iconColor = DotistDesign.muted
+            }
+        }
+    }
+
+    func updateToolbarVisibility(animated: Bool) {
+        let apply = {
+            for item in self.sortableToolbarItems {
+                guard let view = self.toolbarItemViews[item] else { continue }
+                let visible = self.toolbarConfig.visibility(of: item) == .always
+                    || self.panelHovered
+                    || self.toolbarDrag != nil
+                    || self.isToolbarItemActive(item)
+                let alpha: CGFloat = visible ? 1 : 0
+                if animated && !DotistMotion.shouldReduceMotion {
+                    view.animator().alphaValue = alpha
+                } else {
+                    view.alphaValue = alpha
+                }
+                view.setAccessibilityHidden(self.toolbarConfig.visibility(of: item) == .hover && !self.panelHovered)
+                (view as? ToolbarIconButton)?.isInteractable = visible
+            }
+        }
+        if animated && !DotistMotion.shouldReduceMotion {
+            DotistMotion.animate(duration: 0.16, timing: .easeOut, changes: apply)
+        } else {
+            apply()
+        }
+    }
+
+    func layoutToolbar(animatedNeighbors: Bool = false) {
+        let w = headerContainer.bounds.width
+        headerDragBackground.frame = headerContainer.bounds
+        toolbarFrames.removeAll()
+
+        var right = w - 10
+        let btnSize: CGFloat = 28
+        let spacing: CGFloat = 4
+        let y: CGFloat = (44 - btnSize) / 2
+
+        if let collapseView = toolbarItemViews[.collapse] {
+            let f = CGRect(x: right - btnSize, y: y, width: btnSize, height: btnSize)
+            collapseView.frame = f
+            toolbarFrames[.collapse] = convert(f, from: headerContainer)
+            right -= btnSize + spacing
+        }
+        if let closeBtn = closePanelButton {
+            closeBtn.frame = CGRect(x: right - btnSize, y: y, width: btnSize, height: btnSize)
+            right -= btnSize + spacing
+        }
+
+        let items = sortableToolbarItems
+        for item in items.reversed() {
+            guard let view = toolbarItemViews[item] else { continue }
+            let dx = toolbarDrag?.offset(for: item) ?? 0
+            let baseFrame = CGRect(x: right - btnSize, y: y, width: btnSize, height: btnSize)
+            let shifted = baseFrame.offsetBy(dx: dx, dy: 0)
+            view.layer?.zPosition = toolbarDrag?.item == item ? 1 : 0
+            if animatedNeighbors && toolbarDrag?.item != item && !DotistMotion.shouldReduceMotion {
+                DotistMotion.animate(duration: 0.16, timing: .easeOut) {
+                    view.animator().frame = shifted
+                }
+            } else {
+                view.frame = shifted
+            }
+            toolbarFrames[item] = convert(baseFrame, from: headerContainer)
+            right -= btnSize + spacing
+        }
+    }
+
+    var currentScopeLabel: String {
+        if let start = customStart {
+            let end = customEnd ?? start
+            return start == end ? model.dueLabel(start) : model.dueLabel(start) + " – " + model.dueLabel(end)
+        }
+        return model.text(TaskPanelState.scopeLabel(state.scope))
+    }
+
+    func rebuildFilterStripButtons() {
+        filterButtons.forEach { $0.removeFromSuperview() }
+        filterButtons.removeAll()
+
+        var filters = model.settings.filters
+        let planIndex = min(3, filters.count)
+        filters.insert(contentsOf: TaskPlanScope.allCases.map(\.rawValue), at: planIndex)
+
+        for id in filters {
+            let selected = customStart == nil && state.scope == id
+            let dist = TaskDateFilterMetrics.distance(of: id, selected: customStart == nil ? state.scope : nil, in: filters)
+            let btn = DraggableFilterButtonView(
+                id: id,
+                title: model.text(TaskPanelState.scopeLabel(id)),
+                selected: selected,
+                language: model.language,
+                distance: dist
+            ) { [weak self] in
+                guard let self else { return }
+                self.state.scope = id
+                self.customStart = nil
+                self.customEnd = nil
+                self.filterPresentation.selected()
+            }
+            filterStripDoc.addSubview(btn)
+            filterButtons.append(btn)
+        }
+        layoutFilterStrip(width: bounds.width)
+    }
+
+    func layoutFilterStrip(width: CGFloat) {
+        let stripRect = CGRect(
+            x: TaskRowMetrics.inset,
+            y: 0,
+            width: max(0, width - TaskRowMetrics.inset * 2),
+            height: TaskDateFilterMetrics.rowHeight
+        )
+        filterStripGlass.frame = stripRect
+        filterStripGlass.updateAppearance()
+        filterStripScroll.frame = stripRect
+        filterStripHoverView.frame = stripRect
+        DateFilterEdgeMask.updateGradientLayer(filterStripMaskLayer, width: stripRect.width, height: stripRect.height)
+
+        var x = DateFilterEdgeMask.contentInset
+        for btn in filterButtons {
+            let bw = btn.intrinsicContentSize.width
+            btn.frame = CGRect(x: x, y: 0, width: bw, height: TaskDateFilterMetrics.rowHeight)
+            x += bw + 16
+        }
+        let docW = max(stripRect.width, x - 16 + DateFilterEdgeMask.contentInset)
+        filterStripDoc.frame = CGRect(x: 0, y: 0, width: docW, height: TaskDateFilterMetrics.rowHeight)
+    }
+
+    func updateActiveFilterLine() {
+        let summary = state.filterSummary(in: model)
+        let count = state.todayAgenda(in: model)?.openCount
+        activeFilterLabel.title = summary ?? ""
+        activeFilterLabel.language = model.language
+        activeFilterLineView.setAccessibilityHidden(summary == nil)
+        if let count {
+            todayCountLabel.isHidden = false
+            todayCountLabel.title = "\(count)"
+            todayCountLabel.language = model.language
+            let label = model.todayCountLabel(count)
+            todayCountLabel.toolTip = label
+            todayCountLabel.setAccessibilityLabel(label)
+        } else {
+            todayCountLabel.isHidden = true
+        }
+        layoutActiveFilterLine()
+    }
+
+    func layoutActiveFilterLine() {
+        let w = activeFilterLineView.bounds.width
+        var right = w - 16
+        if !todayCountLabel.isHidden {
+            let cw = ceil(todayCountLabel.intrinsicContentSize.width)
+            todayCountLabel.frame = CGRect(x: right - cw, y: 0, width: cw, height: 22)
+            right -= cw + 5
+        }
+        activeFilterLabel.frame = CGRect(x: 16, y: 0, width: max(0, right - 16), height: 22)
+    }
+
+    func rebuildTagBar() {
+        tagBarView.subviews.forEach { $0.removeFromSuperview() }
+        let tags = model.tagCounts.filter { $0.open > 0 }
+        guard !tags.isEmpty else { return }
+
+        for tag in tags {
+            let active = state.activeTag == tag.tag
+            let btn = DotistPlainButton()
+            btn.title = ""
+            let lbl = OpticalTextView(
+                title: "#" + tag.tag,
+                size: 12,
+                weight: active ? .medium : .regular,
+                language: model.language,
+                color: active ? DotistDesign.ink : DotistDesign.faint
+            )
+            lbl.autoresizingMask = [.width, .height]
+            btn.addSubview(lbl)
+            btn.onAction = { [weak self] in
+                guard let self else { return }
+                self.state.activeTag = self.state.activeTag == tag.tag ? nil : tag.tag
+            }
+            btn.setAccessibilityLabel("#" + tag.tag)
+            btn.frame = CGRect(x: 0, y: 0, width: ceil(lbl.intrinsicContentSize.width), height: 24)
+            tagBarView.addSubview(btn)
+        }
+
+        let manageBtn = DotistPlainButton()
+        manageBtn.title = ""
+        let manageLbl = OpticalTextView(title: model.text("管理…"), size: 12, language: model.language, color: DotistDesign.faint)
+        manageLbl.autoresizingMask = [.width, .height]
+        manageBtn.addSubview(manageLbl)
+        manageBtn.onAction = { [weak self] in self?.manageTags = true }
+        manageBtn.setAccessibilityLabel(model.text("管理…"))
+        manageBtn.identifier = NSUserInterfaceItemIdentifier("tagbar-manage")
+        manageBtn.frame = CGRect(x: 0, y: 0, width: ceil(manageLbl.intrinsicContentSize.width), height: 24)
+        tagBarView.addSubview(manageBtn)
+        layoutTagBar()
+    }
+
+    func layoutTagBar() {
+        let w = tagBarView.bounds.width
+        guard w > 0 else { return }
+        var x: CGFloat = 16
+        for view in tagBarView.subviews {
+            if view.identifier?.rawValue == "tagbar-manage" {
+                view.frame = CGRect(x: w - 16 - view.frame.width, y: 0, width: view.frame.width, height: 24)
+            } else {
+                view.frame = CGRect(x: x, y: 0, width: view.frame.width, height: 24)
+                x += view.frame.width + 14
+            }
+        }
+    }
+
+    func colorLabel(_ color: DotistGroupColor) -> String {
+        switch color {
+        case .none: return "无颜色"
+        case .red: return "红色"
+        case .orange: return "橙色"
+        case .yellow: return "黄色"
+        case .green: return "绿色"
+        case .teal: return "青色"
+        case .blue: return "蓝色"
+        case .purple: return "紫色"
+        case .pink: return "粉色"
+        }
+    }
+
+    func buildGroupColorSubmenu(groupID: String) -> NSMenu {
+        let menu = NSMenu()
+        let current = model.groups.first { $0.id == groupID }.map { DotistGroupColor(rawValue: $0.color) } ?? .none
+        for color in DotistGroupColor.allCases {
+            let item = NSMenuItem(title: model.text(colorLabel(color)), action: #selector(handleGroupColorMenu(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = (groupID, color)
+            item.state = current == color ? .on : .off
+            menu.addItem(item)
+        }
+        return menu
+    }
+
+    @objc private func handleGroupColorMenu(_ sender: NSMenuItem) {
+        guard let (groupID, color) = sender.representedObject as? (String, DotistGroupColor) else { return }
+        model.setGroupColor(groupID, color)
+    }
+
+    func toggleGroupCollapsed(_ id: String) {
+        leaveInputs()
+        state.setGroupCollapsed(!state.collapsedGroups.contains(id), id: id)
+    }
 }
 
-private struct CollapseToolbarButtonStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .background {
-                RoundedRectangle(cornerRadius: 7)
-                    .fill(DotistDesign.accent.opacity(configuration.isPressed ? 0.22 : 0))
-                    .allowsHitTesting(false)
+/// Pure AppKit toolbar icon / color swatch button with optional ⌘-drag reordering.
+@MainActor
+final class ToolbarIconButton: DotistPlainButton {
+    let item: ToolbarItem?
+    var isInteractable = true
+    var onCommandDragBegin: (() -> Void)?
+    var onCommandDragChange: ((CGFloat) -> Void)?
+    var onCommandDragEnd: (() -> Void)?
+
+    var symbolName: String {
+        didSet {
+            symbolView.symbolName = symbolName
+            symbolView.isHidden = swatchColor != nil
+        }
+    }
+    var iconColor: NSColor = DotistDesign.muted {
+        didSet { symbolView.tintColor = iconColor }
+    }
+    var swatchColor: DotistGroupColor? {
+        didSet {
+            symbolView.isHidden = swatchColor != nil
+            needsDisplay = true
+        }
+    }
+
+    private let symbolView: OpticalSymbolView
+    private var dragStartX: CGFloat?
+    private var isDraggingToolbar = false
+
+    init(item: ToolbarItem?, symbol: String, label: String, isCollapse: Bool) {
+        self.item = item
+        self.symbolName = symbol
+        self.symbolView = OpticalSymbolView(name: symbol, size: 14, weight: .regular, color: DotistDesign.muted)
+        super.init(frame: NSRect(x: 0, y: 0, width: 28, height: 28))
+        self.title = ""
+        if isCollapse {
+            pressedBackground = DotistDesign.accent.withAlphaComponent(0.22)
+            pressedCornerRadius = 7
+        }
+        symbolView.autoresizingMask = [.width, .height]
+        symbolView.frame = bounds
+        addSubview(symbolView)
+        toolTip = label
+        setAccessibilityLabel(label)
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        guard isInteractable else { return nil }
+        return super.hitTest(point)
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        guard isInteractable else { return }
+        if item != nil && item != .collapse && event.modifierFlags.contains(.command) {
+            dragStartX = event.locationInWindow.x
+            isDraggingToolbar = false
+            return
+        }
+        super.mouseDown(with: event)
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard let startX = dragStartX else { return }
+        let dx = event.locationInWindow.x - startX
+        if !isDraggingToolbar && abs(dx) >= 3 {
+            isDraggingToolbar = true
+            onCommandDragBegin?()
+        }
+        if isDraggingToolbar {
+            onCommandDragChange?(dx)
+        }
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        if dragStartX != nil {
+            dragStartX = nil
+            if isDraggingToolbar {
+                isDraggingToolbar = false
+                onCommandDragEnd?()
+            } else {
+                onAction?()
             }
-            .animation(nil, value: configuration.isPressed)
+            return
+        }
+        super.mouseUp(with: event)
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        super.draw(dirtyRect)
+        guard let swatch = swatchColor, let ctx = NSGraphicsContext.current?.cgContext else { return }
+        let circle = CGRect(x: (bounds.width - 14) / 2, y: (bounds.height - 14) / 2, width: 14, height: 14)
+        if swatch == .none {
+            ctx.setStrokeColor(DotistDesign.resolve(DotistDesign.faint, in: effectiveAppearance))
+            ctx.setLineWidth(1)
+            ctx.strokeEllipse(in: circle.insetBy(dx: 0.5, dy: 0.5))
+        } else {
+            ctx.setFillColor(DotistDesign.resolve(DotistTheme.swatch(swatch), in: effectiveAppearance))
+            ctx.fillEllipse(in: circle)
+        }
     }
 }

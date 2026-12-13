@@ -1,23 +1,46 @@
 import AppKit
-import SwiftUI
+import Combine
+import QuartzCore
 
-/// Mask only the scrolling ink, before applying the glass shell. A clear band
-/// keeps even antialiased glyph pixels away from the outline at either edge.
-struct DateFilterEdgeMask: View {
+/// Mask only the scrolling ink, before applying the glass shell.
+enum DateFilterEdgeMask {
     static let safeBand: CGFloat = 4
     static let fadeWidth: CGFloat = 20
     static let contentInset: CGFloat = safeBand + fadeWidth
 
-    var body: some View {
-        GeometryReader { geometry in
-            let width = max(1, geometry.size.width)
-            let clear = min(0.5, Self.safeBand / width)
-            let solid = min(0.5, Self.contentInset / width)
-            LinearGradient(stops: [
-                .init(color: .clear, location: 0), .init(color: .clear, location: clear),
-                .init(color: .black, location: solid), .init(color: .black, location: 1 - solid),
-                .init(color: .clear, location: 1 - clear), .init(color: .clear, location: 1)
-            ], startPoint: .leading, endPoint: .trailing)
+    static func makeGradientLayer(width: CGFloat, height: CGFloat) -> CAGradientLayer {
+        let layer = CAGradientLayer()
+        layer.frame = CGRect(x: 0, y: 0, width: width, height: height)
+        layer.startPoint = CGPoint(x: 0, y: 0.5)
+        layer.endPoint = CGPoint(x: 1, y: 0.5)
+        updateGradientLayer(layer, width: width, height: height)
+        return layer
+    }
+
+    static func updateGradientLayer(_ layer: CAGradientLayer, width: CGFloat, height: CGFloat) {
+        let w = max(1, width)
+        let clear = Double(min(0.5, safeBand / w))
+        let solid = Double(min(0.5, contentInset / w))
+        DotistMotion.disableActions {
+            layer.frame = CGRect(x: 0, y: 0, width: width, height: height)
+            layer.startPoint = CGPoint(x: 0, y: 0.5)
+            layer.endPoint = CGPoint(x: 1, y: 0.5)
+            layer.colors = [
+                NSColor.clear.cgColor,
+                NSColor.clear.cgColor,
+                NSColor.black.cgColor,
+                NSColor.black.cgColor,
+                NSColor.clear.cgColor,
+                NSColor.clear.cgColor
+            ]
+            layer.locations = [
+                0,
+                NSNumber(value: clear),
+                NSNumber(value: solid),
+                NSNumber(value: 1 - solid),
+                NSNumber(value: 1 - clear),
+                1
+            ]
         }
     }
 }
@@ -40,10 +63,7 @@ final class DateFilterPresentation: ObservableObject {
         if isOpen { dismiss() }
         else { isOpen = true; restartTimeout() }
     }
-    func selected() {
-        // Selection leaves the exit (or opening fallback) deadline untouched.
-        // In particular it must never create a deadline while hovered.
-    }
+    func selected() {}
     func hoverChanged(_ inside: Bool) {
         guard isHovered != inside else { return }
         isHovered = inside
@@ -56,8 +76,6 @@ final class DateFilterPresentation: ObservableObject {
     }
     func contentClicked() {
         let request = generation
-        // A local monitor runs before the native mouse-up target. Even with
-        // Reduce Motion, let that event finish before changing its layout.
         DispatchQueue.main.async { [weak self] in
             guard let self, self.generation == request else { return }
             self.dismiss()
@@ -79,46 +97,48 @@ final class DateFilterPresentation: ObservableObject {
     }
 }
 
-/// Native tracking also samples after layout: an expanding strip can arrive
-/// under a stationary pointer without receiving a mouse-entered event.
-struct DateFilterHoverObserver: NSViewRepresentable {
-    let enabled: Bool
-    let changed: (Bool) -> Void
-    func makeNSView(context: Context) -> DateFilterHoverView {
-        let view = DateFilterHoverView(); view.updateTrackingAreas(); return view
-    }
-    func updateNSView(_ view: DateFilterHoverView, context: Context) {
-        view.enabled = enabled
-        view.changed = changed
-        view.sampleAfterLayout()
-    }
-    static func dismantleNSView(_ view: DateFilterHoverView, coordinator: ()) { view.stop() }
-}
-
+/// Native pointer tracking view that also samples after layout.
 final class DateFilterHoverView: NSView {
-    var enabled = false
+    var enabled = false {
+        didSet {
+            if enabled && tracking == nil { updateTrackingAreas() }
+            sampleAfterLayout()
+        }
+    }
     var changed: (Bool) -> Void = { _ in }
-    // Per-instance seam for unordered native fixtures. Production reads only
-    // this window's native pointer position; it never synthesizes input.
     var pointerInWindow: ((NSWindow) -> CGPoint?) = { window in
         window.isVisible ? window.mouseLocationOutsideOfEventStream : nil
     }
     private var tracking: NSTrackingArea?
     private var sampleGeneration = UUID()
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        updateTrackingAreas()
+    }
+
+    required init?(coder: NSCoder) { nil }
+
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
     override func viewDidMoveToWindow() { super.viewDidMoveToWindow(); sampleAfterLayout() }
     override func layout() { super.layout(); sampleAfterLayout() }
+
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
         if let tracking { removeTrackingArea(tracking) }
-        let area = NSTrackingArea(rect: .zero,
+        let area = NSTrackingArea(
+            rect: .zero,
             options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect, .enabledDuringMouseDrag],
-            owner: self, userInfo: nil)
+            owner: self,
+            userInfo: nil
+        )
         addTrackingArea(area); tracking = area
         sampleAfterLayout()
     }
+
     override func mouseEntered(with event: NSEvent) { samplePointer() }
     override func mouseExited(with event: NSEvent) { publish(false) }
+
     func sampleAfterLayout() {
         let request = UUID(); sampleGeneration = request
         DispatchQueue.main.async { [weak self] in
@@ -126,15 +146,16 @@ final class DateFilterHoverView: NSView {
             self.samplePointer()
         }
     }
+
     func samplePointer() {
         guard enabled, !isHiddenOrHasHiddenAncestor, let window,
               let point = pointerInWindow(window) else { publish(false); return }
         let local = convert(point, from: nil)
         publish(bounds.contains(local) && visibleRect.contains(local))
     }
-    private func publish(_ value: Bool) {
-        changed(value)
-    }
+
+    private func publish(_ value: Bool) { changed(value) }
+
     func stop() {
         sampleGeneration = UUID()
         if let tracking { removeTrackingArea(tracking) }; tracking = nil
@@ -142,65 +163,37 @@ final class DateFilterHoverView: NSView {
     }
 }
 
-/// A permanent layout identity lets an opening reverse an unfinished return.
-/// Its real height moves all following content; the window and composer stay put.
-struct DateFilterPushdown<Content: View>: View {
-    let isOpen: Bool
-    @ViewBuilder let content: () -> Content
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @StateObject private var motion: DateFilterSelectionMotion
-
-    init(isOpen: Bool, @ViewBuilder content: @escaping () -> Content) {
-        self.isOpen = isOpen; self.content = content
-        _motion = StateObject(wrappedValue: DateFilterSelectionMotion(selected: isOpen))
-    }
-    var body: some View {
-        content()
-            .frame(height: TaskDateFilterMetrics.rowHeight)
-            .frame(height: TaskDateFilterMetrics.rowHeight * motion.fraction, alignment: .top)
-            .clipped().opacity(Double(motion.fraction))
-            .allowsHitTesting(isOpen).accessibilityHidden(!isOpen)
-            .onAppear { motion.appear(selected: isOpen) }
-            .onChange(of: isOpen) { _, value in motion.setSelected(value, reduceMotion: DateFilterSelectionMotion.environmentReduceMotion(reduceMotion)) }
-            .onChange(of: reduceMotion) { _, _ in motion.setSelected(isOpen, reduceMotion: DateFilterSelectionMotion.environmentReduceMotion(reduceMotion)) }
-            .onDisappear { motion.stop() }
-    }
-}
-
-/// Observe clicks in only the below-filter content. A background with no hit
-/// target leaves native controls, editors, scrolling, and task gestures in charge.
-/// Dismiss on release so the original press cannot move its own target away.
-struct DateFilterContentClickObserver: NSViewRepresentable {
-    let enabled: Bool
-    let dismiss: () -> Void
-    func makeCoordinator() -> Coordinator { Coordinator() }
-    func makeNSView(context: Context) -> DateFilterContentClickView {
-        let view = DateFilterContentClickView()
-        context.coordinator.monitor = NSEvent.addLocalMonitorForEvents(
-            matching: [.leftMouseDown, .leftMouseUp, .rightMouseDown, .rightMouseUp, .otherMouseDown, .otherMouseUp]
-        ) { [weak view] event in
-            view?.observe(event, from: event.window) ?? event
-        }
-        return view
-    }
-    func updateNSView(_ view: DateFilterContentClickView, context: Context) {
-        view.enabled = enabled
-        view.dismiss = dismiss
-    }
-    func sizeThatFits(_ proposal: ProposedViewSize, nsView: DateFilterContentClickView, context: Context) -> CGSize? {
-        CGSize(width: proposal.width ?? 0, height: proposal.height ?? 0)
-    }
-    static func dismantleNSView(_ view: DateFilterContentClickView, coordinator: Coordinator) {
-        if let monitor = coordinator.monitor { NSEvent.removeMonitor(monitor) }
-    }
-    final class Coordinator { var monitor: Any? }
-}
-
+/// Observe clicks in below-filter content to dismiss the filter strip on mouse-up.
 final class DateFilterContentClickView: NSView {
     var enabled = false { didSet { if !enabled { pressedButton = nil } } }
     var dismiss: () -> Void = {}
     private var pressedButton: Int?
+    private var monitor: Any?
+
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window != nil && monitor == nil {
+            monitor = NSEvent.addLocalMonitorForEvents(
+                matching: [.leftMouseDown, .leftMouseUp, .rightMouseDown, .rightMouseUp, .otherMouseDown, .otherMouseUp]
+            ) { [weak self] event in
+                self?.observe(event, from: event.window) ?? event
+            }
+        } else if window == nil {
+            stop()
+        }
+    }
+
+    func stop() {
+        if let monitor { NSEvent.removeMonitor(monitor) }
+        monitor = nil
+        pressedButton = nil
+    }
+
+    deinit {
+        if let monitor { NSEvent.removeMonitor(monitor) }
+    }
 
     func observe(_ event: NSEvent, from eventWindow: NSWindow?) -> NSEvent {
         guard enabled, let window, eventWindow === window else { return event }
@@ -219,8 +212,7 @@ final class DateFilterContentClickView: NSView {
     }
 }
 
-/// Use the same bounded ease-out timing as the toolbar. A run-loop clock keeps
-/// native offscreen hosting and interrupted selections on the same drawing path.
+/// Bounded ease-out motion clock for date filter pushdown and label selection scale/weight crossfade.
 @MainActor
 final class DateFilterSelectionMotion: ObservableObject {
     static let duration = 0.16
@@ -233,8 +225,6 @@ final class DateFilterSelectionMotion: ObservableObject {
         let target: CGFloat
     }
     static var trace: ((Sample) -> Void)?
-    // Tests deliver the very same Timer callback explicitly instead of assuming
-    // a wall-clock sleep delivered a logical-time sample. Release uses RunLoop.
     static var installTimer: ((Timer) -> Void)?
     static var testEnvironmentReduceMotion: Bool?
     private func record(_ event: String, target: CGFloat) {
@@ -242,16 +232,20 @@ final class DateFilterSelectionMotion: ObservableObject {
                            fraction: fraction, target: target))
     }
     #endif
+
     @Published private(set) var fraction: CGFloat
+    var onFractionChanged: ((CGFloat) -> Void)?
     private var timer: Timer?
 
     init(selected: Bool) { fraction = selected ? 1 : 0 }
+
     static func environmentReduceMotion(_ value: Bool) -> Bool {
         #if DEBUG
         if let testEnvironmentReduceMotion { return testEnvironmentReduceMotion }
         #endif
         return value
     }
+
     func appear(selected: Bool) {
         stop()
         publish(selected ? 1 : 0)
@@ -259,9 +253,11 @@ final class DateFilterSelectionMotion: ObservableObject {
         record("appear", target: selected ? 1 : 0)
         #endif
     }
-    static func animation(reduceMotion: Bool) -> Animation? {
-        (environmentReduceMotion(reduceMotion) || LayoutMotionInputs.shouldReduceMotion(false)) ? nil : .easeOut(duration: duration)
+
+    static func animationDuration(reduceMotion: Bool) -> TimeInterval? {
+        (environmentReduceMotion(reduceMotion) || LayoutMotionInputs.shouldReduceMotion(false)) ? nil : duration
     }
+
     func setSelected(_ selected: Bool, reduceMotion: Bool) {
         stop()
         let target: CGFloat = selected ? 1 : 0
@@ -295,45 +291,74 @@ final class DateFilterSelectionMotion: ObservableObject {
         #endif
         RunLoop.main.add(clock, forMode: .common)
     }
+
     private func publish(_ value: CGFloat) {
-        var transaction = Transaction()
-        transaction.animation = nil
-        withTransaction(transaction) { fraction = value }
+        fraction = value
+        onFractionChanged?(value)
     }
+
     func stop() { timer?.invalidate(); timer = nil }
     deinit { timer?.invalidate() }
 }
 
-/// Calibrate the two resting fonts once. Scale both around their corrected ink
-/// center and crossfade weight, rather than replacing font/baseline attributes
-/// during a selection. The enclosing button owns the unchanged hit rectangle.
-struct DateFilterInkLabel: View {
-    let title: String
-    let language: String
-    let fraction: CGFloat
-    let regularColor: Color
-    let selectedColor: Color
-    let regularOpacity: Double
-    let feedbackAnimation: Animation?
+/// Pure AppKit crossfading/scaling optical label for date filter items.
+@MainActor
+final class DateFilterInkLabelView: FlippedView {
+    private let regularLabel = OpticalTextView(title: "", size: 14, weight: .regular, language: "en", color: DotistDesign.faint)
+    private let selectedLabel = OpticalTextView(title: "", size: 17, weight: .medium, language: "en", color: DotistDesign.ink)
 
-    var body: some View {
-        let size = 14 + 3 * fraction
-        ZStack {
-            OpticalText(title: title, size: 14, weight: .regular, language: language)
-                .foregroundColor(regularColor).opacity(regularOpacity)
-                .animation(feedbackAnimation, value: regularColor)
-                .animation(feedbackAnimation, value: regularOpacity)
-                .fixedSize()
-                .scaleEffect(size / 14)
-                .opacity(1 - fraction)
-            OpticalText(title: title, size: 17, weight: .medium, language: language)
-                .foregroundColor(selectedColor)
-                .animation(feedbackAnimation, value: selectedColor)
-                .fixedSize()
-                .scaleEffect(size / 17)
-                .opacity(fraction)
+    var title: String = "" { didSet { regularLabel.title = title; selectedLabel.title = title; needsLayout = true } }
+    var language: String = "en" { didSet { regularLabel.language = language; selectedLabel.language = language; needsLayout = true } }
+    var fraction: CGFloat = 0 { didSet { updateScaleAndOpacity() } }
+    var regularColor: NSColor = DotistDesign.faint { didSet { regularLabel.textColor = regularColor } }
+    var selectedColor: NSColor = DotistDesign.ink { didSet { selectedLabel.textColor = selectedColor } }
+    var regularOpacity: CGFloat = 1 { didSet { updateScaleAndOpacity() } }
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        regularLabel.wantsLayer = true
+        selectedLabel.wantsLayer = true
+        regularLabel.alignment = .center
+        selectedLabel.alignment = .center
+        addSubview(regularLabel)
+        addSubview(selectedLabel)
+    }
+
+    required init?(coder: NSCoder) { nil }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func layout() {
+        super.layout()
+        regularLabel.frame = bounds
+        selectedLabel.frame = bounds
+        updateScaleAndOpacity()
+    }
+
+    private func updateScaleAndOpacity() {
+        let f = min(1, max(0, fraction))
+        let size = 14 + 3 * f
+        let regScale = size / 14
+        let selScale = size / 17
+        let cx = bounds.midX, cy = bounds.midY
+
+        DotistMotion.disableActions {
+            if let rl = regularLabel.layer {
+                var t = CATransform3DIdentity
+                t = CATransform3DTranslate(t, cx, cy, 0)
+                t = CATransform3DScale(t, regScale, regScale, 1)
+                t = CATransform3DTranslate(t, -cx, -cy, 0)
+                rl.transform = t
+                rl.opacity = Float((1 - f) * regularOpacity)
+            }
+            if let sl = selectedLabel.layer {
+                var t = CATransform3DIdentity
+                t = CATransform3DTranslate(t, cx, cy, 0)
+                t = CATransform3DScale(t, selScale, selScale, 1)
+                t = CATransform3DTranslate(t, -cx, -cy, 0)
+                sl.transform = t
+                sl.opacity = Float(f)
+            }
         }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(Text(title))
     }
 }

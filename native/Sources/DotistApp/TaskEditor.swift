@@ -1,158 +1,205 @@
 import AppKit
-import SwiftUI
 
-struct TaskEditor: NSViewRepresentable {
-    @Binding var text: String
-    @Binding var height: CGFloat
-    let font: NSFont
-    let label: String
-    var minRowHeight: CGFloat = 32
-    var initialClickWindowPoint: CGPoint? = nil
-    var restrictHitTestToText: Bool = false
-    var onCaretMove: (() -> Void)? = nil
-    let commit: () -> Void
-    let cancel: () -> Void
-    let indent: (Bool) -> Void
-    let blur: () -> Void
+/// Pure AppKit inline task editor hosting TaskEditorScrollView + TaskTextView.
+@MainActor
+final class TaskEditorView: FlippedView, NSTextViewDelegate, NSLayoutManagerDelegate {
+    let scrollView = TaskEditorScrollView()
+    let textView: TaskTextView
 
-    func makeCoordinator() -> Coordinator { Coordinator(self) }
-    func makeNSView(context: Context) -> NSScrollView {
-        let scroll = TaskEditorScrollView()
-        scroll.drawsBackground = false
-        scroll.borderType = .noBorder
-        scroll.hasVerticalScroller = false
-        let initialInset = max(0, (minRowHeight - 20) / 2)
-        let editor = TaskTextView(frame: NSRect(x: 0, y: 0, width: 120, height: minRowHeight))
-        editor.restrictHitTestToText = restrictHitTestToText
-        editor.delegate = context.coordinator
-        editor.layoutManager?.delegate = context.coordinator
-        editor.drawsBackground = false
-        editor.isRichText = false
-        editor.importsGraphics = false
-        editor.isVerticallyResizable = true
-        editor.isHorizontallyResizable = false
-        editor.textContainerInset = NSSize(width: 0, height: initialInset)
-        editor.textContainer?.lineFragmentPadding = 0
-        editor.textContainer?.widthTracksTextView = true
-        editor.font = font
-        editor.opticalSample = text.components(separatedBy: .newlines).first.flatMap { $0.isEmpty ? nil : $0 } ?? "中文任务"
+    var text: String {
+        get { textView.string }
+        set {
+            if textView.string != newValue && !textView.hasMarkedText() {
+                suppressNextSelectionEvent = true
+                textView.string = newValue
+                syncSelection()
+                measure()
+            }
+        }
+    }
+
+    var font: NSFont {
+        didSet {
+            textView.font = font
+            let paragraph = textView.defaultParagraphStyle ?? Self.makeParagraphStyle()
+            textView.typingAttributes = [.font: font, .paragraphStyle: paragraph, .foregroundColor: DotistDesign.ink]
+            measure()
+        }
+    }
+
+    var minRowHeight: CGFloat = 32 { didSet { measure() } }
+    var restrictHitTestToText: Bool = false { didSet { textView.restrictHitTestToText = restrictHitTestToText } }
+    var onTextChange: ((String) -> Void)?
+    var onHeightChange: ((CGFloat) -> Void)?
+    var onCaretMove: (() -> Void)?
+    var onCommit: (() -> Void)? { didSet { textView.commit = { [weak self] in self?.onCommit?() } } }
+    var onCancel: (() -> Void)? { didSet { textView.cancel = { [weak self] in self?.onCancel?() } } }
+    var onIndent: ((Bool) -> Void)? { didSet { textView.indent = { [weak self] rev in self?.onIndent?(rev) } } }
+    var onBlur: (() -> Void)? { didSet { textView.blur = { [weak self] in self?.onBlur?() } } }
+
+    private(set) var measuredHeight: CGFloat = 32
+    private var lastText: String = ""
+    private var lastSelectedRange = NSRange(location: NSNotFound, length: 0)
+    private var suppressNextSelectionEvent = false
+
+    private static func makeParagraphStyle() -> NSMutableParagraphStyle {
         let paragraph = NSMutableParagraphStyle()
         paragraph.minimumLineHeight = 20
         paragraph.maximumLineHeight = 20
-        editor.defaultParagraphStyle = paragraph
-        editor.typingAttributes = [.font: font, .paragraphStyle: paragraph]
-        editor.insertionPointColor = NSColor(DotistDesign.accent)
-        editor.textColor = NSColor(DotistDesign.ink)
-        editor.string = text
-        context.coordinator.syncSelection(editor)
-        editor.commit = commit
-        editor.cancel = cancel
-        editor.indent = indent
-        editor.blur = blur
-        editor.setAccessibilityLabel(label)
-        scroll.documentView = editor
-        let clickPoint = initialClickWindowPoint
-        DispatchQueue.main.async {
-            scroll.layoutSubtreeIfNeeded()
-            editor.window?.makeFirstResponder(editor)
-            context.coordinator.measure(editor)
-            if let clickPoint, editor.window != nil {
-                let local = editor.convert(clickPoint, from: nil)
-                if editor.bounds.insetBy(dx: -4, dy: -4).contains(local) {
-                    let index = editor.characterIndexForInsertion(at: local)
-                    context.coordinator.suppressNextSelectionEvent = true
-                    editor.setSelectedRange(NSRange(location: index, length: 0))
+        return paragraph
+    }
+
+    init(
+        text: String,
+        font: NSFont,
+        label: String,
+        minRowHeight: CGFloat = 32,
+        restrictHitTestToText: Bool = false
+    ) {
+        self.font = font
+        self.minRowHeight = minRowHeight
+        self.measuredHeight = minRowHeight
+        self.restrictHitTestToText = restrictHitTestToText
+        let initialInset = max(0, (minRowHeight - 20) / 2)
+        self.textView = TaskTextView(frame: NSRect(x: 0, y: 0, width: 120, height: minRowHeight))
+        super.init(frame: NSRect(x: 0, y: 0, width: 120, height: minRowHeight))
+
+        scrollView.drawsBackground = false
+        scrollView.borderType = .noBorder
+        scrollView.hasVerticalScroller = false
+        scrollView.autoresizingMask = [.width, .height]
+
+        textView.restrictHitTestToText = restrictHitTestToText
+        textView.delegate = self
+        textView.layoutManager?.delegate = self
+        textView.drawsBackground = false
+        textView.isRichText = false
+        textView.importsGraphics = false
+        textView.isVerticallyResizable = true
+        textView.isHorizontallyResizable = false
+        textView.textContainerInset = NSSize(width: 0, height: initialInset)
+        textView.textContainer?.lineFragmentPadding = 0
+        textView.textContainer?.widthTracksTextView = true
+        textView.font = font
+        textView.opticalSample = text.components(separatedBy: .newlines).first.flatMap { $0.isEmpty ? nil : $0 } ?? "中文任务"
+        let paragraph = Self.makeParagraphStyle()
+        textView.defaultParagraphStyle = paragraph
+        textView.typingAttributes = [.font: font, .paragraphStyle: paragraph, .foregroundColor: DotistDesign.ink]
+        textView.insertionPointColor = DotistDesign.accent
+        textView.textColor = DotistDesign.ink
+        textView.string = text
+        textView.allowsUndo = true
+        textView.setAccessibilityLabel(label)
+
+        scrollView.documentView = textView
+        addSubview(scrollView)
+        syncSelection()
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    func focus(atWindowPoint clickPoint: CGPoint? = nil) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self, let window = self.window else { return }
+            self.scrollView.layoutSubtreeIfNeeded()
+            window.makeFirstResponder(self.textView)
+            self.measure()
+            if let clickPoint {
+                let local = self.textView.convert(clickPoint, from: nil)
+                if self.textView.bounds.insetBy(dx: -4, dy: -4).contains(local) {
+                    let index = self.textView.characterIndexForInsertion(at: local)
+                    self.suppressNextSelectionEvent = true
+                    self.textView.setSelectedRange(NSRange(location: index, length: 0))
                 }
             }
-            context.coordinator.syncSelection(editor)
+            self.syncSelection()
         }
-        return scroll
     }
-    func updateNSView(_ scroll: NSScrollView, context: Context) {
-        context.coordinator.parent = self
-        guard let editor = scroll.documentView as? TaskTextView else { return }
-        editor.font = font
-        editor.restrictHitTestToText = restrictHitTestToText
-        editor.setAccessibilityLabel(label)
-        editor.commit = commit; editor.cancel = cancel; editor.indent = indent; editor.blur = blur
-        if editor.string != text && !editor.hasMarkedText() {
-            context.coordinator.suppressNextSelectionEvent = true
-            editor.string = text
-            context.coordinator.syncSelection(editor)
-        }
-        context.coordinator.measure(editor)
+
+    func detachCallbacks() {
+        textView.blur = {}; textView.commit = {}; textView.cancel = {}; textView.indent = { _ in }
+        textView.delegate = nil
     }
-    static func dismantleNSView(_ scroll: NSScrollView, coordinator: Coordinator) {
-        guard let editor = scroll.documentView as? TaskTextView else { return }
-        editor.blur = {}; editor.commit = {}; editor.cancel = {}; editor.indent = { _ in }
-        editor.delegate = nil
+
+    override func layout() {
+        super.layout()
+        scrollView.frame = bounds
+        if abs(textView.frame.width - bounds.width) > 0.5 {
+            textView.setFrameSize(NSSize(width: bounds.width, height: max(bounds.height, measuredHeight)))
+        }
+        measure()
     }
-    final class Coordinator: NSObject, NSTextViewDelegate, NSLayoutManagerDelegate {
-        func layoutManager(_ layoutManager: NSLayoutManager, shouldSetLineFragmentRect lineFragmentRect: UnsafeMutablePointer<NSRect>, lineFragmentUsedRect: UnsafeMutablePointer<NSRect>, baselineOffset: UnsafeMutablePointer<CGFloat>, in textContainer: NSTextContainer, forGlyphRange glyphRange: NSRange) -> Bool {
-            let rect = CGRect(x: 0, y: 0, width: lineFragmentRect.pointee.width, height: 20)
-            let editor = textContainer.textView as? TaskTextView
-            let scale = editor?.window?.backingScaleFactor ?? 1
-            let geometry = TextLineGeometry(font: parent.font, in: rect, sample: editor?.opticalSample ?? "中文任务")
-            // TextKit snaps fractional baselines upward when drawing. Round to
-            // the nearest device pixel first; otherwise Projects jumps one pixel
-            // at 1x even though its CoreText bounds are analytically centered.
-            baselineOffset.pointee = (geometry.baseline * scale).rounded() / scale
-            return true
+
+    private func syncSelection() {
+        lastText = textView.string
+        lastSelectedRange = textView.selectedRange()
+    }
+
+    func measure() {
+        guard let layout = textView.layoutManager, let container = textView.textContainer else { return }
+        layout.ensureLayout(for: container)
+        let contentHeight = max(20, ceil(layout.usedRect(for: container).height))
+        let inset = max(0, (minRowHeight - contentHeight) / 2)
+        if abs(textView.textContainerInset.height - inset) > 0.5 {
+            textView.textContainerInset = NSSize(width: 0, height: inset)
         }
-        var parent: TaskEditor
-        var lastText: String
-        var lastSelectedRange = NSRange(location: NSNotFound, length: 0)
-        var suppressNextSelectionEvent = false
-        init(_ parent: TaskEditor) {
-            self.parent = parent
-            self.lastText = parent.text
-        }
-        func syncSelection(_ editor: NSTextView) {
-            lastText = editor.string
-            lastSelectedRange = editor.selectedRange()
-        }
-        func textDidChange(_ notification: Notification) {
-            guard let editor = notification.object as? TaskTextView else { return }
-            lastText = editor.string
-            lastSelectedRange = editor.selectedRange()
-            parent.text = editor.string
-            measure(editor)
-            editor.invalidateTextCursorRects()
-        }
-        func textViewDidChangeSelection(_ notification: Notification) {
-            guard let editor = notification.object as? TaskTextView, !editor.hasMarkedText() else { return }
-            let range = editor.selectedRange()
-            if suppressNextSelectionEvent {
-                suppressNextSelectionEvent = false
-                lastText = editor.string
-                lastSelectedRange = range
-                return
-            }
-            // If text changed since the last observed selection, this caret shift is
-            // part of typing/editing rather than an explicit cursor reposition.
-            if editor.string != lastText {
-                lastText = editor.string
-                lastSelectedRange = range
-                return
-            }
-            if lastSelectedRange.location != NSNotFound && range != lastSelectedRange {
-                lastSelectedRange = range
-                parent.onCaretMove?()
-            } else {
-                lastSelectedRange = range
+        let measured = max(minRowHeight, contentHeight)
+        if abs(measuredHeight - measured) > 0.5 {
+            measuredHeight = measured
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.onHeightChange?(self.measuredHeight)
             }
         }
-        func measure(_ editor: NSTextView) {
-            guard let layout = editor.layoutManager, let container = editor.textContainer else { return }
-            layout.ensureLayout(for: container)
-            let contentHeight = max(20, ceil(layout.usedRect(for: container).height))
-            let inset = max(0, (parent.minRowHeight - contentHeight) / 2)
-            if abs(editor.textContainerInset.height - inset) > 0.5 {
-                editor.textContainerInset = NSSize(width: 0, height: inset)
-            }
-            let measured = max(parent.minRowHeight, contentHeight)
-            if abs(parent.height - measured) > 0.5 { DispatchQueue.main.async { self.parent.height = measured } }
-            (editor as? TaskTextView)?.invalidateTextCursorRects()
+        textView.invalidateTextCursorRects()
+    }
+
+    // MARK: - NSLayoutManagerDelegate
+
+    func layoutManager(
+        _ layoutManager: NSLayoutManager,
+        shouldSetLineFragmentRect lineFragmentRect: UnsafeMutablePointer<NSRect>,
+        lineFragmentUsedRect: UnsafeMutablePointer<NSRect>,
+        baselineOffset: UnsafeMutablePointer<CGFloat>,
+        in textContainer: NSTextContainer,
+        forGlyphRange glyphRange: NSRange
+    ) -> Bool {
+        let rect = CGRect(x: 0, y: 0, width: lineFragmentRect.pointee.width, height: 20)
+        let scale = textView.window?.backingScaleFactor ?? 1
+        let geometry = TextLineGeometry(font: font, in: rect, sample: textView.opticalSample)
+        baselineOffset.pointee = (geometry.baseline * scale).rounded() / scale
+        return true
+    }
+
+    // MARK: - NSTextViewDelegate
+
+    func textDidChange(_ notification: Notification) {
+        lastText = textView.string
+        lastSelectedRange = textView.selectedRange()
+        onTextChange?(textView.string)
+        measure()
+        textView.invalidateTextCursorRects()
+    }
+
+    func textViewDidChangeSelection(_ notification: Notification) {
+        guard !textView.hasMarkedText() else { return }
+        let range = textView.selectedRange()
+        if suppressNextSelectionEvent {
+            suppressNextSelectionEvent = false
+            lastText = textView.string
+            lastSelectedRange = range
+            return
+        }
+        if textView.string != lastText {
+            lastText = textView.string
+            lastSelectedRange = range
+            return
+        }
+        if lastSelectedRange.location != NSNotFound && range != lastSelectedRange {
+            lastSelectedRange = range
+            onCaretMove?()
+        } else {
+            lastSelectedRange = range
         }
     }
 }
@@ -207,8 +254,6 @@ final class TaskTextView: NSTextView {
         guard !lineRects.isEmpty else {
             return [CGRect(x: 0, y: 0, width: min(bounds.width, origin.x + Self.emptyTextHitWidth), height: bounds.height)]
         }
-        // Extend top of the first line and bottom of the last line across vertical
-        // textContainerInset so clicking directly above/below glyphs stays in text.
         lineRects[0].size.height += lineRects[0].origin.y
         lineRects[0].origin.y = 0
         let lastIndex = lineRects.count - 1
@@ -282,9 +327,8 @@ final class TaskTextView: NSTextView {
         if (event.keyCode == 36 || event.keyCode == 76) && !event.modifierFlags.contains(.shift) { commit(); return }
         super.keyDown(with: event)
     }
+
     override func resignFirstResponder() -> Bool {
-        // Capture this editor session's action. Reading self.blur on the next
-        // run loop can execute a new row's callback after representable reuse.
         let action = blur
         let result = super.resignFirstResponder()
         if result { DispatchQueue.main.async(execute: action) }

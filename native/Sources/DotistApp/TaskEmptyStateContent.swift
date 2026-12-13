@@ -1,35 +1,85 @@
 import AppKit
-import Combine
-import DotistCore
-import SwiftUI
+import QuartzCore
 
-struct TaskEmptyAddLabel: View {
-    var body: some View {
-        OpticalSymbol(name: "plus", size: 16)
-            .foregroundStyle(DotistDesign.faint)
-            .frame(width: 32, height: 32).contentShape(Rectangle())
+/// Pure AppKit empty-state block centered at 38% of the list viewport height.
+@MainActor
+final class TaskEmptyStateView: FlippedView {
+    private let titleLabel = OpticalTextView(title: "", size: 15, weight: .medium, language: "en", color: DotistDesign.ink)
+    private let hintLabel = OpticalTextView(title: "", size: 12, weight: .regular, language: "en", color: DotistDesign.faint)
+    let addButton = DotistPlainButton()
+    private let addIcon = OpticalSymbolView(name: "plus", size: 14, weight: .medium, color: DotistDesign.muted)
+
+    var minimumTop: CGFloat = 0 { didSet { needsLayout = true } }
+    var onAdd: (() -> Void)? {
+        didSet { addButton.onAction = onAdd }
     }
-}
+    private var showsHint = false
+    private var showsAdd = false
 
-/// Shared presentation keeps translated text constrained to the list width.
-struct TaskEmptyStateContent<AddRow: View>: View {
-    let title: String
-    let hint: String?
-    let language: String
-    @ViewBuilder var addRow: () -> AddRow
-    var body: some View {
-        VStack(spacing: 12) {
-            VStack(spacing: 8) {
-                OpticalText(title: title, size: 15, weight: .medium, language: language)
-                    .foregroundStyle(DotistDesign.ink).lineLimit(1).truncationMode(.tail)
-                    .accessibilityIdentifier("empty-state-title")
-                if let hint {
-                    OpticalText(title: hint, size: 12, language: language)
-                        .foregroundStyle(DotistDesign.faint).lineLimit(1).truncationMode(.tail)
-                        .accessibilityIdentifier("empty-state-hint")
-                }
-            }.frame(maxWidth: .infinity)
-            addRow()
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        titleLabel.alignment = .center
+        hintLabel.alignment = .center
+
+        addButton.wantsLayer = true
+        addButton.title = ""
+        addButton.layer?.cornerRadius = 6
+        addButton.layer?.cornerCurve = .continuous
+        addButton.setAccessibilityIdentifier("empty-state-add")
+        addButton.addSubview(addIcon)
+        addButton.onHoverChange = { [weak self] hovering in
+            guard let self else { return }
+            DotistMotion.animate(duration: 0.14) {
+                self.addButton.layer?.backgroundColor = hovering
+                    ? DotistDesign.resolve(DotistDesign.rule.withAlphaComponent(0.10), in: self.effectiveAppearance)
+                    : NSColor.clear.cgColor
+            }
+        }
+
+        addSubview(titleLabel)
+        addSubview(hintLabel)
+        addSubview(addButton)
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    func configure(title: String, hint: String?, allowsAdding: Bool, addAccessibilityLabel: String, language: String) {
+        titleLabel.title = title
+        titleLabel.language = language
+        showsHint = hint != nil
+        hintLabel.isHidden = !showsHint
+        hintLabel.title = hint ?? ""
+        hintLabel.language = language
+        showsAdd = allowsAdding
+        addButton.isHidden = !allowsAdding
+        addButton.setAccessibilityLabel(addAccessibilityLabel)
+        needsLayout = true
+    }
+
+    var contentHeight: CGFloat {
+        var h: CGFloat = 22
+        if showsHint { h += 6 + 18 }
+        if showsAdd { h += 12 + 32 }
+        return h
+    }
+
+    override func layout() {
+        super.layout()
+        let contentH = contentHeight
+        var y = TaskEmptyStateLayout.top(height: bounds.height, contentHeight: contentH, minimumTop: minimumTop)
+        let insetX: CGFloat = 12
+        let w = max(0, bounds.width - insetX * 2)
+        titleLabel.frame = CGRect(x: insetX, y: y, width: w, height: 22)
+        y += 22
+        if showsHint {
+            y += 6
+            hintLabel.frame = CGRect(x: insetX, y: y, width: w, height: 18)
+            y += 18
+        }
+        if showsAdd {
+            y += 12
+            addButton.frame = CGRect(x: (bounds.width - 32) / 2, y: y, width: 32, height: 32)
+            addIcon.frame = addButton.bounds
         }
     }
 }

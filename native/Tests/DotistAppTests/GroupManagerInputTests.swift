@@ -1,6 +1,5 @@
 import AppKit
 import DotistCore
-import SwiftUI
 import XCTest
 @testable import DotistApp
 
@@ -29,13 +28,10 @@ final class GroupManagerInputTests: XCTestCase {
         )
         defer { window.close() }
 
-        let hosting = DotistHostingView(
-            rootView: GroupManager(model: model, close: {}, tags: {})
-                .frame(width: 364, height: 520)
-        )
-        hosting.frame = NSRect(x: 0, y: 0, width: 364, height: 520)
-        window.contentView = hosting
-        hosting.layoutSubtreeIfNeeded()
+        let manager = GroupManagerView(model: model, close: {}, tags: {})
+        manager.frame = NSRect(x: 0, y: 0, width: 364, height: 520)
+        window.contentView = manager
+        manager.layoutSubtreeIfNeeded()
         try await pump()
 
         func findAddField(in view: NSView) -> ComposerTextField? {
@@ -49,7 +45,7 @@ final class GroupManagerInputTests: XCTestCase {
             return nil
         }
 
-        let field = try XCTUnwrap(findAddField(in: hosting))
+        let field = try XCTUnwrap(findAddField(in: manager))
         XCTAssertTrue(window.makeFirstResponder(field))
         try await pump(40)
 

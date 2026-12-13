@@ -1,7 +1,6 @@
 import AppKit
 import QuartzCore
 import DotistCore
-import SwiftUI
 import Combine
 import XCTest
 @testable import DotistApp
@@ -21,7 +20,7 @@ final class PanelFrameQuantizationTests: XCTestCase {
         return (PanelMotion(model: model, panel: panel, size: frame.size, title: { "Synthetic inset regression" },
                             environment: input.environment), panel, input)
     }
-    private func surfaceBounds(frame: NSRect, inset: EdgeInsets) -> NSRect {
+    private func surfaceBounds(frame: NSRect, inset: DotistEdgeInsets) -> NSRect {
         NSRect(x: frame.minX + inset.leading, y: frame.minY + inset.bottom,
                width: frame.width - inset.leading - inset.trailing, height: frame.height - inset.top - inset.bottom)
     }
@@ -140,13 +139,13 @@ final class PanelFrameQuantizationTests: XCTestCase {
             XCTAssertNil(driver?.displayLink)
             XCTAssertEqual(motion.surfaceInsets.top, motion.bubble ? 2 : 0)
         }
-        let two = EdgeInsets(top: 2, leading: 2, bottom: 2, trailing: 2)
-        let stationary = PanelSurfaceTransition(start: panel.frame, target: panel.frame, from: two, to: EdgeInsets(), onRight: false)
-        XCTAssertEqual(stationary.insets(at: panel.frame), EdgeInsets(), "No frame motion means no invented inset clock")
+        let two = DotistEdgeInsets(top: 2, leading: 2, bottom: 2, trailing: 2)
+        let stationary = PanelSurfaceTransition(start: panel.frame, target: panel.frame, from: two, to: DotistEdgeInsets(), onRight: false)
+        XCTAssertEqual(stationary.insets(at: panel.frame), DotistEdgeInsets(), "No frame motion means no invented inset clock")
         for (sx, sy) in [(CGFloat(1), CGFloat(1)), (2, 0.5), (0.5, 3)] {
             let start = NSRect(x: 20 * sx, y: 10 * sy, width: 80 * sx, height: 100 * sy)
             let target = NSRect(x: 20 * sx, y: -90 * sy, width: 180 * sx, height: 200 * sy)
-            let geometry = PanelSurfaceTransition(start: start, target: target, from: two, to: EdgeInsets(), onRight: false)
+            let geometry = PanelSurfaceTransition(start: start, target: target, from: two, to: DotistEdgeInsets(), onRight: false)
             let mid = NSRect(x: start.minX, y: (start.minY + target.minY) / 2,
                              width: (start.width + target.width) / 2, height: (start.height + target.height) / 2)
             // Left and top are stationary; fallback uses the actual other edges.

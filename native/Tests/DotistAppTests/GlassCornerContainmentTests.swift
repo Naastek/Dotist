@@ -1,6 +1,5 @@
 import AppKit
 import DotistCore
-import SwiftUI
 import XCTest
 @testable import DotistApp
 
@@ -41,7 +40,7 @@ final class GlassCornerContainmentTests: XCTestCase {
 
                     let rep = NSBitmapImageRep(cgImage: cg)
                     let rect = CGRect(origin: .zero, size: size)
-                    let path = RoundedRectangle(cornerRadius: radius, style: .continuous).path(in: rect).cgPath
+                    let path = DotistContinuousPath.roundedRect(in: rect, cornerRadius: radius)
                     let invScale = 1.0 / scale
                     let cornerZone = Int(ceil((radius * 1.6 + 2) * scale))
 
@@ -73,7 +72,7 @@ final class GlassCornerContainmentTests: XCTestCase {
         let size = CGSize(width: 360, height: 616)
         let radius: CGFloat = 18
         let rect = CGRect(origin: .zero, size: size)
-        let path = RoundedRectangle(cornerRadius: radius, style: .continuous).path(in: rect).cgPath
+        let path = DotistContinuousPath.roundedRect(in: rect, cornerRadius: radius)
 
         for scale: CGFloat in [1.0, 1.5, 2.0, 3.0] {
             let cg = try XCTUnwrap(LiquidGlassOpticsRenderer.featheredInteriorMask(
@@ -124,17 +123,29 @@ final class GlassCornerContainmentTests: XCTestCase {
     }
 
     func testNativeGlassHostPreservesRefractiveRimAndSyncsMaterialAcrossForms() async throws {
-        let size = CGSize(width: 364, height: 440)
-        func surface(_ size: CGSize, material: DotistPanelMaterial, compact: Bool, reveal: CGFloat) -> some View {
-            FloatingSurface(material: material, compact: compact, transitioning: false,
-                onRight: true, size: size, reveal: reveal, color: .orange)
-            .frame(width: size.width, height: size.height)
-            .environment(\.colorScheme, .light)
-            .environment(\._accessibilityReduceTransparency, false)
-            .environment(\._colorSchemeContrast, .standard)
-        }
-        let fixture = NativeRenderingFixture(surface(size, material: .regular, compact: false, reveal: 0), size: size)
-        defer { fixture.close() }
+        _ = NSApplication.shared
+        let initialSize = CGSize(width: 364, height: 440)
+        let window = NSWindow(
+            contentRect: NSRect(origin: .zero, size: initialSize),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        window.isOpaque = false
+        window.backgroundColor = .clear
+        window.appearance = NSAppearance(named: .aqua)
+        defer { window.close() }
+
+        let surfaceView = FloatingSurfaceView(frame: NSRect(origin: .zero, size: initialSize))
+        surfaceView.groupColor = .orange
+        surfaceView.schemeOverride = .light
+        surfaceView.reduceTransparencyOverride = false
+        surfaceView.increasedContrastOverride = false
+        surfaceView.onRight = true
+        surfaceView.transitioning = false
+        surfaceView.appearance = NSAppearance(named: .aqua)
+        window.contentView = surfaceView
 
         let cases: [(CGSize, Bool, CGFloat, CGFloat)] = [
             (CGSize(width: 364, height: 440), false, 0, 18),
@@ -144,12 +155,19 @@ final class GlassCornerContainmentTests: XCTestCase {
         for material in DotistPanelMaterial.allCases {
             let expectedProfile = ExpandedGlassProfile.resolve(material: material, dark: false, hasGroupColor: true)
             for (bounds, compact, reveal, expectedRadius) in cases {
-                fixture.host.rootView = surface(bounds, material: material, compact: compact, reveal: reveal)
-                _ = try await fixture.capture(scale: 1)
-                let glass = try XCTUnwrap(fixture.descendants(NSGlassEffectView.self).first)
-                let hostView = try XCTUnwrap(glass.superview)
+                window.setContentSize(bounds)
+                surfaceView.frame = NSRect(origin: .zero, size: bounds)
+                surfaceView.material = material
+                surfaceView.compact = compact
+                surfaceView.reveal = reveal
+                surfaceView.syncAll()
+                surfaceView.layoutSubtreeIfNeeded()
+                await Task.yield()
+
+                let hostView = surfaceView.glassHost
+                let glass = hostView.glassView
                 let hostLayer = try XCTUnwrap(hostView.layer)
-                let pigmentView = try XCTUnwrap(hostView.subviews.last)
+                let pigmentView = hostView.pigmentView
                 let pigmentLayer = try XCTUnwrap(pigmentView.layer)
                 let sublayers = try XCTUnwrap(pigmentLayer.sublayers)
                 let washLayer = try XCTUnwrap(sublayers.first { $0.name == "dotist.wash" })
@@ -213,28 +231,72 @@ final class GlassCornerContainmentTests: XCTestCase {
     func testSecondaryGlassWindowsClipCleanlyToContinuousCornerAt1xAnd2x() throws {
         _ = NSApplication.shared
         let model = try AppModel(store: TaskStore(databasePath: ":memory:"))
-        let windows: [(String, CGSize, AnyView)] = [
-            ("quick-add", CGSize(width: 560, height: 112), AnyView(QuickAddWindow(model: model, close: {}))),
-            ("command-palette", CGSize(width: 640, height: 220), AnyView(CommandPalette(model: model, close: {}, reveal: { _ in }, revealGroup: { _ in }, showViews: {}))),
-            ("views", CGSize(width: 720, height: 500), AnyView(ViewsWindow(model: model))),
-        ]
+
+        func makeWindows() -> [(String, CGSize, NSView)] {
+            [
+                ("quick-add", CGSize(width: 560, height: 112), QuickAddView(model: model, close: {})),
+                ("command-palette", CGSize(width: 640, height: 220), CommandPaletteView(model: model, close: {}, reveal: { _ in }, revealGroup: { _ in }, showViews: {})),
+                ("views", CGSize(width: 720, height: 500), ViewsWindowView(model: model)),
+            ]
+        }
+
+        func continuousMask(size: CGSize, scale: CGFloat) throws -> NSBitmapImageRep {
+            let w = Int(ceil(size.width * scale))
+            let h = Int(ceil(size.height * scale))
+            let space = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
+            let ctx = try XCTUnwrap(CGContext(
+                data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4, space: space,
+                bitmapInfo: CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue
+            ))
+            ctx.clear(CGRect(x: 0, y: 0, width: w, height: h))
+            ctx.scaleBy(x: scale, y: scale)
+            ctx.addPath(DotistContinuousPath.roundedRect(in: CGRect(origin: .zero, size: size), cornerRadius: DotistDesign.windowCornerRadius))
+            ctx.setFillColor(red: 1, green: 1, blue: 1, alpha: 1)
+            ctx.fillPath()
+            return NSBitmapImageRep(cgImage: try XCTUnwrap(ctx.makeImage()))
+        }
 
         for scale: CGFloat in [1.0, 2.0] {
-            for (name, size, view) in windows {
-                let renderer = ImageRenderer(content: view
-                    .frame(width: size.width, height: size.height)
-                    .environment(\.colorScheme, .light)
-                    .environment(\.displayScale, scale)
-                    .environment(\._accessibilityReduceTransparency, true))
-                renderer.scale = scale
-                let rep = NSBitmapImageRep(cgImage: try XCTUnwrap(renderer.cgImage))
+            for (name, size, view) in makeWindows() {
+                if let surface = view.subviews.first(where: { $0 is FloatingSurfaceView }) as? FloatingSurfaceView {
+                    surface.reduceTransparencyOverride = true
+                    surface.schemeOverride = .light
+                    surface.syncAll()
+                }
+                let window = NSWindow(
+                    contentRect: NSRect(origin: .zero, size: size),
+                    styleMask: [.borderless],
+                    backing: .buffered,
+                    defer: false
+                )
+                window.isReleasedWhenClosed = false
+                window.isOpaque = false
+                window.backgroundColor = .clear
+                window.appearance = NSAppearance(named: .aqua)
+                view.frame = NSRect(origin: .zero, size: size)
+                view.appearance = NSAppearance(named: .aqua)
+                window.contentView = view
+                view.layoutSubtreeIfNeeded()
+                view.displayIfNeeded()
+                defer { window.close() }
 
-                let maskRenderer = ImageRenderer(content: RoundedRectangle(cornerRadius: DotistDesign.windowCornerRadius, style: .continuous)
-                    .fill(.white)
-                    .frame(width: size.width, height: size.height)
-                    .environment(\.displayScale, scale))
-                maskRenderer.scale = scale
-                let mask = NSBitmapImageRep(cgImage: try XCTUnwrap(maskRenderer.cgImage))
+                let rep = try XCTUnwrap(NSBitmapImageRep(
+                    bitmapDataPlanes: nil,
+                    pixelsWide: Int(ceil(size.width * scale)),
+                    pixelsHigh: Int(ceil(size.height * scale)),
+                    bitsPerSample: 8,
+                    samplesPerPixel: 4,
+                    hasAlpha: true,
+                    isPlanar: false,
+                    colorSpaceName: .deviceRGB,
+                    bytesPerRow: 0,
+                    bitsPerPixel: 0
+                ))
+                rep.size = size
+                rep.bitmapData?.initialize(repeating: 0, count: rep.bytesPerRow * rep.pixelsHigh)
+                view.cacheDisplay(in: view.bounds, to: rep)
+
+                let mask = try continuousMask(size: size, scale: scale)
 
                 let cornerZone = Int(ceil(28 * scale))
                 var maxExteriorAlpha: CGFloat = 0

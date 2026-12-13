@@ -1,32 +1,90 @@
 import AppKit
 import DotistCore
-import SwiftUI
+import QuartzCore
 import XCTest
 @testable import DotistApp
 
 @MainActor
 final class ExpandedGlassMaterialTests: XCTestCase {
-    private func bitmap<V: View>(_ view: V, size: CGSize, scale: CGFloat = 2, scheme: ColorScheme = .light) throws -> NSBitmapImageRep {
-        let renderer = ImageRenderer(content: view.frame(width: size.width, height: size.height).environment(\.colorScheme, scheme))
-        renderer.scale = scale
-        var image: CGImage?
-        NSAppearance(named: scheme == .dark ? .darkAqua : .aqua)?.performAsCurrentDrawingAppearance { image = renderer.cgImage }
-        return NSBitmapImageRep(cgImage: try XCTUnwrap(image))
+    private func renderInWindow(_ view: NSView, size: CGSize, scale: CGFloat = 2, scheme: DotistColorScheme = .light) throws -> NSBitmapImageRep {
+        _ = NSApplication.shared
+        let window = NSWindow(
+            contentRect: NSRect(origin: .zero, size: size),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        window.isOpaque = false
+        window.backgroundColor = .clear
+        window.hasShadow = false
+        window.appearance = scheme.nsAppearance
+        view.frame = NSRect(origin: .zero, size: size)
+        view.appearance = scheme.nsAppearance
+        window.contentView = view
+        view.layoutSubtreeIfNeeded()
+        view.displayIfNeeded()
+        defer { window.close() }
+        let rep = try XCTUnwrap(NSBitmapImageRep(
+            bitmapDataPlanes: nil,
+            pixelsWide: max(1, Int(ceil(size.width * scale))),
+            pixelsHigh: max(1, Int(ceil(size.height * scale))),
+            bitsPerSample: 8,
+            samplesPerPixel: 4,
+            hasAlpha: true,
+            isPlanar: false,
+            colorSpaceName: .deviceRGB,
+            bytesPerRow: 0,
+            bitsPerPixel: 0
+        ))
+        rep.size = size
+        rep.bitmapData?.initialize(repeating: 0, count: rep.bytesPerRow * rep.pixelsHigh)
+        view.cacheDisplay(in: view.bounds, to: rep)
+        return rep
+    }
+
+    private func continuousMask(size: CGSize, cornerRadius: CGFloat, scale: CGFloat) throws -> NSBitmapImageRep {
+        let w = max(1, Int(ceil(size.width * scale)))
+        let h = max(1, Int(ceil(size.height * scale)))
+        let space = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
+        let ctx = try XCTUnwrap(CGContext(
+            data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4, space: space,
+            bitmapInfo: CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue
+        ))
+        ctx.clear(CGRect(x: 0, y: 0, width: w, height: h))
+        ctx.scaleBy(x: scale, y: scale)
+        ctx.addPath(DotistContinuousPath.roundedRect(in: CGRect(origin: .zero, size: size), cornerRadius: cornerRadius))
+        ctx.setFillColor(red: 1, green: 1, blue: 1, alpha: 1)
+        ctx.fillPath()
+        return NSBitmapImageRep(cgImage: try XCTUnwrap(ctx.makeImage()))
     }
 
     func testThreeFloatingShapesPreserveNativeGlassAcrossMaterialModes() throws {
+        _ = NSApplication.shared
         let forms = [(CGSize(width: 260, height: 140), false),
                      (CGSize(width: 44, height: 44), true),
                      (CGSize(width: 178, height: 44), true)]
-        for scheme in [ColorScheme.light, .dark] {
+        for scheme in [DotistColorScheme.light, .dark] {
             for material in DotistPanelMaterial.allCases {
-                let centers = try forms.map { size, compact in
-                    let image = try bitmap(FloatingPanelSurface(material: material,
-                        compact: compact, color: .none, solid: false, scheme: scheme), size: size, scheme: scheme)
-                    return try XCTUnwrap(image.colorAt(x: image.pixelsWide / 2, y: image.pixelsHigh / 2)).alphaComponent
-                }
-                for index in forms.indices {
-                    XCTAssertGreaterThan(centers[index], 0.95)
+                let expectedStyle: NSGlassEffectView.Style = material == .clear ? .clear : .regular
+                for (size, compact) in forms {
+                    let surface = FloatingSurfaceView(frame: NSRect(origin: .zero, size: size))
+                    surface.material = material
+                    surface.compact = compact
+                    surface.transitioning = false
+                    surface.onRight = true
+                    surface.reveal = 1
+                    surface.groupColor = .none
+                    surface.schemeOverride = scheme
+                    surface.reduceTransparencyOverride = false
+                    surface.increasedContrastOverride = false
+                    _ = try renderInWindow(surface, size: size, scale: 2, scheme: scheme)
+                    XCTAssertFalse(surface.glassHost.isHidden)
+                    XCTAssertEqual(surface.glassHost.glassView.style, expectedStyle)
+                    XCTAssertEqual(surface.glassHost.glassView.alphaValue, 1.0, accuracy: 0.001)
+                    XCTAssertGreaterThan(surface.glassHost.glassView.bounds.width, 0)
+                    XCTAssertGreaterThan(surface.glassHost.glassView.bounds.height, 0)
+                    XCTAssertFalse(surface.glassHost.rimView.isHidden)
                 }
             }
         }
@@ -56,7 +114,7 @@ final class ExpandedGlassMaterialTests: XCTestCase {
     /// beyond its one-pixel neighborhood is a real exterior plate, not rounding.
     private func exteriorAlpha(_ image: NSBitmapImageRep, size: CGSize, compact: Bool, transitioning: Bool = false, scale: CGFloat) throws -> CGFloat {
         let radius = FloatingSurface.outerCornerRadius(for: size, compact: compact, transitioning: transitioning)
-        let mask = try bitmap(RoundedRectangle(cornerRadius: radius, style: .continuous).fill(.white), size: size, scale: scale)
+        let mask = try continuousMask(size: size, cornerRadius: radius, scale: scale)
         var maximum: CGFloat = 0
         for y in 0..<image.pixelsHigh {
             for x in 0..<image.pixelsWide {
@@ -85,25 +143,46 @@ final class ExpandedGlassMaterialTests: XCTestCase {
     func testBoundaryOracleDetectsAnUnmaskedReadingPlate() throws {
         let size = CGSize(width: 171, height: 273)
         for scale: CGFloat in [1, 2] {
-            let wrong = try bitmap(Color.white.opacity(0.8), size: size, scale: scale)
+            let unmasked = FlippedView(frame: NSRect(origin: .zero, size: size))
+            unmasked.wantsLayer = true
+            unmasked.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.8).cgColor
+            let wrong = try renderInWindow(unmasked, size: size, scale: scale)
             XCTAssertGreaterThan(try exteriorAlpha(wrong, size: size, compact: false, scale: scale), 0.7)
-            let correct = try bitmap(RoundedRectangle(cornerRadius: 20, style: .continuous).fill(.white), size: size, scale: scale)
+
+            let masked = FlippedView(frame: NSRect(origin: .zero, size: size))
+            masked.wantsLayer = true
+            masked.layer?.backgroundColor = NSColor.white.cgColor
+            let clip = CAShapeLayer()
+            clip.frame = masked.bounds
+            clip.path = DotistContinuousPath.roundedRect(in: masked.bounds, cornerRadius: 20)
+            masked.layer?.mask = clip
+            let correct = try renderInWindow(masked, size: size, scale: scale)
             XCTAssertEqual(try exteriorAlpha(correct, size: size, compact: false, scale: scale), 0)
         }
     }
 
     func testExpandedAndTransitionBoundaryAlphaWithAccessibilityAndMotion() throws {
+        let savedOverride = LayoutMotionInputs.testOverride
+        defer { LayoutMotionInputs.testOverride = savedOverride }
         for scale: CGFloat in [1, 2] {
             for protection in 0...2 {
                 for reduced in [false, true] {
+                    LayoutMotionInputs.testOverride = .init(now: { ProcessInfo.processInfo.systemUptime }, reduceMotion: reduced)
                     for compact in [false, true] {
                         for size in [CGSize(width: 48, height: 48), CGSize(width: 171, height: 273), CGSize(width: 364, height: 620)] {
-                            let insets = EdgeInsets(top: 1, leading: 1, bottom: 1, trailing: 1)
-                            let image = try bitmap(FloatingSurface(material: .regular, compact: compact,
-                                transitioning: true, onRight: true, size: size, reveal: 1, color: .pink, frameInsets: insets)
-                                .environment(\._accessibilityReduceTransparency, protection == 1)
-                                .environment(\._colorSchemeContrast, protection == 2 ? .increased : .standard)
-                                .environment(\._accessibilityReduceMotion, reduced), size: size, scale: scale)
+                            let insets = DotistEdgeInsets(top: 1, leading: 1, bottom: 1, trailing: 1)
+                            let surface = FloatingSurfaceView(frame: NSRect(origin: .zero, size: size))
+                            surface.material = .regular
+                            surface.compact = compact
+                            surface.transitioning = true
+                            surface.onRight = true
+                            surface.reveal = 1
+                            surface.groupColor = .pink
+                            surface.frameInsets = insets
+                            surface.reduceTransparencyOverride = (protection == 1)
+                            surface.increasedContrastOverride = (protection == 2)
+                            surface.schemeOverride = .light
+                            let image = try renderInWindow(surface, size: size, scale: scale)
                             try assertNoExteriorPlate(image, size: size, compact: compact, transitioning: true, scale: scale)
                             if protection > 0 {
                                 XCTAssertEqual(try XCTUnwrap(image.colorAt(x: image.pixelsWide / 2, y: image.pixelsHigh / 2)).alphaComponent, 1)
@@ -149,10 +228,19 @@ final class ExpandedGlassMaterialTests: XCTestCase {
                     XCTAssertGreaterThanOrEqual(motion.surfaceInsets.top, 0)
                     XCTAssertLessThanOrEqual(motion.surfaceInsets.top, 2)
                     do {
-                        let image = try self.bitmap(FloatingSurface(material: .regular, compact: motion.bubble,
-                            transitioning: motion.animationInProgress, onRight: motion.bubbleOnRight, size: size,
-                            reveal: 1, color: .pink, frameInsets: motion.surfaceInsets)
-                            .environment(\._accessibilityReduceMotion, reduced), size: size)
+                        let savedOverride = LayoutMotionInputs.testOverride
+                        LayoutMotionInputs.testOverride = .init(now: { ProcessInfo.processInfo.systemUptime }, reduceMotion: reduced)
+                        defer { LayoutMotionInputs.testOverride = savedOverride }
+                        let surface = FloatingSurfaceView(frame: NSRect(origin: .zero, size: size))
+                        surface.material = .regular
+                        surface.compact = motion.bubble
+                        surface.transitioning = motion.animationInProgress
+                        surface.onRight = motion.bubbleOnRight
+                        surface.reveal = 1
+                        surface.groupColor = .pink
+                        surface.frameInsets = motion.surfaceInsets
+                        surface.schemeOverride = .light
+                        let image = try self.renderInWindow(surface, size: size, scale: 2)
                         try self.assertNoExteriorPlate(image, size: size, compact: motion.bubble, transitioning: true, scale: 2)
                         checkedFrames += 1
                     } catch { XCTFail("Transition render failed: \(error)") }

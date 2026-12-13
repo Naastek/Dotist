@@ -1,73 +1,507 @@
 import AppKit
-import Combine
 import DotistCore
-import SwiftUI
+import QuartzCore
 
-private struct ComposerInputBounds: PreferenceKey {
-    static var defaultValue: Anchor<CGRect>? { nil }
+extension MainPanelView: NSTextFieldDelegate {
+    func setupComposerArea() {
+        composerBarView.wantsLayer = true
+        composerTopRule.backgroundColor = DotistDesign.resolve(DotistDesign.rule.withAlphaComponent(0.65), in: effectiveAppearance)
+        composerBarView.layer?.addSublayer(composerTopRule)
 
-    static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) {
-        value = nextValue() ?? value
-    }
-}
+        composerFocusGlass.cornerRadius = 12
+        composerFocusGlass.alphaValue = 0
+        composerBarView.addSubview(composerFocusGlass)
 
-private struct ComposerGlass: View {
-    let focused: Bool
-    let color: DotistGroupColor
-    @Environment(\.colorScheme) private var scheme
-    @Environment(\.colorSchemeContrast) private var contrast
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+        composerGroupButton.title = ""
+        composerGroupButton.addSubview(composerGroupLabel)
+        composerGroupButton.onAction = { [weak self] in self?.showComposerGroupMenu() }
+        composerGroupButton.setAccessibilityIdentifier("composer-group")
+        composerBarView.addSubview(composerGroupButton)
 
-    var body: some View {
-        let shape = RoundedRectangle(cornerRadius: 12)
-        Group {
-            if reduceTransparency || contrast == .increased {
-                shape.fill(DotistDesign.surface)
-                    .overlay { shape.strokeBorder(DotistDesign.accent.opacity(0.5), lineWidth: 1) }
-            } else {
-                // Keep the field glass independent of the nearby tag suggestions.
-                GlassEffectContainer(spacing: 0) {
-                    Color.clear.glassEffect(.regular.tint(DotistTheme.tint(color, scheme)), in: shape)
-                }
-            }
+        composerField.delegate = self
+        composerField.setAccessibilityIdentifier("composer-input")
+        composerField.editorFocusChanged = { [weak self] in self?.syncComposerFieldFocus() }
+        composerField.compositionChanged = { [weak self] composing in
+            self?.composerComposing = composing
+            self?.updateComposerBar()
         }
-        .opacity(focused ? 1 : 0)
-        .animation(LayoutMotionInputs.shouldReduceMotion(reduceMotion) ? nil : .easeOut(duration: focused ? 0.2 : 0.15),
-                   value: focused)
-        .accessibilityHidden(true)
-    }
-}
+        composerBarView.addSubview(composerField)
 
-extension MainWindow {
+        composerCueLayer.fillColor = NSColor.clear.cgColor
+        composerCueLayer.lineWidth = 1
+        composerCueLayer.strokeColor = NSColor.clear.cgColor
+        composerBarView.layer?.addSublayer(composerCueLayer)
+
+        composerDueButton.title = ""
+        composerDueButton.addSubview(composerDueLabel)
+        composerDueButton.addSubview(composerCalendarIcon)
+        composerDueButton.onAction = { [weak self] in self?.toggleComposerDuePopover() }
+        composerDueButton.setAccessibilityIdentifier("composer-due")
+        composerBarView.addSubview(composerDueButton)
+
+        #if DEBUG
+        composerBarView.addSubview(composerLayoutAnchor)
+        #endif
+
+        composerAreaView.addSubview(composerBarView)
+
+        groupShelfScroll.drawsBackground = false
+        groupShelfScroll.borderType = .noBorder
+        groupShelfScroll.hasHorizontalScroller = false
+        groupShelfScroll.hasVerticalScroller = false
+        groupShelfScroll.documentView = groupShelfDoc
+        groupShelfScroll.isHidden = true
+        composerAreaView.addSubview(groupShelfScroll)
+
+        // Tag suggestions popup
+        tagSuggestionsPopup.wantsLayer = true
+        tagSuggestionsPopup.isHidden = true
+        tagSuggestionsGlass.cornerRadius = 12
+        tagSuggestionsPopup.addSubview(tagSuggestionsGlass)
+
+        // Toast pill
+        toastContainer.wantsLayer = true
+        toastContainer.isHidden = true
+        toastGlass.cornerRadius = 18
+        toastContainer.addSubview(toastGlass)
+        toastContainer.addSubview(toastLabel)
+
+        toastUndoButton.title = ""
+        toastUndoLabel.autoresizingMask = [.width, .height]
+        toastUndoButton.addSubview(toastUndoLabel)
+        toastUndoButton.onAction = { [weak self] in self?.model.restore() }
+        toastContainer.addSubview(toastUndoButton)
+
+        toastCloseButton.title = ""
+        let xIcon = OpticalSymbolView(name: "xmark", size: 11, color: DotistDesign.muted)
+        xIcon.autoresizingMask = [.width, .height]
+        toastCloseButton.addSubview(xIcon)
+        toastCloseButton.onAction = { [weak self] in
+            self?.undoToastVisible = false
+            self?.updateToastVisibility()
+        }
+        toastContainer.addSubview(toastCloseButton)
+        toastContainer.setAccessibilityIdentifier("undo-toast")
+
+        let area = NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self, userInfo: nil)
+        composerBarView.addTrackingArea(area)
+        composerTrackingArea = area
+
+        let toastArea = NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self, userInfo: nil)
+        toastContainer.addTrackingArea(toastArea)
+        toastTrackingArea = toastArea
+    }
+
+    func handleComposerFocusChanged() {
+        if !composerFocused {
+            tagSuggestionsDismissed = false
+            dismissComposerCue()
+        }
+        updateComposerBar()
+        let targetAlpha: CGFloat = composerFocused ? 1 : 0
+        DotistMotion.animate(duration: composerFocused ? 0.2 : 0.15, timing: .easeOut) {
+            self.composerFocusGlass.animator().alphaValue = targetAlpha
+        }
+        updateTagSuggestionsPopup()
+    }
+
+    func syncComposerFieldFocus() {
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            let focused = self.composerField.currentEditor().map { self.composerField.window?.firstResponder === $0 } ?? false
+            if self.composerFocused != focused { self.composerFocused = focused }
+        }
+    }
+
+    func updateComposerBar() {
+        let selectedID = dropGroupIDs.contains(category) ? category : DotistGroup.inboxID
+        let selectedName = model.composerGroupDisplayName(selectedID)
+        let entry = resolvedComposer
+        let shownDue = composerText.isEmpty && composerDate.selection == .automatic ? composerDate.contextDay : entry.day
+        let dateLabel = shownDue.map(model.dueLabel) ?? (composerDate.selection == .cleared ? model.text("无日期") : nil)
+        let dateHelp = shownDue.map {
+            model.text("到期日：{date}").replacingOccurrences(of: "{date}", with: $0)
+        } ?? model.text("设置到期日")
+
+        composerGroupLabel.title = selectedName
+        composerGroupLabel.language = model.language
+        composerGroupButton.toolTip = model.text("分组")
+        composerGroupButton.setAccessibilityLabel(model.text("分组"))
+        composerGroupButton.setAccessibilityValue(selectedName)
+
+        let font = DotistDesign.nativeFont(ComposerMetrics.fontSize, language: model.language)
+        let placeholder = model.text("写下一件小事")
+        composerField.configure(font: font, reference: composerText.isEmpty ? placeholder : composerText)
+        composerField.placeholderAttributedString = NSAttributedString(string: placeholder, attributes: [.font: font, .foregroundColor: DotistDesign.faint])
+        composerField.setAccessibilityLabel(model.text("新任务"))
+        if composerField.stringValue != composerText && (composerField.currentEditor() as? NSTextView)?.hasMarkedText() != true {
+            composerField.stringValue = composerText
+        }
+
+        let dueColor = shownDue == nil ? DotistDesign.muted : DotistDesign.accent
+        composerDueLabel.title = dateLabel ?? ""
+        composerDueLabel.language = model.language
+        composerDueLabel.textColor = dueColor
+        composerDueLabel.isHidden = dateLabel == nil
+        composerCalendarIcon.tintColor = dueColor
+        let iconVisible = dateLabel != nil || composerHovered || composerFocused
+        composerCalendarIcon.alphaValue = iconVisible ? 1 : 0
+        composerDueButton.toolTip = dateHelp
+        composerDueButton.setAccessibilityLabel(model.text("设置到期日"))
+        composerDueButton.setAccessibilityValue(dateLabel ?? "")
+        composerDueButton.isEnabled = !composerComposing
+
+        composerFocusGlass.groupColor = model.themeColor(forGroup: state.groupID)
+        composerFocusGlass.updateAppearance()
+
+        let showShelf = drag != nil && state.groupID != nil
+        composerBarView.isHidden = showShelf
+        groupShelfScroll.isHidden = !showShelf
+        if showShelf { rebuildGroupShelf() }
+        layoutComposerArea()
+    }
+
+    func layoutComposerArea() {
+        let w = composerAreaView.bounds.width
+        let h = ComposerMetrics.barHeight
+        composerBarView.frame = CGRect(x: 0, y: 0, width: w, height: h)
+        groupShelfScroll.frame = CGRect(x: 0, y: 0, width: w, height: h)
+        #if DEBUG
+        composerLayoutAnchor.frame = composerBarView.bounds
+        #endif
+
+        DotistMotion.disableActions {
+            composerTopRule.frame = CGRect(x: 12, y: 0, width: max(0, w - 24), height: 0.5)
+            composerTopRule.backgroundColor = DotistDesign.resolve(DotistDesign.rule.withAlphaComponent(0.65), in: effectiveAppearance)
+        }
+
+        let innerMinX: CGFloat = 16
+        let innerMaxX = max(innerMinX, w - 11)
+        let innerW = innerMaxX - innerMinX
+        let rowY = (h - ComposerMetrics.rowHeight) / 2
+
+        let dueLabelW: CGFloat = composerDueLabel.isHidden ? 0 : ceil(composerDueLabel.intrinsicContentSize.width) + 4
+        let dateW = dueLabelW + ComposerMetrics.rowHeight
+        let rawGroupW = ceil(composerGroupLabel.intrinsicContentSize.width)
+        let groupW = min(rawGroupW, max(0, innerW - dateW - 70))
+
+        composerGroupButton.frame = CGRect(x: innerMinX - 3, y: rowY, width: groupW, height: ComposerMetrics.rowHeight)
+        composerGroupLabel.frame = composerGroupButton.bounds
+
+        let inputX = innerMinX + groupW + 8
+        let inputW = max(0, innerW - groupW - dateW - 16)
+        let inputAlignRect = CGRect(x: inputX, y: rowY, width: inputW, height: ComposerMetrics.rowHeight)
+        composerField.frame = composerField.frame(forAlignmentRect: inputAlignRect)
+
+        composerDueButton.frame = CGRect(x: innerMaxX - dateW, y: rowY, width: dateW, height: ComposerMetrics.rowHeight)
+        if !composerDueLabel.isHidden {
+            composerDueLabel.frame = CGRect(x: 0, y: 0, width: dueLabelW - 4, height: ComposerMetrics.rowHeight)
+        }
+        composerCalendarIcon.frame = CGRect(x: dateW - ComposerMetrics.rowHeight, y: 0, width: ComposerMetrics.rowHeight, height: ComposerMetrics.rowHeight)
+
+        let glassLeading = inputX - ComposerMetrics.glassLeadingInset
+        let glassWidth = max(0, w - 8 - glassLeading)
+        composerFocusGlass.frame = CGRect(x: glassLeading, y: (h - 36) / 2, width: glassWidth, height: 36)
+        composerFocusGlass.updateAppearance()
+
+        DotistMotion.disableActions {
+            composerCueLayer.frame = inputAlignRect
+            composerCueLayer.path = DotistContinuousPath.roundedRect(in: CGRect(origin: .zero, size: inputAlignRect.size).insetBy(dx: 0.5, dy: 0.5), cornerRadius: 5.5)
+        }
+        updateComposerCue()
+        if !groupShelfScroll.isHidden { layoutGroupShelf() }
+    }
+
+    func updateComposerCue() {
+        let color = composerCueVisible ? DotistDesign.accent.withAlphaComponent(0.5) : NSColor.clear
+        composerCueLayer.strokeColor = DotistDesign.resolve(color, in: effectiveAppearance)
+    }
+
+    func rebuildGroupShelf() {
+        groupShelfDoc.subviews.forEach { $0.removeFromSuperview() }
+        groupShelfLabels.removeAll()
+        for id in dropGroupIDs {
+            let lbl = OpticalTextView(
+                title: model.groupDisplayName(id),
+                size: 14,
+                weight: shelfTarget == id ? .semibold : .regular,
+                serif: true,
+                language: model.language,
+                color: shelfTarget == id ? DotistDesign.ink : DotistDesign.faint
+            )
+            groupShelfDoc.addSubview(lbl)
+            groupShelfLabels.append((id, lbl))
+        }
+        layoutGroupShelf()
+    }
+
+    func layoutGroupShelf() {
+        shelfFrames.removeAll()
+        var x: CGFloat = 16
+        for (id, lbl) in groupShelfLabels {
+            let w = ceil(lbl.intrinsicContentSize.width)
+            lbl.frame = CGRect(x: x, y: 2, width: w, height: 48)
+            shelfFrames[id] = convert(lbl.bounds, from: lbl)
+            x += w + 18
+        }
+        groupShelfDoc.frame = CGRect(x: 0, y: 0, width: max(groupShelfScroll.bounds.width, x), height: ComposerMetrics.barHeight)
+    }
+
+    private func showComposerGroupMenu() {
+        let menu = NSMenu()
+        let selectedID = dropGroupIDs.contains(category) ? category : DotistGroup.inboxID
+        for id in dropGroupIDs {
+            let item = NSMenuItem(title: model.composerGroupDisplayName(id), action: #selector(selectComposerGroup(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = id
+            item.state = id == selectedID ? .on : .off
+            menu.addItem(item)
+        }
+        menu.addItem(.separator())
+        let manage = NSMenuItem(title: model.text("管理分组…"), action: #selector(openGroupManagerFromMenu), keyEquivalent: "")
+        manage.target = self
+        menu.addItem(manage)
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: composerGroupButton.bounds.maxY), in: composerGroupButton)
+    }
+
+    @objc private func selectComposerGroup(_ sender: NSMenuItem) {
+        guard let id = sender.representedObject as? String else { return }
+        category = id
+        updateComposerBar()
+    }
+
+    @objc private func openGroupManagerFromMenu() {
+        manageGroups = true
+    }
+
+    private func toggleComposerDuePopover() {
+        let entry = resolvedComposer
+        togglePopover(.composerDue, anchor: composerDueButton) { [weak self] pop in
+            guard let self else { return nil }
+            return RangeCalendarViewController(
+                model: self.model,
+                start: entry.day ?? "",
+                end: entry.day ?? "",
+                single: true,
+                choose: { [weak self, weak pop] date, _ in
+                    self?.setComposerDate(.selected(date))
+                    pop?.close()
+                },
+                close: { [weak pop] in pop?.close() },
+                clear: { [weak self, weak pop] in
+                    self?.setComposerDate(.cleared)
+                    pop?.close()
+                }
+            )
+        }
+    }
+
+    // MARK: - Tag Suggestions & Toast
+
+    var tagSuggestions: [String] {
+        guard !composerComposing,
+              let range = composerText.range(of: "(^|\\s)#([^\\s#]*)$", options: .regularExpression),
+              let hash = composerText[range].lastIndex(of: "#") else { return [] }
+        let prefix = String(composerText[composerText.index(after: hash)...])
+        return Array(model.tagCounts.filter { $0.open > 0 && $0.tag.lowercased().hasPrefix(prefix.lowercased()) && $0.tag != prefix }.prefix(6).map(\.tag))
+    }
+
+    func updateTagSuggestionsPopup() {
+        let suggestions = tagSuggestions
+        guard !suggestions.isEmpty && !tagSuggestionsDismissed && composerFocused else {
+            tagSuggestionsPopup.isHidden = true
+            return
+        }
+        tagSuggestionsPopup.isHidden = false
+        for sub in tagSuggestionsPopup.subviews where sub !== tagSuggestionsGlass {
+            sub.removeFromSuperview()
+        }
+        let h = CGFloat(suggestions.count * 28)
+        let inputOrigin = convert(composerField.alignmentRect(forFrame: composerField.frame), from: composerBarView)
+        let popupFrame = CGRect(x: inputOrigin.minX, y: composerAreaView.frame.minY - h - 6, width: max(140, inputOrigin.width), height: h)
+        tagSuggestionsPopup.frame = popupFrame
+        tagSuggestionsGlass.frame = tagSuggestionsPopup.bounds
+        tagSuggestionsGlass.updateAppearance()
+
+        for (index, tag) in suggestions.enumerated() {
+            let btn = DotistPlainButton()
+            btn.title = ""
+            let lbl = OpticalTextView(
+                title: "#" + tag,
+                size: 12,
+                weight: index == selectedSuggestion ? .medium : .regular,
+                language: model.language,
+                color: index == selectedSuggestion ? DotistDesign.ink : DotistDesign.muted
+            )
+            lbl.frame = CGRect(x: 8, y: 0, width: max(0, popupFrame.width - 16), height: 28)
+            btn.addSubview(lbl)
+            btn.frame = CGRect(x: 0, y: CGFloat(index * 28), width: popupFrame.width, height: 28)
+            btn.onAction = { [weak self] in
+                guard let self else { return }
+                self.selectedSuggestion = index
+                _ = self.chooseSuggestion(force: true)
+            }
+            tagSuggestionsPopup.addSubview(btn)
+        }
+    }
+
+    func chooseSuggestion(force: Bool) -> Bool {
+        let values = tagSuggestions
+        guard !values.isEmpty, force || selectedSuggestion >= 0,
+              let range = composerText.range(of: "#([^\\s#]*)$", options: .regularExpression) else { return false }
+        composerText.replaceSubrange(range, with: "#\(values[max(0, min(selectedSuggestion, values.count - 1))]) ")
+        selectedSuggestion = -1
+        composerField.stringValue = composerText
+        if let editor = composerField.currentEditor() {
+            editor.selectedRange = NSRange(location: (composerText as NSString).length, length: 0)
+        }
+        updateTagSuggestionsPopup()
+        return true
+    }
+
+    func updateToastVisibility() {
+        let active = notice != nil || (undoToastVisible && model.undo != nil)
+        toastTimer.setActive(active, every: 0.1)
+        toastContainer.isHidden = !active
+        guard active else { return }
+
+        if let notice {
+            toastLabel.title = model.text(notice)
+            toastLabel.language = model.language
+            toastUndoButton.isHidden = true
+            toastCloseButton.isHidden = true
+        } else if let undo = model.undo {
+            let fmt = undo.group ? "已删除分组「{title}」，任务已移至无分组" : "已删除「{title}」"
+            toastLabel.title = model.text(fmt).replacingOccurrences(of: "{title}", with: undo.title)
+            toastLabel.language = model.language
+            toastUndoLabel.title = model.text("撤销")
+            toastUndoLabel.language = model.language
+            toastUndoButton.setAccessibilityLabel(model.text("撤销"))
+            toastCloseButton.setAccessibilityLabel(model.text("关闭"))
+            toastUndoButton.isHidden = false
+            toastCloseButton.isHidden = false
+        }
+        layoutToastAndSuggestions()
+    }
+
+    func layoutToastAndSuggestions() {
+        if !toastContainer.isHidden {
+            let maxW = max(120, bounds.width - 32)
+            let labelW = min(maxW - (toastUndoButton.isHidden ? 32 : 96), ceil(toastLabel.intrinsicContentSize.width))
+            var totalW: CGFloat = 16 + labelW
+            if !toastUndoButton.isHidden {
+                let undoW = ceil(toastUndoLabel.intrinsicContentSize.width)
+                totalW += 8 + undoW + 8 + 22 + 6
+                toastLabel.frame = CGRect(x: 16, y: 0, width: labelW, height: 36)
+                toastUndoButton.frame = CGRect(x: 16 + labelW + 8, y: 0, width: undoW, height: 36)
+                toastCloseButton.frame = CGRect(x: 16 + labelW + 8 + undoW + 8, y: 7, width: 22, height: 22)
+            } else {
+                totalW += 16
+                toastLabel.frame = CGRect(x: 16, y: 0, width: labelW, height: 36)
+            }
+            toastContainer.frame = CGRect(x: (bounds.width - totalW) / 2, y: composerAreaView.frame.minY - 48, width: totalW, height: 36)
+            toastGlass.frame = toastContainer.bounds
+            toastGlass.updateAppearance()
+        }
+        if !tagSuggestionsPopup.isHidden {
+            updateTagSuggestionsPopup()
+        }
+    }
+
+    func tickToasts() {
+        let now = ProcessInfo.processInfo.systemUptime
+        var changed = false
+        if undoToastVisible && !undoToastLifetime.isVisible(at: now) {
+            undoToastVisible = false
+            changed = true
+        }
+        if notice != nil && !noticeLifetime.isVisible(at: now) {
+            notice = nil
+            changed = true
+        }
+        if changed { updateToastVisibility() }
+    }
+
+    func showNotice(_ message: String) {
+        noticeLifetime.restart(at: ProcessInfo.processInfo.systemUptime)
+        notice = message
+        updateToastVisibility()
+    }
+
+    // MARK: - Composer Submission & Drafts
+
+    var resolvedComposer: TaskEntryDate.Submission {
+        let fallback = ["today", "tomorrow", "week", "nextweek", "next7"].contains(state.scope) ? rangeBounds.0 : nil
+        return composerDate.resolve(composerText, fallback: fallback, composing: composerComposing)
+    }
+
+    func setComposerDate(_ selection: TaskEntryDate.Selection) {
+        composerDate.selection = selection
+        composerFocused = true
+        window?.makeFirstResponder(composerField)
+        updateComposerBar()
+    }
+
+    func addTaskFromComposer() {
+        guard !composerComposing, !composerSubmitting else { return }
+        let entry = resolvedComposer
+        guard !entry.title.isEmpty else { return }
+        let submittedText = composerText
+        let submittedDate = composerDate
+        let plan = state.planScope
+        let selectedCategory = dropGroupIDs.contains(category) ? category : DotistGroup.inboxID
+        composerSubmitting = true
+        model.change(completed: { [weak self] in
+            guard let self else { return }
+            self.composerSubmitting = false
+            if self.composerText == submittedText {
+                self.composerText = ""
+                self.composerField.stringValue = ""
+            }
+            if self.composerDate == submittedDate {
+                self.composerDate = TaskEntryDate()
+            }
+            self.updateComposerBar()
+        }, failed: { [weak self] in self?.composerSubmitting = false }) {
+            _ = try $0.addTask(title: entry.title, category: selectedCategory, dueDate: entry.day, plan: plan)
+        }
+    }
+
     func beginGroupDraft(_ group: DotistGroup, after task: DotistTask?) {
-        withAnimation(groupCollapseAnimation) { state.setGroupCollapsed(false, id: group.id) }
-        if let task { startDraft(after: task) }
-        else { clearInputs(); addingToGroup = group.id; groupTitles[group.id] = "" }
+        state.setGroupCollapsed(false, id: group.id)
+        if let task {
+            startDraft(after: task)
+        } else {
+            clearInputs()
+            addingToGroup = group.id
+            groupTitles[group.id] = ""
+            reloadListEntries()
+        }
     }
 
     func saveGroupDraft(_ group: DotistGroup, continuing: Bool) {
         guard addingToGroup == group.id, !groupSubmitting else { return }
-        guard let title = TaskDraftFlow.titleToSave(groupTitles[group.id] ?? "") else { clearInputs(); return }
+        guard let title = TaskDraftFlow.titleToSave(groupTitles[group.id] ?? "") else { clearInputs(); reloadListEntries(); return }
         groupSubmitting = true
         var created: DotistTask?
-        model.change(completed: {
-            groupSubmitting = false
-            guard addingToGroup == group.id else { return }
-            clearInputs()
-            if continuing, let created { startDraft(after: created) }
-        }, failed: { groupSubmitting = false }) { created = try $0.addTask(title: title, category: group.id) }
+        model.change(completed: { [weak self] in
+            guard let self else { return }
+            self.groupSubmitting = false
+            guard self.addingToGroup == group.id else { return }
+            self.clearInputs()
+            if continuing, let created { self.startDraft(after: created) }
+            else { self.reloadListEntries() }
+        }, failed: { [weak self] in self?.groupSubmitting = false }) {
+            created = try $0.addTask(title: title, category: group.id)
+        }
     }
 
     func leaveInputs() {
         settleDraft(sealHistory: true)
     }
 
-    /// Checkpoints an in-progress title edit as a sealed history step when the user
-    /// repositions the caret inside the inline editor without closing it, so typing
-    /// in two different locations produces separate app-level undo entries.
     func checkpointEditingForCaretMove(for taskID: String) {
-        guard editing == taskID, !editSaving else { return }
+        guard editingTaskID == taskID, !editSaving else { return }
         if let task = model.tasks.first(where: { $0.id == taskID }),
            let titleToSave = TaskDraftFlow.titleToSave(editedTitle),
            titleToSave != task.title {
@@ -77,14 +511,14 @@ extension MainWindow {
         }
     }
 
-    /// Identity-guarded synchronous settlement for an active row title editor.
     @discardableResult
     func settleEditing(for taskID: String, sealHistory: Bool = true) -> Bool {
-        guard editing == taskID else { return false }
+        guard editingTaskID == taskID else { return false }
         let alreadySaving = editSaving
         let titleToSave = TaskDraftFlow.titleToSave(editedTitle)
         let task = model.tasks.first(where: { $0.id == taskID })
         clearEditing()
+        reloadListEntries()
         if !alreadySaving, let task, let titleToSave, titleToSave != task.title {
             model.patchTaskTitleOptimistically(id: task.id, title: titleToSave, sealHistory: sealHistory)
             return true
@@ -93,16 +527,16 @@ extension MainWindow {
         return false
     }
 
-    /// Identity-guarded synchronous settlement for an active inline sibling/child draft.
     @discardableResult
     func settleDraftRow(after anchorID: String, sealHistory: Bool = true) -> Bool {
-        guard draftAfter == anchorID else { return false }
+        guard draftAfterTaskID == anchorID else { return false }
         let alreadySaving = draftSaving
         let titleToSave = TaskDraftFlow.titleToSave(draftTitle)
-        let parent = draftParent
+        let parent = draftParentID
         let plan = draftPlan
         let task = model.tasks.first(where: { $0.id == anchorID })
         clearDraft()
+        reloadListEntries()
         if !alreadySaving, let task, let titleToSave {
             model.change(sealHistory: sealHistory) { store in
                 let newTask = try store.addTask(title: titleToSave, category: task.category, parentId: parent,
@@ -117,7 +551,6 @@ extension MainWindow {
         return false
     }
 
-    /// Identity-guarded synchronous settlement for an active empty-group draft.
     @discardableResult
     func settleGroupDraft(for groupID: String, sealHistory: Bool = true) -> Bool {
         guard addingToGroup == groupID else { return false }
@@ -125,6 +558,7 @@ extension MainWindow {
         let titleToSave = TaskDraftFlow.titleToSave(groupTitles[groupID] ?? "")
         addingToGroup = nil
         groupTitles.removeValue(forKey: groupID)
+        reloadListEntries()
         if !alreadySaving, let titleToSave, model.groups.contains(where: { $0.id == groupID }) {
             model.change(sealHistory: sealHistory) { _ = try $0.addTask(title: titleToSave, category: groupID) }
             return true
@@ -133,16 +567,12 @@ extension MainWindow {
         return false
     }
 
-    /// Synchronously snapshots and clears active inline editors/drafts while
-    /// persisting changes in the background (UI SDK `settleDraft`), so blur,
-    /// view switches, outside clicks, or drag starts never drop drafts or
-    /// double-submit an in-flight save.
     func settleDraft(sealHistory: Bool = true) {
         var dispatchedPersistence = false
-        if let id = editing {
+        if let id = editingTaskID {
             dispatchedPersistence = settleEditing(for: id, sealHistory: sealHistory) || dispatchedPersistence
         }
-        if let id = draftAfter {
+        if let id = draftAfterTaskID {
             dispatchedPersistence = settleDraftRow(after: id, sealHistory: sealHistory) || dispatchedPersistence
         }
         if let id = addingToGroup {
@@ -158,8 +588,8 @@ extension MainWindow {
     }
 
     func dismissEditorFromOutsideClick() {
-        guard editing != nil || draftAfter != nil || addingToGroup != nil else { return }
-        if let id = editing {
+        guard editingTaskID != nil || draftAfterTaskID != nil || addingToGroup != nil else { return }
+        if let id = editingTaskID {
             hold.dismissedEditingTaskID = id
             if state.activeTag != nil { pinnedFilteredTaskID = id }
         }
@@ -171,19 +601,17 @@ extension MainWindow {
         NSApp.keyWindow?.makeFirstResponder(nil)
     }
 
-    /// Settles or clears inline editing/draft states whose target row/group is no
-    /// longer mounted in the visible list: if the target still exists (filtered out
-    /// or collapsed), settles its draft synchronously once; if deleted, clears it.
     func pruneStaleInputState() {
-        let editableIDs = Set(listEntries.compactMap { $0.expanded ? $0.row?.task.id : nil })
-        if let id = editing, !editableIDs.contains(id) {
+        let entries = buildListEntries()
+        let editableIDs = Set(entries.compactMap { $0.expanded ? $0.row?.task.id : nil })
+        if let id = editingTaskID, !editableIDs.contains(id) {
             if model.tasks.contains(where: { $0.id == id }) {
                 _ = settleEditing(for: id, sealHistory: true)
             } else {
                 clearEditing()
             }
         }
-        if let id = draftAfter, !editableIDs.contains(id) {
+        if let id = draftAfterTaskID, !editableIDs.contains(id) {
             if model.tasks.contains(where: { $0.id == id }) {
                 _ = settleDraftRow(after: id, sealHistory: true)
             } else {
@@ -201,50 +629,42 @@ extension MainWindow {
         }
     }
 
-    func clearEditing() { editing = nil; editedTitle = ""; editHeight = 32; editClickWindowPoint = nil; pendingEdit = nil }
-    private func clearDraft() { draftAfter = nil; draftTitle = ""; draftParent = nil; draftHeight = 32; draftPlan = nil }
+    func clearEditing() { editingTaskID = nil; editedTitle = ""; editHeight = 32; editClickWindowPoint = nil; pendingEdit = nil }
+    func clearDraft() { draftAfterTaskID = nil; draftTitle = ""; draftParentID = nil; draftHeight = 32; draftPlan = nil }
     func clearInputs() {
         clearDraft(); clearEditing(); addingToGroup = nil; groupTitles.removeAll()
     }
 
     func startDraft(after task: DotistTask, asChild: Bool = false) {
         clearInputs()
-        draftAfter = task.id; draftParent = asChild && model.depth(of: task) < 4 ? task.id : task.parentId
+        draftAfterTaskID = task.id
+        draftParentID = asChild && model.depth(of: task) < 4 ? task.id : task.parentId
         draftPlan = state.planScope
-        let depth = draftParent.flatMap { id in model.tasks.first { $0.id == id } }.map { model.depth(of: $0) + 1 } ?? 0
+        let depth = draftParentID.flatMap { id in model.tasks.first { $0.id == id } }.map { model.depth(of: $0) + 1 } ?? 0
         draftHeight = TaskRowMetrics.height(depth, titleHeight: 20)
+        reloadListEntries()
     }
 
-    @ViewBuilder func draftRow(after task: DotistTask, sub: Bool) -> some View {
-        if draftAfter == task.id {
-            let depth = draftParent.flatMap { id in model.tasks.first { $0.id == id } }.map { model.depth(of: $0) + 1 } ?? 0
-            let minRowHeight = TaskRowMetrics.height(depth, titleHeight: 20)
-            TaskRowLayout(depth: depth, editing: true) {
-                TaskCheckmark(depth: depth, completed: false, children: [], emphasized: false)
-                TaskEditor(text: $draftTitle, height: $draftHeight, font: DotistDesign.nativeFont(13, language: model.language), label: model.text("任务内容"), minRowHeight: minRowHeight, commit: {
-                    saveDraft(after: task, continueEditing: true)
-                }, cancel: { clearDraft() }, indent: { reverse in
-                    draftParent = TaskDraftFlow.parent(reverse: reverse, current: draftParent, after: task, tasks: model.tasks)
-                }, blur: { _ = settleDraftRow(after: task.id, sealHistory: true) })
-                    .id("draft:\(task.id)").frame(height: max(draftHeight, minRowHeight))
-                Color.clear.frame(width: 0, height: 0)
-            }.background(RoundedRectangle(cornerRadius: 6).fill(DotistDesign.rule.opacity(0.18)).padding(.horizontal, -6))
-        }
-    }
-
-    private func saveDraft(after task: DotistTask, continueEditing: Bool) {
-        guard draftAfter == task.id, !draftSaving else { return }
-        guard let title = TaskDraftFlow.titleToSave(draftTitle) else { clearDraft(); return }
+    func saveDraft(after task: DotistTask, continueEditing: Bool) {
+        guard draftAfterTaskID == task.id, !draftSaving else { return }
+        guard let title = TaskDraftFlow.titleToSave(draftTitle) else { clearDraft(); reloadListEntries(); return }
         draftSaving = true
-        let parent = draftParent
+        let parent = draftParentID
         let plan = draftPlan
         var created: DotistTask?
-        model.change(completed: {
-            draftSaving = false
-            guard draftAfter == task.id else { return }
-            clearDraft()
-            if continueEditing, let created { startDraft(after: created) }
-        }, failed: { draftSaving = false; showNotice(model.error ?? model.text("无法保存任务")); model.error = nil }) { store in
+        model.change(completed: { [weak self] in
+            guard let self else { return }
+            self.draftSaving = false
+            guard self.draftAfterTaskID == task.id else { return }
+            self.clearDraft()
+            if continueEditing, let created { self.startDraft(after: created) }
+            else { self.reloadListEntries() }
+        }, failed: { [weak self] in
+            guard let self else { return }
+            self.draftSaving = false
+            self.showNotice(self.model.error ?? self.model.text("无法保存任务"))
+            self.model.error = nil
+        }) { store in
             let newTask = try store.addTask(title: title, category: task.category, parentId: parent,
                                             dueDate: plan == nil ? task.dueDate : nil, plan: plan)
             let hierarchy = TaskHierarchy(try store.listTasks())
@@ -255,180 +675,112 @@ extension MainWindow {
     }
 
     func beginEditing(_ task: DotistTask, at clickPoint: CGPoint? = nil) {
-        guard editing != task.id else { return }
+        guard editingTaskID != task.id else { return }
         if editSaving { pendingEdit = task; return }
-        if editing != nil || draftAfter != nil || addingToGroup != nil {
+        if editingTaskID != nil || draftAfterTaskID != nil || addingToGroup != nil {
             settleDraft(sealHistory: true)
         } else {
             model.sealUndoHistory()
         }
-        editing = task.id
+        editingTaskID = task.id
         editedTitle = task.title
         editHeight = TaskRowMetrics.height(model.depth(of: task), titleHeight: 20)
         editClickWindowPoint = clickPoint
+        reloadListEntries()
     }
 
-    func saveEditing(_ task: DotistTask, then: @escaping () -> Void = {}) {
-        guard editing == task.id, !editSaving else { return }
-        guard let title = TaskDraftFlow.titleToSave(editedTitle), title != task.title else { clearEditing(); then(); return }
-        editSaving = true
-        model.change(historyGroupKey: "task-title:\(task.id)", completed: {
-            editSaving = false
-            if editing == task.id {
-                let pending = pendingEdit
-                clearEditing()
-                if let pending { beginEditing(pending) } else { then() }
-            }
-        }, failed: { editSaving = false; pendingEdit = nil }) { _ = try $0.patchTask(id: task.id, title: title) }
-    }
-
-    var composerBar: some View {
-        let selectedID = dropGroupIDs.contains(category) ? category : DotistGroup.inboxID
-        let selectedName = model.composerGroupDisplayName(selectedID)
-        let entry = resolvedComposer
-        let shownDue = composer.isEmpty && composerDate.selection == .automatic ? composerDate.contextDay : entry.day
-        let dateLabel = shownDue.map(model.dueLabel) ?? (composerDate.selection == .cleared ? model.text("无日期") : nil)
-        let dateHelp = shownDue.map {
-            model.text("到期日：{date}").replacingOccurrences(of: "{date}", with: $0)
-        } ?? model.text("设置到期日")
-        return ComposerLayout {
-            Menu {
-                Picker(model.text("分组"), selection: $category) {
-                    ForEach(dropGroupIDs, id: \.self) { id in
-                        Text(model.composerGroupDisplayName(id)).font(font(13, serif: true)).tag(id)
-                    }
-                }.pickerStyle(.inline)
-                Divider()
-                Button(model.text("管理分组…")) { manageGroups = true }
-            } label: {
-                HStack(spacing: 4) {
-                    ComposerGroupLabel(title: selectedName, language: model.language, sample: composer.isEmpty ? model.text("写下一件小事") : composer.components(separatedBy: .newlines).first ?? "")
-                }.foregroundColor(DotistDesign.muted).frame(height: ComposerMetrics.rowHeight)
-            }.menuStyle(.borderlessButton).menuIndicator(.hidden).focusEffectDisabled().fixedSize().frame(height: ComposerMetrics.rowHeight).help(model.text("分组")).accessibilityLabel(Text(model.text("分组"))).accessibilityValue(Text(selectedName)).accessibilityIdentifier("composer-group")
-            ZStack(alignment: .leading) {
-                ComposerInput(text: $composer, focused: $composerFocused, placeholder: model.text("写下一件小事"), label: model.text("新任务"), font: DotistDesign.nativeFont(ComposerMetrics.fontSize, language: model.language), commit: addTask, navigate: { direction in
-                    let values = tagSuggestions
-                    guard !values.isEmpty else { return false }
-                    selectedSuggestion = (selectedSuggestion + direction + values.count) % values.count
-                    return true
-                }, complete: { force in chooseSuggestion(force: force) }, cancel: {
-                    if !tagSuggestions.isEmpty && !tagSuggestionsDismissed {
-                        tagSuggestionsDismissed = true
-                        selectedSuggestion = -1
-                        return true
-                    }
-                    return false
-                }, composing: $composerComposing)
-                    .tint(DotistDesign.accent).frame(height: ComposerMetrics.rowHeight)
-                    .overlay { RoundedRectangle(cornerRadius: 6).strokeBorder(DotistDesign.accent.opacity(composerCueVisible ? 0.5 : 0), lineWidth: 1).allowsHitTesting(false) }
-                    .accessibilityIdentifier("composer-input")
-                if !tagSuggestions.isEmpty && !tagSuggestionsDismissed {
-                    VStack(alignment: .leading, spacing: 0) {
-                        ForEach(Array(tagSuggestions.enumerated()), id: \.element) { index, tag in
-                            Button("#" + tag) { selectedSuggestion = index; _ = chooseSuggestion(force: true) }
-                                .buttonStyle(.plain).modifier(DotistFocusRing()).font(font(12, index == selectedSuggestion ? .medium : .regular)).foregroundColor(index == selectedSuggestion ? DotistDesign.ink : DotistDesign.muted).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 8).frame(height: 28)
-                        }
-                    }.glassEffect(.regular, in: .rect(cornerRadius: 12)).offset(y: -CGFloat(tagSuggestions.count * 28 + 6)).zIndex(1)
-                }
-            }.frame(maxWidth: .infinity).frame(height: ComposerMetrics.rowHeight)
-                .anchorPreference(key: ComposerInputBounds.self, value: .bounds) { $0 }
-                .onChange(of: composer) { _ in selectedSuggestion = -1; tagSuggestionsDismissed = false; dismissComposerCue() }
-                .onChange(of: composerFocused) { focused in if !focused { tagSuggestionsDismissed = false; dismissComposerCue() } }
-            Button { showDuePicker.toggle() } label: {
-                IconTextRow(spacing: 4) {
-                    if let dateLabel { OpticalText(title: dateLabel, size: 12, language: model.language).lineLimit(1) }
-                    ComposerCalendarIcon(language: model.language).opacity(dateLabel != nil || composerHovered || composerFocused ? 1 : 0)
-                }.foregroundColor(shownDue == nil ? DotistDesign.muted : DotistDesign.accent)
-            }
-                .buttonStyle(.plain).frame(height: ComposerMetrics.rowHeight).modifier(DotistFocusRing()).accessibilityLabel(Text(model.text("设置到期日")))
-                .accessibilityValue(Text(dateLabel ?? ""))
-                .help(dateHelp)
-                .disabled(composerComposing)
-                .accessibilityIdentifier("composer-due")
-                .popover(isPresented: $showDuePicker) {
-                    RangeCalendar(model: model, start: entry.day ?? "", end: entry.day ?? "", choose: { date, _ in
-                        setComposerDate(.selected(date))
-                    }, close: { showDuePicker = false }, single: true, clear: { setComposerDate(.cleared) })
-                }
-
-        }.padding(.leading, 16).padding(.trailing, 11).frame(height: ComposerMetrics.barHeight)
-            .backgroundPreferenceValue(ComposerInputBounds.self) { anchor in
-                GeometryReader { geometry in
-                    if let anchor {
-                        let input = geometry[anchor]
-                        let leading = input.minX - ComposerMetrics.glassLeadingInset
-                        // Match the original field surround, including the date control.
-                        let width = max(0, geometry.size.width - 8 - leading)
-                        ComposerGlass(focused: composerFocused, color: model.themeColor(forGroup: state.groupID))
-                            .frame(width: width, height: 36)
-                            .position(x: leading + width / 2, y: input.midY)
-                    }
-                }
-                .allowsHitTesting(false)
-            }
-            .onHover { composerHovered = $0 }
-            .overlay(alignment: .top) { Rectangle().fill(DotistDesign.rule.opacity(0.65)).frame(height: 0.5).padding(.horizontal, 12) }
-            #if DEBUG
-            .background(ComposerBarLayoutAnchor().allowsHitTesting(false).accessibilityHidden(true))
-            #endif
-    }
-
-    var groupShelf: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-        HStack(spacing: 18) {
-            ForEach(dropGroupIDs, id: \.self) { id in
-                OpticalText(title: model.groupDisplayName(id), size: 14, weight: shelfTarget == id ? .semibold : .regular, serif: true, language: model.language)
-                    .foregroundColor(shelfTarget == id ? DotistDesign.ink : DotistDesign.faint)
-                    .frame(height: 48).contentShape(Rectangle())
-                    .background(GeometryReader { geometry in
-                        Color.clear.preference(key: TaskShelfFrameKey.self, value: [id: geometry.frame(in: .named(Self.listSpace))])
-                    })
-            }
-        }.padding(.horizontal, 16).frame(height: 48)
-        }.frame(height: ComposerMetrics.barHeight)
-    }
-
-    private var tagSuggestions: [String] {
-        guard !composerComposing, let range = composer.range(of: "(^|\\s)#([^\\s#]*)$", options: .regularExpression),
-              let hash = composer[range].lastIndex(of: "#") else { return [] }
-        let prefix = String(composer[composer.index(after: hash)...])
-        return Array(model.tagCounts.filter { $0.open > 0 && $0.tag.lowercased().hasPrefix(prefix.lowercased()) && $0.tag != prefix }.prefix(6).map(\.tag))
-    }
-    private func chooseSuggestion(force: Bool) -> Bool {
-        let values = tagSuggestions
-        guard !values.isEmpty, force || selectedSuggestion >= 0,
-              let range = composer.range(of: "#([^\\s#]*)$", options: .regularExpression) else { return false }
-        composer.replaceSubrange(range, with: "#\(values[max(0, min(selectedSuggestion, values.count - 1))]) ")
-        selectedSuggestion = -1
-        return true
-    }
-
-    private var resolvedComposer: TaskEntryDate.Submission {
-        let fallback = ["today", "tomorrow", "week", "nextweek", "next7"].contains(state.scope) ? rangeBounds.0 : nil
-        return composerDate.resolve(composer, fallback: fallback, composing: composerComposing)
-    }
-
-    private func setComposerDate(_ selection: TaskEntryDate.Selection) {
-        composerDate.selection = selection
-        showDuePicker = false
+    func focusEmptyStateComposer(_ context: TaskEmptyState) {
+        clearInputs()
+        selection.update { $0.clear() }
+        category = context.groupID
+        composerDate.contextDay = context.dueDate
         composerFocused = true
+        updateComposerBar()
+        if composerField.currentEditor() == nil {
+            window?.makeFirstResponder(composerField)
+        }
+
+        let generation = UUID()
+        composerCueGeneration = generation
+        composerCueVisible = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
+            guard let self, self.composerCueGeneration == generation else { return }
+            if DotistMotion.shouldReduceMotion {
+                self.composerCueVisible = false
+            } else {
+                DotistMotion.animate(duration: 0.2, timing: .easeOut) {
+                    self.composerCueVisible = false
+                }
+            }
+        }
     }
 
-    private func addTask() {
-        guard !composerComposing, !composerSubmitting else { return }
-        let entry = resolvedComposer
-        guard !entry.title.isEmpty else { return }
-        let submittedText = composer
-        let submittedDate = composerDate
-        let plan = state.planScope
-        let selectedCategory = dropGroupIDs.contains(category) ? category : DotistGroup.inboxID
-        composerSubmitting = true
-        model.change(completed: {
-            composerSubmitting = false
-            if composer == submittedText { composer = "" }
-            if composerDate == submittedDate { composerDate = TaskEntryDate() }
-        }, failed: { composerSubmitting = false }) {
-            _ = try $0.addTask(title: entry.title, category: selectedCategory, dueDate: entry.day, plan: plan)
+    func dismissComposerCue() {
+        composerCueGeneration = UUID()
+        composerCueVisible = false
+    }
+
+    // MARK: - NSTextFieldDelegate (Bottom Composer)
+
+    func controlTextDidBeginEditing(_ notification: Notification) {
+        composerFocused = true
+        if let editor = notification.userInfo?["NSFieldEditor"] as? NSTextView {
+            editor.insertionPointColor = DotistDesign.accent
+            editor.allowsUndo = true
         }
+    }
+
+    func controlTextDidEndEditing(_ notification: Notification) {
+        composerComposing = false
+        composerFocused = false
+    }
+
+    func controlTextDidChange(_ notification: Notification) {
+        guard let field = notification.object as? NSTextField, field === composerField else { return }
+        composerText = field.stringValue
+        selectedSuggestion = -1
+        tagSuggestionsDismissed = false
+        dismissComposerCue()
+        updateComposerBar()
+        updateTagSuggestionsPopup()
+    }
+
+    func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
+        guard control === composerField, !textView.hasMarkedText() else { return false }
+        if selector == #selector(NSResponder.moveDown(_:)) {
+            let values = tagSuggestions
+            guard !values.isEmpty else { return false }
+            selectedSuggestion = (selectedSuggestion + 1 + values.count) % values.count
+            updateTagSuggestionsPopup()
+            return true
+        }
+        if selector == #selector(NSResponder.moveUp(_:)) {
+            let values = tagSuggestions
+            guard !values.isEmpty else { return false }
+            selectedSuggestion = (selectedSuggestion - 1 + values.count) % values.count
+            updateTagSuggestionsPopup()
+            return true
+        }
+        if selector == #selector(NSResponder.insertTab(_:)) {
+            return chooseSuggestion(force: true)
+        }
+        if selector == #selector(NSResponder.cancelOperation(_:)) {
+            if !tagSuggestions.isEmpty && !tagSuggestionsDismissed {
+                tagSuggestionsDismissed = true
+                selectedSuggestion = -1
+                updateTagSuggestionsPopup()
+            } else {
+                window?.makeFirstResponder(nil)
+                composerFocused = false
+            }
+            return true
+        }
+        if selector == #selector(NSResponder.insertNewline(_:)) {
+            if !chooseSuggestion(force: false) {
+                addTaskFromComposer()
+            }
+            return true
+        }
+        return false
     }
 }

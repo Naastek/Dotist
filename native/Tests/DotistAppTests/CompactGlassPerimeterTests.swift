@@ -1,21 +1,26 @@
 import AppKit
-import SwiftUI
 import XCTest
 @testable import DotistApp
 
-/// These assertions concern the custom white perimeter only. They cannot
-/// establish WindowServer glass appearance in an active or inactive window.
+/// These assertions concern the physical Liquid Glass perimeter rim only. They
+/// cannot establish WindowServer glass appearance in an active or inactive window.
 @MainActor
 final class CompactGlassPerimeterTests: XCTestCase {
     func testCompactPerimeterRemainsVisibleAlongBothArcsAndStraightEdges() throws {
-        for scheme in [ColorScheme.light, .dark] {
+        for scheme in [DotistColorScheme.light, .dark] {
             for width in [CGFloat(48), 96, 144, 240, 440] {
                 for scale in [CGFloat(1), 2] {
                     let size = CGSize(width: width, height: 48)
-                    let image = try render(GlassEdge(cornerRadius: 24, scheme: scheme)
-                        .frame(width: width, height: 48), size: size, scale: scale)
-                    let path = RoundedRectangle(cornerRadius: 24, style: .continuous)
-                        .path(in: CGRect(origin: .zero, size: size)).cgPath
+                    let form: LiquidGlassOpticsRenderer.FormKind = width <= 60 ? .bubble : .strip
+                    let cgImage = try XCTUnwrap(LiquidGlassOpticsRenderer.rimImage(
+                        size: size,
+                        cornerRadius: 24,
+                        form: form,
+                        dark: scheme == .dark,
+                        scale: scale
+                    ))
+                    let image = NSBitmapImageRep(cgImage: cgImage)
+                    let path = DotistContinuousPath.roundedRect(in: CGRect(origin: .zero, size: size), cornerRadius: 24)
                     // The neighborhood includes the inward stroke and tolerates
                     // antialiasing at 1x without relying on one edge pixel.
                     for point in perimeterPoints(path) {
@@ -38,22 +43,23 @@ final class CompactGlassPerimeterTests: XCTestCase {
                     XCTAssertLessThan(try XCTUnwrap(image.colorAt(x: Int(width * scale / 2), y: Int(24 * scale))).alphaComponent, 0.01,
                         "A continuous rim must leave the interior clear")
                 }
+
+                // Also confirm the live PhysicalLiquidGlassRimView mounts and paints a clear-interior rim.
+                let rimView = PhysicalLiquidGlassRimView(frame: NSRect(x: 0, y: 0, width: width, height: 48))
+                rimView.cornerRadius = 24
+                rimView.compact = true
+                rimView.isDark = scheme == .dark
+                rimView.transitioning = false
+                rimView.updateRim()
+                let rendered = try XCTUnwrap(renderAppKitView(
+                    rimView,
+                    size: CGSize(width: width, height: 48),
+                    scale: 2,
+                    appearance: scheme == .dark ? .darkAqua : .aqua
+                ))
+                XCTAssertLessThan(try XCTUnwrap(rendered.colorAt(x: rendered.pixelsWide / 2, y: rendered.pixelsHigh / 2)).alphaComponent, 0.01)
             }
         }
-    }
-
-    private func render<V: View>(_ view: V, size: CGSize, scale: CGFloat) throws -> NSBitmapImageRep {
-        let width = Int(size.width * scale), height = Int(size.height * scale)
-        let space = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
-        let context = try XCTUnwrap(CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
-            bytesPerRow: width * 4, space: space,
-            bitmapInfo: CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue))
-        context.clear(CGRect(x: 0, y: 0, width: width, height: height))
-        context.scaleBy(x: scale, y: scale)
-        let renderer = ImageRenderer(content: view)
-        renderer.proposedSize = ProposedViewSize(size)
-        renderer.render { _, draw in draw(context) }
-        return NSBitmapImageRep(cgImage: try XCTUnwrap(context.makeImage()))
     }
 
     private func perimeterPoints(_ path: CGPath) -> [CGPoint] {

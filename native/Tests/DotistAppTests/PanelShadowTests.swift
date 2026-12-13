@@ -1,11 +1,41 @@
 import AppKit
 import DotistCore
-import SwiftUI
+import QuartzCore
 import XCTest
 @testable import DotistApp
 
 @MainActor
 final class PanelShadowTests: XCTestCase {
+    private final class ShapeMaskView: FlippedView {
+        private let shapeLayer = CAShapeLayer()
+        var shape: FloatingPanelShape { didSet { updatePath() } }
+
+        init(frame: CGRect, shape: FloatingPanelShape) {
+            self.shape = shape
+            super.init(frame: frame)
+            wantsLayer = true
+            layer?.masksToBounds = false
+            shapeLayer.fillColor = NSColor.white.cgColor
+            layer?.addSublayer(shapeLayer)
+            updatePath()
+        }
+
+        required init?(coder: NSCoder) { nil }
+        override var isOpaque: Bool { false }
+
+        override func layout() {
+            super.layout()
+            updatePath()
+        }
+
+        private func updatePath() {
+            DotistMotion.disableActions {
+                shapeLayer.frame = bounds
+                shapeLayer.path = shape.cgPath(in: bounds)
+            }
+        }
+    }
+
     private func model() throws -> AppModel {
         _ = NSApplication.shared
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("dotist-shadow-wN3-\(UUID().uuidString)")
@@ -17,32 +47,40 @@ final class PanelShadowTests: XCTestCase {
         // Rasterizers omit compositor-only glass. Exercise the production opaque
         // accessibility branch so these positive coverage/shape assertions stay
         // meaningful at both display scales and on both sides of the screen.
-        // The SDK backing environment key is injected only inside this fixture.
         for reveal in [CGFloat(0), 0.3, 0.6, 1] {
             for onRight in [false, true] {
                 for scale in [CGFloat(1), 2] {
-                    for scheme in [ColorScheme.light, .dark] {
+                    for scheme in [DotistColorScheme.light, .dark] {
                         let size = CGSize(width: 280, height: 48)
+                        let paddedSize = CGSize(width: size.width + 24, height: size.height + 24)
                         let surfaceWidth = 48 + (size.width - 48) * reveal
                         let x = onRight ? size.width - surfaceWidth : 0
-                        let content = FloatingSurface(material: .regular, compact: true,
-                            transitioning: false, onRight: onRight, size: size, reveal: reveal, color: .orange)
-                            .frame(width: size.width, height: size.height).padding(12)
-                            .environment(\.colorScheme, scheme)
-                            .environment(\.displayScale, scale)
-                            .environment(\._accessibilityReduceTransparency, true)
-                        let renderer = ImageRenderer(content: content)
-                        renderer.scale = scale
-                        let bitmap = NSBitmapImageRep(cgImage: try XCTUnwrap(renderer.cgImage))
-                        // Rasterize the expected shape at the same display scale;
-                        // continuous corners use a different native rasterization
-                        // from testing CGPath.contains at pixel centers.
-                        let maskRenderer = ImageRenderer(content: Color.white
-                            .clipShape(FloatingPanelShape(compact: true, transitioning: false, onRight: onRight, reveal: reveal))
-                            .frame(width: size.width, height: size.height).padding(12)
-                            .environment(\.displayScale, scale))
-                        maskRenderer.scale = scale
-                        let mask = NSBitmapImageRep(cgImage: try XCTUnwrap(maskRenderer.cgImage))
+                        let appearance: NSAppearance.Name = scheme == .dark ? .darkAqua : .aqua
+
+                        let container = FlippedView(frame: CGRect(origin: .zero, size: paddedSize))
+                        let surface = FloatingSurfaceView(frame: CGRect(x: 12, y: 12, width: size.width, height: size.height))
+                        surface.material = .regular
+                        surface.compact = true
+                        surface.transitioning = false
+                        surface.onRight = onRight
+                        surface.reveal = reveal
+                        surface.groupColor = .orange
+                        surface.reduceTransparencyOverride = true
+                        surface.schemeOverride = scheme
+                        surface.syncAll()
+                        container.addSubview(surface)
+                        let bitmap = try XCTUnwrap(renderAppKitView(container, size: paddedSize, scale: scale, appearance: appearance))
+
+                        // Rasterize the expected shape at the same display scale using
+                        // the exact same CAShapeLayer continuous-corner path.
+                        let maskContainer = FlippedView(frame: CGRect(origin: .zero, size: paddedSize))
+                        let shapeView = ShapeMaskView(
+                            frame: CGRect(x: 12, y: 12, width: size.width, height: size.height),
+                            shape: FloatingPanelShape(compact: true, transitioning: false, onRight: onRight, reveal: reveal)
+                        )
+                        maskContainer.addSubview(shapeView)
+                        let mask = try XCTUnwrap(renderAppKitView(maskContainer, size: paddedSize, scale: scale, appearance: appearance))
+
                         var exteriorPixels = 0
                         var maximumExteriorAlpha: CGFloat = 0
                         var exteriorPoint = CGPoint.zero
@@ -59,15 +97,22 @@ final class PanelShadowTests: XCTestCase {
                         XCTAssertGreaterThan(exteriorPixels, 500)
                         XCTAssertEqual(maximumExteriorAlpha, 0,
                             "Second surface outside capsule: reveal=\(reveal), side=\(onRight), scale=\(scale), point=\(exteriorPoint)")
+
                         // Compare the interior with a single isolated production
-                        // material. A second filled layer would change its alpha/tint.
-                        let reference = ImageRenderer(content: FloatingPanelMaterial(material: .regular, compact: true, color: .orange)
-                            .frame(width: surfaceWidth, height: 48)
-                            .environment(\.colorScheme, scheme)
-                            .environment(\.displayScale, scale)
-                            .environment(\._accessibilityReduceTransparency, true))
-                        reference.scale = scale
-                        let referenceBitmap = NSBitmapImageRep(cgImage: try XCTUnwrap(reference.cgImage))
+                        // surface. A second filled layer would change its alpha/tint.
+                        let refSize = CGSize(width: surfaceWidth, height: 48)
+                        let referenceView = FloatingSurfaceView(frame: CGRect(origin: .zero, size: refSize))
+                        referenceView.material = .regular
+                        referenceView.compact = true
+                        referenceView.transitioning = false
+                        referenceView.onRight = onRight
+                        referenceView.reveal = 1
+                        referenceView.groupColor = .orange
+                        referenceView.reduceTransparencyOverride = true
+                        referenceView.schemeOverride = scheme
+                        referenceView.syncAll()
+                        let referenceBitmap = try XCTUnwrap(renderAppKitView(referenceView, size: refSize, scale: scale, appearance: appearance))
+
                         for fraction in [CGFloat(0.25), 0.5, 0.75] {
                             let px = Int((12 + x + surfaceWidth * fraction) * scale)
                             let expected = try XCTUnwrap(referenceBitmap.colorAt(x: Int(surfaceWidth * fraction * scale), y: Int(24 * scale))?.usingColorSpace(.sRGB))
@@ -92,32 +137,44 @@ final class PanelShadowTests: XCTestCase {
         panel.isOpaque = false
         panel.backgroundColor = .clear
         panel.hasShadow = false
+        panel.appearance = NSAppearance(named: .aqua)
         defer { panel.close() }
         let evidence = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent(".cache/integration-install/pixel-evidence/panel-shadow")
         try FileManager.default.createDirectory(at: evidence, withIntermediateDirectories: true)
         var pixelEvidence = ["onRight,width,reveal,scale,x,y,red,green,blue,alpha,maskAlpha,neighborMaskMax"]
-        let host = DotistHostingView(rootView: FloatingSurface(material: .regular,
-            compact: true, transitioning: false, onRight: true, size: CGSize(width: 280, height: 48), reveal: 0, color: .orange)
-            .environment(\._accessibilityReduceTransparency, true))
-        host.sizingOptions = []
+
+        let host = FloatingSurfaceView(frame: CGRect(x: 0, y: 0, width: 280, height: 48))
+        host.material = .regular
+        host.compact = true
+        host.transitioning = false
+        host.onRight = true
+        host.reveal = 0
+        host.groupColor = .orange
+        host.reduceTransparencyOverride = true
+        host.schemeOverride = .light
         panel.contentView = host
+
         let referencePanel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 280, height: 48),
             styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         referencePanel.isReleasedWhenClosed = false; referencePanel.isOpaque = false
         referencePanel.backgroundColor = .clear; referencePanel.hasShadow = false
+        referencePanel.appearance = NSAppearance(named: .aqua)
         defer { referencePanel.close() }
-        let referenceHost = DotistHostingView(rootView: AnyView(Color.clear))
-        referenceHost.sizingOptions = []
+        let referenceHost = ShapeMaskView(
+            frame: CGRect(x: 0, y: 0, width: 280, height: 48),
+            shape: FloatingPanelShape(compact: true, transitioning: false, onRight: true, reveal: 0)
+        )
         referencePanel.contentView = referenceHost
+
         for onRight in [false, true] {
             for (width, reveal) in [(CGFloat(280), CGFloat(0)), (320, 0.3), (250, 0.6), (280, 1), (48, 0)] {
                 let size = CGSize(width: width, height: 48)
                 panel.setFrame(NSRect(origin: .zero, size: size), display: false)
                 host.frame = CGRect(origin: .zero, size: size)
-                host.rootView = FloatingSurface(material: .regular, compact: true,
-                    transitioning: false, onRight: onRight, size: size, reveal: reveal, color: .orange)
-                    .environment(\._accessibilityReduceTransparency, true)
+                host.onRight = onRight
+                host.reveal = reveal
+                host.syncAll()
                 host.layoutSubtreeIfNeeded()
                 try await Task.sleep(for: .milliseconds(35))
                 host.layoutSubtreeIfNeeded()
@@ -127,13 +184,12 @@ final class PanelShadowTests: XCTestCase {
                 let scale = CGFloat(bitmap.pixelsWide) / width
                 let surfaceWidth = 48 + (width - 48) * reveal
                 let minX = onRight ? width - surfaceWidth : 0
+
                 // Capture the independent shape through the same window-backed
-                // raster path and scale as the production surface. A separately
-                // rendered ImageRenderer mask has different corner coverage.
+                // raster path and scale as the production surface.
                 referencePanel.setFrame(NSRect(origin: .zero, size: size), display: false)
                 referenceHost.frame = CGRect(origin: .zero, size: size)
-                referenceHost.rootView = AnyView(FloatingPanelShape(compact: true, transitioning: false,
-                    onRight: onRight, reveal: reveal).fill(Color.white).frame(width: size.width, height: size.height))
+                referenceHost.shape = FloatingPanelShape(compact: true, transitioning: false, onRight: onRight, reveal: reveal)
                 referenceHost.layoutSubtreeIfNeeded()
                 try await Task.sleep(for: .milliseconds(35))
                 referenceHost.layoutSubtreeIfNeeded()
@@ -160,8 +216,6 @@ final class PanelShadowTests: XCTestCase {
                 }
                 for y in stride(from: 0, to: bitmap.pixelsHigh, by: 3) {
                     for x in stride(from: 0, to: bitmap.pixelsWide, by: 3) {
-                        // cacheDisplay and ImageRenderer may differ by one
-                        // antialias pixel at a native continuous corner.
                         let boundary = (-1...1).contains { dy in
                             (-1...1).contains { dx in
                                 let mx = x + dx, my = y + dy
@@ -372,6 +426,7 @@ final class PanelShadowTests: XCTestCase {
         XCTAssertEqual(input.pendingFrameAnimationCount, 0)
     }
 
+    #if DEBUG
     func testGlassDebugChangesDoNotOverrideTaskPanelShadow() throws {
         let model = try model()
         let input = PanelMotionTestEnvironment()
@@ -391,6 +446,7 @@ final class PanelShadowTests: XCTestCase {
         motion.toggleBubble(in: input.area, animated: false)
         XCTAssertFalse(panel.hasShadow)
     }
+    #endif
 
     func testQueuedHoverToggleAndStoppedCompletionPreserveShadowPolicy() throws {
         let model = try model()
@@ -426,6 +482,7 @@ final class PanelShadowTests: XCTestCase {
         XCTAssertFalse(panel.hasShadow)
     }
 
+    #if DEBUG
     func testShadowRefreshContinuesAfterViewUpdatesAndStopsWhenRemoved() throws {
         _ = NSApplication.shared
         let panel = ShadowCountingPanel(contentRect: NSRect(x: 0, y: 0, width: 280, height: 48), styleMask: [.borderless], backing: .buffered, defer: false)
@@ -476,6 +533,7 @@ final class PanelShadowTests: XCTestCase {
         panel.contentView = nil
         XCTAssertFalse(reopenedTimer.isValid, "Removing the view must stop refreshing")
     }
+    #endif
 }
 
 private final class ShadowCountingPanel: NSPanel {

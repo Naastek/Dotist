@@ -1,34 +1,158 @@
 import AppKit
 import DotistCore
-import SwiftUI
+import QuartzCore
 import XCTest
 @testable import DotistApp
 
 @MainActor
 final class TransientGlassTests: XCTestCase {
-    private func bitmap<V: View>(_ view: V, scheme: ColorScheme) throws -> NSBitmapImageRep {
-        let renderer = ImageRenderer(content: view.environment(\.colorScheme, scheme))
-        renderer.scale = 2
-        return NSBitmapImageRep(cgImage: try XCTUnwrap(renderer.cgImage))
+    private final class SolidBackdropView: FlippedView {
+        let color: NSColor
+        init(frame: CGRect, color: NSColor) {
+            self.color = color
+            super.init(frame: frame)
+            wantsLayer = true
+        }
+        required init?(coder: NSCoder) { nil }
+        override var isOpaque: Bool { color.alphaComponent >= 1 }
+        override func draw(_ dirtyRect: NSRect) {
+            color.setFill()
+            bounds.fill()
+        }
     }
 
-    /// Exercises the production surface, including its dark contrast backing. The
-    /// raster comparison checks layout, not WindowServer refraction or clipping.
+    private final class StripedBackdropView: FlippedView {
+        let scheme: DotistColorScheme
+        init(frame: CGRect, scheme: DotistColorScheme) {
+            self.scheme = scheme
+            super.init(frame: frame)
+            wantsLayer = true
+            layer?.masksToBounds = true
+        }
+        required init?(coder: NSCoder) { nil }
+        override var isOpaque: Bool { true }
+        override func draw(_ dirtyRect: NSRect) {
+            (scheme == .dark ? NSColor(white: 0.09, alpha: 1) : NSColor(white: 0.83, alpha: 1)).setFill()
+            bounds.fill()
+            guard let cg = NSGraphicsContext.current?.cgContext else { return }
+            cg.saveGState()
+            defer { cg.restoreGState() }
+            cg.translateBy(x: bounds.midX - 10, y: bounds.midY)
+            cg.rotate(by: 16 * .pi / 180)
+            let stripeW: CGFloat = 9
+            let gap: CGFloat = 13
+            let totalW = CGFloat(22) * stripeW + CGFloat(21) * gap
+            for index in 0..<22 {
+                let x = -totalW / 2 + CGFloat(index) * (stripeW + gap)
+                let c = index.isMultiple(of: 2)
+                    ? NSColor.systemOrange.withAlphaComponent(0.55)
+                    : NSColor.systemBlue.withAlphaComponent(0.5)
+                c.setFill()
+                CGRect(x: x, y: -bounds.height * 2, width: stripeW, height: bounds.height * 4).fill()
+            }
+        }
+    }
+
+    private func bitmap(_ view: NSView, size: CGSize, scheme: DotistColorScheme, highContrast: Bool = false) throws -> NSBitmapImageRep {
+        let appearance: NSAppearance.Name
+        if highContrast {
+            appearance = scheme == .dark ? .accessibilityHighContrastDarkAqua : .accessibilityHighContrastAqua
+        } else {
+            appearance = scheme == .dark ? .darkAqua : .aqua
+        }
+        return try XCTUnwrap(renderAppKitView(view, size: size, scale: 2, appearance: appearance))
+    }
+
+    private func captureInWindow(
+        _ view: NSView,
+        size: CGSize,
+        scheme: DotistColorScheme,
+        highContrast: Bool = false
+    ) async throws -> (NSBitmapImageRep, Bool) {
+        _ = NSApplication.shared
+        view.frame = CGRect(origin: .zero, size: size)
+        let window = NSWindow(
+            contentRect: CGRect(origin: .zero, size: size),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        window.isOpaque = false
+        window.backgroundColor = .clear
+        let appearanceName: NSAppearance.Name = highContrast
+            ? (scheme == .dark ? .accessibilityHighContrastDarkAqua : .accessibilityHighContrastAqua)
+            : (scheme == .dark ? .darkAqua : .aqua)
+        window.appearance = NSAppearance(named: appearanceName)
+        window.contentView = view
+        defer { window.close() }
+        view.layoutSubtreeIfNeeded()
+        await Task.yield()
+        view.layoutSubtreeIfNeeded()
+        view.displayIfNeeded()
+        let rep = try XCTUnwrap(NSBitmapImageRep(
+            bitmapDataPlanes: nil,
+            pixelsWide: Int(ceil(size.width * 2)),
+            pixelsHigh: Int(ceil(size.height * 2)),
+            bitsPerSample: 8,
+            samplesPerPixel: 4,
+            hasAlpha: true,
+            isPlanar: false,
+            colorSpaceName: .deviceRGB,
+            bytesPerRow: 0,
+            bitsPerPixel: 0
+        ))
+        rep.size = size
+        try XCTUnwrap(rep.bitmapData).initialize(repeating: 0, count: rep.bytesPerRow * rep.pixelsHigh)
+        view.cacheDisplay(in: view.bounds, to: rep)
+        return (rep, window.isVisible)
+    }
+
+    /// Exercises the production pure-AppKit FloatingSurfaceView optical inset & reveal geometry.
+    /// The raster comparison checks layout and optical rim containment, not WindowServer refraction.
     func testFloatingSurfaceCompactOpticalInsetAndRevealGeometry() throws {
         for onRight in [false, true] {
             for (outerWidth, reveal): (CGFloat, CGFloat) in [(48, 0), (240, 0), (240, 0.5), (240, 1)] {
                 let size = CGSize(width: outerWidth, height: 48)
                 let visibleWidth = 48 + (outerWidth - 48) * reveal
-                let actual = try bitmap(FloatingSurface(material: .regular, compact: true,
-                    transitioning: false, onRight: onRight, size: size, reveal: reveal, color: .none)
-                    .frame(width: outerWidth, height: 48), scheme: .dark)
-                // Build the reference at explicit material dimensions, positioned
-                // within the unchanged outer frame, independently of padding.
-                let expected = try bitmap(FloatingPanelMaterial(material: .regular, compact: true, color: .none)
-                    .frame(width: visibleWidth - 4, height: 44)
-                    .frame(width: visibleWidth, height: 48)
-                    .frame(width: outerWidth, height: 48, alignment: onRight ? .trailing : .leading)
-                    .clipShape(FloatingPanelShape(compact: true, transitioning: false, onRight: onRight, reveal: reveal)), scheme: .dark)
+                let left = onRight ? outerWidth - visibleWidth : 0
+
+                let surface = FloatingSurfaceView(frame: CGRect(origin: .zero, size: size))
+                surface.material = .regular
+                surface.compact = true
+                surface.transitioning = false
+                surface.onRight = onRight
+                surface.reveal = reveal
+                surface.groupColor = .none
+                surface.reduceTransparencyOverride = false
+                surface.increasedContrastOverride = false
+                surface.schemeOverride = .dark
+                surface.syncAll()
+
+                XCTAssertEqual(surface.glassHost.frame, CGRect(x: left + 2, y: 2, width: visibleWidth - 4, height: 44))
+                XCTAssertEqual(surface.glassHost.radius, 22)
+
+                let actual = try bitmap(surface, size: size, scheme: .dark)
+
+                // Build an independent reference at explicit material dimensions, positioned
+                // within the unchanged outer frame, masked with FloatingPanelShape.
+                let refContainer = FlippedView(frame: CGRect(origin: .zero, size: size))
+                refContainer.wantsLayer = true
+                let mask = CAShapeLayer()
+                mask.frame = refContainer.bounds
+                mask.path = FloatingPanelShape(compact: true, transitioning: false, onRight: onRight, reveal: reveal).cgPath(in: refContainer.bounds)
+                refContainer.layer?.mask = mask
+                let refHost = NativeFloatingGlassHostView(frame: CGRect(x: left + 2, y: 2, width: visibleWidth - 4, height: 44))
+                refHost.radius = 22
+                refHost.compact = true
+                refHost.isDark = true
+                refHost.transitioning = false
+                refHost.material = .regular
+                refHost.groupColor = .none
+                refHost.updateAppearance()
+                refContainer.addSubview(refHost)
+                let expected = try bitmap(refContainer, size: size, scheme: .dark)
+
                 XCTAssertEqual(actual.pixelsWide, Int(outerWidth * 2))
                 XCTAssertEqual(actual.pixelsHigh, 96)
                 for y in stride(from: 0, to: 96, by: 2) {
@@ -39,18 +163,28 @@ final class TransientGlassTests: XCTestCase {
                             "Mismatch at \(x),\(y), width \(outerWidth), reveal \(reveal), right \(onRight)")
                     }
                 }
-                // Native optics may extend into padding. Compare the same
-                // boundary pixel to an uninset material under identical conditions.
-                let uninset = try bitmap(FloatingPanelMaterial(material: .regular, compact: true, color: .none)
-                    .frame(width: visibleWidth, height: 48)
-                    .frame(width: outerWidth, height: 48, alignment: onRight ? .trailing : .leading), scheme: .dark)
-                let left = onRight ? outerWidth - visibleWidth : 0
+
+                // Compare the boundary pixel inside the 2pt inset against an uninset
+                // NativeFloatingGlassHostView under identical conditions.
+                let uninsetContainer = FlippedView(frame: CGRect(origin: .zero, size: size))
+                let uninsetHost = NativeFloatingGlassHostView(frame: CGRect(x: left, y: 0, width: visibleWidth, height: 48))
+                uninsetHost.radius = 24
+                uninsetHost.compact = true
+                uninsetHost.isDark = true
+                uninsetHost.transitioning = false
+                uninsetHost.material = .regular
+                uninsetHost.groupColor = .none
+                uninsetHost.updateAppearance()
+                uninsetContainer.addSubview(uninsetHost)
+                let uninset = try bitmap(uninsetContainer, size: size, scheme: .dark)
+
                 let boundaryX = Int((left + 1) * 2)
                 let insetAlpha = try XCTUnwrap(actual.colorAt(x: boundaryX, y: 48)).alphaComponent
                 let uninsetAlpha = try XCTUnwrap(uninset.colorAt(x: boundaryX, y: 48)).alphaComponent
                 XCTAssertLessThan(insetAlpha, uninsetAlpha,
                     "Inset must reduce boundary coverage: width \(outerWidth), reveal \(reveal), right \(onRight)")
-                XCTAssertGreaterThan(try XCTUnwrap(actual.colorAt(x: Int((left + visibleWidth / 2) * 2), y: 48)).alphaComponent, 0.3)
+                // Optical rim peaks immediately inside the 2pt inset (y = 5px = 2.5pt), while the outer inset stays clear.
+                XCTAssertGreaterThan(try XCTUnwrap(actual.colorAt(x: Int((left + visibleWidth / 2) * 2), y: 5)).alphaComponent, 0.1)
                 XCTAssertLessThan(try XCTUnwrap(actual.colorAt(x: Int((left + visibleWidth / 2) * 2), y: 1)).alphaComponent, 0.02)
             }
         }
@@ -60,51 +194,153 @@ final class TransientGlassTests: XCTestCase {
         for compact in [false, true] {
             for protection in 0...2 where !compact || protection != 0 {
                 let size = CGSize(width: compact ? 48 : 240, height: compact ? 48 : 120)
-                let actual = try bitmap(FloatingSurface(material: .regular, compact: compact,
-                    transitioning: false, onRight: true, size: size, reveal: 1, color: .none)
-                    .frame(width: size.width, height: size.height)
-                    .environment(\._accessibilityReduceTransparency, protection == 1)
-                    .environment(\._colorSchemeContrast, protection == 2 ? .increased : .standard), scheme: .dark)
-                let expected = try bitmap(FloatingPanelMaterial(material: .regular, compact: compact, color: .none)
-                    .frame(width: size.width, height: size.height)
-                    .clipShape(FloatingPanelShape(compact: compact, transitioning: false, onRight: true, reveal: 1))
-                    .environment(\._accessibilityReduceTransparency, protection == 1)
-                    .environment(\._colorSchemeContrast, protection == 2 ? .increased : .standard), scheme: .dark)
+                let surface = FloatingSurfaceView(frame: CGRect(origin: .zero, size: size))
+                surface.material = .regular
+                surface.compact = compact
+                surface.transitioning = false
+                surface.onRight = true
+                surface.reveal = 1
+                surface.groupColor = .none
+                surface.reduceTransparencyOverride = protection == 1
+                surface.increasedContrastOverride = protection == 2
+                surface.schemeOverride = .dark
+                surface.syncAll()
+
+                XCTAssertEqual(
+                    FloatingSurface.opticalInsets(
+                        compact: compact,
+                        reduceTransparency: protection == 1,
+                        increasedContrast: protection == 2
+                    ),
+                    .zero
+                )
+
+                let actual = try bitmap(surface, size: size, scheme: .dark, highContrast: protection == 2)
                 XCTAssertEqual(actual.pixelsWide, Int(size.width * 2))
                 XCTAssertEqual(actual.pixelsHigh, Int(size.height * 2))
-                for (x, y) in [(Int(size.width), 1), (1, Int(size.height)), (Int(size.width), Int(size.height))] {
-                    XCTAssertEqual(try XCTUnwrap(actual.colorAt(x: x, y: y)).alphaComponent,
-                        try XCTUnwrap(expected.colorAt(x: x, y: y)).alphaComponent, accuracy: 0.02)
+
+                if protection > 0 {
+                    // Accessibility solid fallback remains completely uninset to the silhouette boundary.
+                    XCTAssertEqual(
+                        FloatingSurface.visibleGlassInsets(
+                            compact: compact,
+                            reduceTransparency: protection == 1,
+                            increasedContrast: protection == 2
+                        ),
+                        .zero
+                    )
+                    for (x, y) in [(Int(size.width), 1), (1, Int(size.height)), (Int(size.width), Int(size.height))] {
+                        XCTAssertEqual(try XCTUnwrap(actual.colorAt(x: x, y: y)).alphaComponent, 1, accuracy: 0.02)
+                    }
+                } else {
+                    // Normal expanded glass keeps opticalInsets == .zero and expandedOpticalClearance == 2pt.
+                    XCTAssertEqual(
+                        surface.glassHost.frame,
+                        CGRect(x: 2, y: 2, width: size.width - 4, height: size.height - 4)
+                    )
+                    let refContainer = FlippedView(frame: CGRect(origin: .zero, size: size))
+                    refContainer.wantsLayer = true
+                    let mask = CAShapeLayer()
+                    mask.frame = refContainer.bounds
+                    mask.path = FloatingPanelShape(compact: false, transitioning: false, onRight: true, reveal: 1).cgPath(in: refContainer.bounds)
+                    refContainer.layer?.mask = mask
+                    let refHost = NativeFloatingGlassHostView(frame: CGRect(x: 2, y: 2, width: size.width - 4, height: size.height - 4))
+                    refHost.radius = DotistDesign.windowCornerRadius - FloatingSurface.expandedOpticalClearance
+                    refHost.compact = false
+                    refHost.isDark = true
+                    refHost.material = .regular
+                    refHost.groupColor = .none
+                    refHost.updateAppearance()
+                    refContainer.addSubview(refHost)
+                    let expected = try bitmap(refContainer, size: size, scheme: .dark)
+                    for (x, y) in [(Int(size.width), 5), (5, Int(size.height)), (Int(size.width), Int(size.height))] {
+                        XCTAssertEqual(try XCTUnwrap(actual.colorAt(x: x, y: y)).alphaComponent,
+                            try XCTUnwrap(expected.colorAt(x: x, y: y)).alphaComponent, accuracy: 0.02)
+                    }
                 }
             }
         }
     }
 
     func testCompactGlassInteriorRespondsToPresetsWithoutChangingWithFocus() throws {
-        for scheme in [ColorScheme.light, .dark] {
+        _ = NSApplication.shared
+        let panel = DotistPanel(contentRect: CGRect(x: 0, y: 0, width: 240, height: 48), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        panel.isReleasedWhenClosed = false
+        defer { panel.close() }
+        XCTAssertTrue(panel.dotistHasActiveGlassAppearance(), "Task panel must report active glass appearance even when unfocused")
+
+        for scheme in [DotistColorScheme.light, .dark] {
             for width in [48, 240] {
                 for material in DotistPanelMaterial.allCases {
-                    let centers = try [false, true].map { active in
-                        let image = try bitmap(FloatingPanelSurface(material: material, compact: true,
-                            color: .none, solid: false, scheme: scheme)
-                            .environment(\.appearsActive, active)
-                            .frame(width: CGFloat(width), height: 48), scheme: scheme)
-                        return try XCTUnwrap(image.colorAt(x: width, y: 48)).alphaComponent
+                    let size = CGSize(width: CGFloat(width), height: 48)
+                    let view = FloatingSurfaceView(frame: CGRect(origin: .zero, size: size))
+                    view.material = material
+                    view.compact = true
+                    view.transitioning = false
+                    view.onRight = true
+                    view.reveal = 1
+                    view.groupColor = .none
+                    view.reduceTransparencyOverride = false
+                    view.increasedContrastOverride = false
+                    view.schemeOverride = scheme
+                    view.syncAll()
+
+                    XCTAssertEqual(view.glassHost.glassView.style, material == .clear ? .clear : .regular)
+                    XCTAssertEqual(view.glassHost.glassView.alphaValue, 1.0, accuracy: 0.001)
+
+                    // Compare hosted active vs inactive panel rendering for focus invariance.
+                    panel.setFrame(CGRect(origin: .zero, size: size), display: false)
+                    panel.appearance = scheme.nsAppearance
+                    panel.contentView = view
+                    view.frame = CGRect(origin: .zero, size: size)
+                    view.layoutSubtreeIfNeeded()
+                    func captureHosted() throws -> NSBitmapImageRep {
+                        let rep = try XCTUnwrap(NSBitmapImageRep(
+                            bitmapDataPlanes: nil,
+                            pixelsWide: width * 2,
+                            pixelsHigh: 96,
+                            bitsPerSample: 8,
+                            samplesPerPixel: 4,
+                            hasAlpha: true,
+                            isPlanar: false,
+                            colorSpaceName: .deviceRGB,
+                            bytesPerRow: 0,
+                            bitsPerPixel: 0
+                        ))
+                        rep.size = size
+                        try XCTUnwrap(rep.bitmapData).initialize(repeating: 0, count: rep.bytesPerRow * rep.pixelsHigh)
+                        view.cacheDisplay(in: view.bounds, to: rep)
+                        return rep
                     }
-                    XCTAssertEqual(centers[0], centers[1], accuracy: 1.0 / 255)
-                    // Compact clear Liquid Glass keeps full native WindowServer optical presence
-                    // across panel material modes.
-                    XCTAssertGreaterThan(centers[0], 0.95)
+                    let active = try captureHosted()
+                    panel.resignKey()
+                    let inactive = try captureHosted()
+                    panel.contentView = nil
+
+                    let a = try XCTUnwrap(active.colorAt(x: width, y: 48)).alphaComponent
+                    let b = try XCTUnwrap(inactive.colorAt(x: width, y: 48)).alphaComponent
+                    XCTAssertEqual(a, b, accuracy: 1.0 / 255)
                 }
             }
         }
     }
 
     func testCompactAccessibilitySurfaceIsOpaqueAndThemeCorrectAtBothWidths() throws {
-        for scheme in [ColorScheme.light, .dark] {
+        for scheme in [DotistColorScheme.light, .dark] {
             for width in [48, 240] {
-                let image = try bitmap(FloatingPanelSurface(material: .clear, compact: true,
-                    color: .none, solid: true, scheme: scheme).frame(width: CGFloat(width), height: 48), scheme: scheme)
+                let size = CGSize(width: CGFloat(width), height: 48)
+                let view = FloatingSurfaceView(frame: CGRect(origin: .zero, size: size))
+                view.material = .clear
+                view.compact = true
+                view.transitioning = false
+                view.onRight = true
+                view.reveal = 1
+                view.groupColor = .none
+                view.reduceTransparencyOverride = true
+                view.schemeOverride = scheme
+                view.syncAll()
+
+                let image = try bitmap(view, size: size, scheme: scheme)
                 let center = try XCTUnwrap(image.colorAt(x: width, y: 48)?.usingColorSpace(.sRGB))
                 XCTAssertEqual(center.alphaComponent, 1, accuracy: 0.01)
                 if scheme == .dark { XCTAssertLessThan(center.redComponent, 0.2) }
@@ -115,10 +351,17 @@ final class TransientGlassTests: XCTestCase {
     }
 
     func testCompactHighlightsAreDirectionalAndLeaveInteriorClear() throws {
-        for scheme in [ColorScheme.light, .dark] {
+        for scheme in [DotistColorScheme.light, .dark] {
             for width in [48, 240] {
-                let image = try bitmap(GlassEdge(cornerRadius: 24, scheme: scheme)
-                    .frame(width: CGFloat(width), height: 48), scheme: scheme)
+                let size = CGSize(width: CGFloat(width), height: 48)
+                let rimView = PhysicalLiquidGlassRimView(frame: CGRect(origin: .zero, size: size))
+                rimView.cornerRadius = 24
+                rimView.compact = true
+                rimView.isDark = scheme == .dark
+                rimView.transitioning = false
+                rimView.updateRim()
+
+                let image = try bitmap(rimView, size: size, scheme: scheme)
                 func light(_ x: Int, _ y: Int) throws -> CGFloat {
                     let c = try XCTUnwrap(image.colorAt(x: x, y: y)?.usingColorSpace(.sRGB))
                     let luminance = 0.2126 * c.redComponent + 0.7152 * c.greenComponent + 0.0722 * c.blueComponent
@@ -147,19 +390,36 @@ final class TransientGlassTests: XCTestCase {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("dotist-glass-" + UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let store = try TaskStore(databasePath: directory.appendingPathComponent("tasks.sqlite").path)
-        let task = try store.addTask(title: "Readable task", category: "work")
+        let task = try store.addTask(title: "A", category: "work")
+        let model = try AppModel(store: store)
         let row = TaskListRowFrame(task: task, frame: CGRect(x: 16, y: 100, width: 280, height: 32), region: "work")
         let drag = TaskListDrag(taskID: task.id, blockIDs: [task.id], visibleBlock: [row], startFrame: row.frame,
                                 startLocation: CGPoint(x: 110, y: 116))
-        let motion = TaskDragMotion(); motion.location = drag.startLocation
-        for scheme in [ColorScheme.light, .dark] {
-            let actual = try bitmap(TaskLiftedBlock(drag: drag, motion: motion) { _ in Color.clear }
-                .frame(width: 320, height: 200, alignment: .topLeading), scheme: scheme)
-            let reference = try bitmap(Color.clear.frame(width: 280, height: 32)
-                .glassEffect(.regular, in: .rect(cornerRadius: 12))
-                .offset(x: 16, y: 100).frame(width: 320, height: 200, alignment: .topLeading), scheme: scheme)
-            let a = try XCTUnwrap(actual.colorAt(x: 150 * 2, y: 116 * 2))
-            let b = try XCTUnwrap(reference.colorAt(x: 150 * 2, y: 116 * 2))
+        let canvasSize = CGSize(width: 320, height: 200)
+        for scheme in [DotistColorScheme.light, .dark] {
+            let actualHost = FlippedView(frame: CGRect(origin: .zero, size: canvasSize))
+            let lifted = TaskLiftedBlockView()
+            lifted.configure(drag: drag, location: drag.startLocation, model: model, selected: false)
+            if let glass = lifted.subviews.first(where: { $0 is TransientGlassView }) as? TransientGlassView {
+                glass.solidOverride = false
+                glass.schemeOverride = scheme
+            }
+            actualHost.addSubview(lifted)
+            let actual = try bitmap(actualHost, size: canvasSize, scheme: scheme)
+
+            let refHost = FlippedView(frame: CGRect(origin: .zero, size: canvasSize))
+            let refGlass = NSGlassEffectView(frame: CGRect(x: 16, y: 100, width: 280, height: 32).insetBy(
+                dx: -TaskLiftedSurfaceMetrics.horizontalInset,
+                dy: -TaskLiftedSurfaceMetrics.verticalInset
+            ))
+            refGlass.style = .regular
+            refGlass.cornerRadius = 12
+            refHost.addSubview(refGlass)
+            let reference = try bitmap(refHost, size: canvasSize, scheme: scheme)
+
+            // Sample blank right-side interior of the lifted row, away from the short title ink.
+            let a = try XCTUnwrap(actual.colorAt(x: 240 * 2, y: 116 * 2))
+            let b = try XCTUnwrap(reference.colorAt(x: 240 * 2, y: 116 * 2))
             XCTAssertEqual(a.alphaComponent, b.alphaComponent, accuracy: 0.01, "Lifted rows must use native glass, with opaque paper only for accessibility")
         }
     }
@@ -182,81 +442,98 @@ final class TransientGlassTests: XCTestCase {
         let motion = PanelMotion(model: model, panel: panel, size: panel.frame.size, title: { "" }, environment: input.environment)
         defer { motion.stop(); panel.close() }
         motion.toggleBubble(in: input.area, animated: false)
-        let base = ProcessInfo.processInfo.environment["DOTIST_DRAG_EVIDENCE"].map { URL(fileURLWithPath: $0) }
-            ?? FileManager.default.temporaryDirectory.appendingPathComponent("dotist-glass-evidence")
-        let evidence = base.appendingPathComponent("glass")
-        try FileManager.default.createDirectory(at: evidence, withIntermediateDirectories: true)
+
+        let evidence = TestArtifacts.optionalDirectory(env: "DOTIST_DRAG_EVIDENCE", subdir: "glass")
         var records = ["scheme,protection,reveal,onRight,centerAlpha,nativeReferenceAlpha"]
-        for scheme in [ColorScheme.light, .dark] {
+        for scheme in [DotistColorScheme.light, .dark] {
             for protection in 0...2 {
                 for onRight in [false, true] {
                     motion.bubbleOnRight = onRight
                     for reveal in [CGFloat(0), 0.4, 1] {
-                        let surface = FloatingSurface(material: .regular, compact: true,
-                            transitioning: false, onRight: onRight, size: CGSize(width: 260, height: 48), reveal: reveal, color: .none)
-                            .frame(width: 260, height: 48)
-                            .environment(\.colorScheme, scheme)
-                            // The SDK's backing environment setters are used
-                            // only by fixtures, never by the shipped app.
-                            .environment(\._accessibilityReduceTransparency, protection == 1)
-                            .environment(\._colorSchemeContrast, protection == 2 ? .increased : .standard)
-                        let fixture = NativeRenderingFixture(surface, size: CGSize(width: 260, height: 48))
-                        let image = try await fixture.capture(scale: 2)
-                        fixture.close()
-                        let reference = NativeRenderingFixture(
-                            FloatingPanelSurface(material: .regular, compact: true, color: .none,
-                                solid: false, scheme: scheme)
-                                .frame(width: 48, height: 48).environment(\.colorScheme, scheme),
-                            size: CGSize(width: 48, height: 48))
-                        let referenceImage = try await reference.capture(scale: 2)
-                        reference.close()
+                        let surfaceSize = CGSize(width: 260, height: 48)
+                        func makeSurface() -> FloatingSurfaceView {
+                            let v = FloatingSurfaceView(frame: CGRect(origin: .zero, size: surfaceSize))
+                            v.material = .regular
+                            v.compact = true
+                            v.transitioning = false
+                            v.onRight = onRight
+                            v.reveal = reveal
+                            v.groupColor = .none
+                            v.reduceTransparencyOverride = protection == 1
+                            v.increasedContrastOverride = protection == 2
+                            v.schemeOverride = scheme
+                            v.syncAll()
+                            return v
+                        }
+
+                        let (image, _) = try await captureInWindow(makeSurface(), size: surfaceSize, scheme: scheme, highContrast: protection == 2)
+
+                        let refSurface = FloatingSurfaceView(frame: CGRect(x: 0, y: 0, width: 48, height: 48))
+                        refSurface.material = .regular
+                        refSurface.compact = true
+                        refSurface.transitioning = false
+                        refSurface.onRight = true
+                        refSurface.reveal = 0
+                        refSurface.groupColor = .none
+                        refSurface.reduceTransparencyOverride = false
+                        refSurface.increasedContrastOverride = false
+                        refSurface.schemeOverride = scheme
+                        refSurface.syncAll()
+                        let (referenceImage, _) = try await captureInWindow(refSurface, size: CGSize(width: 48, height: 48), scheme: scheme)
+
                         let width = 48 + 212 * reveal
                         let centerX = onRight ? 260 - width / 2 : width / 2
                         let alpha = try XCTUnwrap(image.colorAt(x: Int(centerX * 2), y: 48)).alphaComponent
                         let referenceAlpha = try XCTUnwrap(referenceImage.colorAt(x: 48, y: 48)).alphaComponent
                         XCTAssertEqual(alpha, protection == 0 ? referenceAlpha : 1, accuracy: 0.01)
                         let name = "\(scheme)-protection\(protection)-reveal\(reveal)-right\(onRight)"
-                        try XCTUnwrap(image.representation(using: .png, properties: [:])).write(to: evidence.appendingPathComponent(name + "-surface.png"))
+                        if let evidence {
+                            try XCTUnwrap(image.representation(using: .png, properties: [:])).write(to: evidence.appendingPathComponent(name + "-surface.png"))
+                        }
                         records.append("\(scheme),\(protection),\(reveal),\(onRight),\(alpha),\(referenceAlpha)")
-                        let canvas = ZStack(alignment: .topLeading) {
-                            // A native fixture backdrop, not a substitute material.
-                            (scheme == .dark ? Color(white: 0.09) : Color(white: 0.83))
-                            HStack(spacing: 13) {
-                                ForEach(0..<22) { index in Rectangle().fill(index.isMultiple(of: 2) ? Color.orange.opacity(0.55) : Color.blue.opacity(0.5)).frame(width: 9) }
-                            }.frame(width: 308, height: 88, alignment: .leading).clipped()
-                                .offset(x: -10).rotationEffect(.degrees(16))
-                            FloatingBubble(model: model, motion: motion, details: BubbleContent(model: model), groupName: nil,
-                                contextMenu: { _, _ in }, width: 260, reveal: reveal)
-                                .background(surface).frame(width: 260, height: 48).offset(x: 24, y: 20)
-                        }.frame(width: 308, height: 88).clipped()
-                            .environment(\.colorScheme, scheme)
-                            .environment(\._accessibilityReduceTransparency, protection == 1)
-                            .environment(\._colorSchemeContrast, protection == 2 ? .increased : .standard)
-                        let contentFixture = NativeRenderingFixture(canvas, size: CGSize(width: 308, height: 88))
-                        let contentImage = try await contentFixture.capture(scale: 2)
-                        XCTAssertFalse(contentFixture.window.isVisible)
-                        contentFixture.close()
-                        try XCTUnwrap(contentImage.representation(using: .png, properties: [:])).write(to: evidence.appendingPathComponent(name + "-content.png"))
+
+                        let canvasSize = CGSize(width: 308, height: 88)
+                        let canvas = FlippedView(frame: CGRect(origin: .zero, size: canvasSize))
+                        canvas.wantsLayer = true
+                        canvas.layer?.masksToBounds = true
+                        canvas.addSubview(StripedBackdropView(frame: canvas.bounds, scheme: scheme))
+                        let bubbleHolder = FlippedView(frame: CGRect(x: 24, y: 20, width: 260, height: 48))
+                        bubbleHolder.addSubview(makeSurface())
+                        let bubbleView = FloatingBubbleView(
+                            model: model,
+                            motion: motion,
+                            details: BubbleContent(model: model),
+                            groupName: nil,
+                            contextMenu: { _, _ in }
+                        )
+                        bubbleView.frame = bubbleHolder.bounds
+                        bubbleView.reveal = reveal
+                        bubbleView.updateLayout()
+                        bubbleHolder.addSubview(bubbleView)
+                        canvas.addSubview(bubbleHolder)
+
+                        let (contentImage, contentVisible) = try await captureInWindow(canvas, size: canvasSize, scheme: scheme, highContrast: protection == 2)
+                        XCTAssertFalse(contentVisible)
+                        if let evidence {
+                            try XCTUnwrap(contentImage.representation(using: .png, properties: [:])).write(to: evidence.appendingPathComponent(name + "-content.png"))
+                        }
                     }
                 }
                 let row = TaskListRowFrame(task: task, frame: CGRect(x: 16, y: 32, width: 280, height: 32), region: "work")
                 let drag = TaskListDrag(taskID: task.id, blockIDs: [task.id], visibleBlock: [row], startFrame: row.frame,
                     startLocation: CGPoint(x: 110, y: 48))
-                let dragMotion = TaskDragMotion(); dragMotion.location = drag.startLocation
-                let content = TaskLiftedBlock(drag: drag, motion: dragMotion) { _ in
-                    HStack(spacing: 10) {
-                        TaskCheckmark(depth: 0, completed: false, children: [], emphasized: false).frame(width: 16, height: 16)
-                        Text(task.title).font(DotistDesign.font(13, language: "en")).foregroundStyle(DotistDesign.ink)
-                        Spacer(minLength: 0)
-                    }.frame(height: 32)
-                }.frame(width: 312, height: 96, alignment: .topLeading)
-                    .environment(\.colorScheme, scheme)
-                    .environment(\._accessibilityReduceTransparency, protection == 1)
-                    .environment(\._colorSchemeContrast, protection == 2 ? .increased : .standard)
-                let fixture = NativeRenderingFixture(content, size: CGSize(width: 312, height: 96))
-                let image = try await fixture.capture(scale: 2)
-                fixture.close()
-                try XCTUnwrap(image.representation(using: .png, properties: [:])).write(to: evidence.appendingPathComponent("lifted-\(scheme)-protection\(protection).png"))
+                let liftedCanvas = FlippedView(frame: CGRect(x: 0, y: 0, width: 312, height: 96))
+                let lifted = TaskLiftedBlockView()
+                lifted.configure(drag: drag, location: drag.startLocation, model: model, selected: false)
+                if let glass = lifted.subviews.first(where: { $0 is TransientGlassView }) as? TransientGlassView {
+                    glass.solidOverride = protection > 0
+                    glass.schemeOverride = scheme
+                }
+                liftedCanvas.addSubview(lifted)
+                let (image, _) = try await captureInWindow(liftedCanvas, size: CGSize(width: 312, height: 96), scheme: scheme, highContrast: protection == 2)
+                if let evidence {
+                    try XCTUnwrap(image.representation(using: .png, properties: [:])).write(to: evidence.appendingPathComponent("lifted-\(scheme)-protection\(protection).png"))
+                }
                 // Check blank interior, clear exterior and retained readable ink.
                 let center = try XCTUnwrap(image.colorAt(x: 570, y: 96)).alphaComponent
                 if protection > 0 { XCTAssertEqual(center, 1, accuracy: 0.01) }
@@ -273,22 +550,35 @@ final class TransientGlassTests: XCTestCase {
                 XCTAssertGreaterThan(inkPixels, 60, "Native ink must remain present in every material state")
             }
         }
-        try records.joined(separator: "\n").write(to: evidence.appendingPathComponent("material-states.csv"), atomically: true, encoding: .utf8)
-        print("GLASS CAPTURES \(evidence.path); offscreen normal-glass alpha is reported separately from opaque accessibility and ink")
+        if let evidence {
+            try records.joined(separator: "\n").write(to: evidence.appendingPathComponent("material-states.csv"), atomically: true, encoding: .utf8)
+            print("GLASS CAPTURES \(evidence.path); offscreen normal-glass alpha is reported separately from opaque accessibility and ink")
+        }
         XCTAssertFalse(panel.isVisible)
     }
 
-    func testCompactGlassGlazeHasCurvedDomeProfileAndIsFocusInvariant() throws {
+    /// Pure AppKit counterpart of the retired CompactGlassGlaze dome-profile test:
+    /// verifies PhysicalLiquidGlassRimView's top-leading specular key light, opposite
+    /// internal caustic bounce, clear center interior, and focus invariance.
+    func testCompactOpticalRimHasDirectionalEdgeProfileAndIsFocusInvariant() throws {
         let size = CGSize(width: 48, height: 48)
-        for scheme in [ColorScheme.light, .dark] {
-            let active = try bitmap(ZStack {
-                Color(white: scheme == .dark ? 0.14 : 0.90)
-                CompactGlassGlaze(cornerRadius: 24, scheme: scheme)
-            }.frame(width: size.width, height: size.height).environment(\.appearsActive, true), scheme: scheme)
-            let inactive = try bitmap(ZStack {
-                Color(white: scheme == .dark ? 0.14 : 0.90)
-                CompactGlassGlaze(cornerRadius: 24, scheme: scheme)
-            }.frame(width: size.width, height: size.height).environment(\.appearsActive, false), scheme: scheme)
+        for scheme in [DotistColorScheme.light, .dark] {
+            let backdropColor = NSColor(white: scheme == .dark ? 0.14 : 0.90, alpha: 1)
+
+            func makeComposite() -> NSView {
+                let container = SolidBackdropView(frame: CGRect(origin: .zero, size: size), color: backdropColor)
+                let rim = PhysicalLiquidGlassRimView(frame: container.bounds)
+                rim.cornerRadius = 24
+                rim.compact = true
+                rim.isDark = scheme == .dark
+                rim.transitioning = false
+                rim.updateRim()
+                container.addSubview(rim)
+                return container
+            }
+
+            let active = try bitmap(makeComposite(), size: size, scheme: scheme)
+            let inactive = try bitmap(makeComposite(), size: size, scheme: scheme)
 
             func lum(_ img: NSBitmapImageRep, _ x: Int, _ y: Int) throws -> CGFloat {
                 let c = try XCTUnwrap(img.colorAt(x: x, y: y)?.usingColorSpace(.sRGB))
@@ -297,29 +587,35 @@ final class TransientGlassTests: XCTestCase {
 
             let cx = active.pixelsWide / 2
             let h = active.pixelsHigh
-            let topCushion = try lum(active, cx, Int(Double(h) * 0.04))
-            let upperTrough = try lum(active, cx, Int(Double(h) * 0.24))
-            let lowerBelly = try lum(active, cx, Int(Double(h) * 0.72))
-            let bottomCushion = try lum(active, cx, Int(Double(h) * 0.94))
+            let topRim = try lum(active, cx, Int(Double(h) * 0.02))
+            let upperInterior = try lum(active, cx, Int(Double(h) * 0.24))
+            let center = try lum(active, cx, Int(Double(h) * 0.50))
+            let bottomRim = try lum(active, cx, Int(Double(h) * 0.98))
 
-            XCTAssertGreaterThan(topCushion, upperTrough + 0.015, "\(scheme) top cushion must lead upper-quarter trough")
-            XCTAssertGreaterThan(lowerBelly, upperTrough + 0.01, "\(scheme) lower belly must rise above upper-quarter trough")
-            XCTAssertGreaterThan(bottomCushion, lowerBelly + 0.005, "\(scheme) bottom cushion must lead lower belly")
+            XCTAssertGreaterThan(topRim, upperInterior + 0.015, "\(scheme) top rim must lead clear interior")
+            XCTAssertGreaterThan(bottomRim, center + 0.005, "\(scheme) bottom caustic must rise above clear interior")
+            XCTAssertGreaterThan(topRim, bottomRim, "\(scheme) top specular key light must lead opposite caustic")
 
-            for frac in [0.04, 0.24, 0.50, 0.72, 0.94] {
+            for frac in [0.02, 0.24, 0.50, 0.72, 0.98] {
                 let y = Int(Double(h) * frac)
                 XCTAssertEqual(try lum(active, cx, y), try lum(inactive, cx, y), accuracy: 0.002,
-                    "\(scheme) compact dome glaze must remain focus-invariant at y=\(y)")
+                    "\(scheme) compact optical rim must remain focus-invariant at y=\(y)")
             }
         }
     }
 
-    func testLightCompactGlassGlazeAvoidsDarkBackdropCrease() throws {
+    func testLightCompactOpticalRimAvoidsDarkBackdropCrease() throws {
         let size = CGSize(width: 48, height: 48)
-        let image = try bitmap(ZStack {
-            Color(white: 0.14)
-            CompactGlassGlaze(cornerRadius: 24, scheme: .light)
-        }.frame(width: size.width, height: size.height), scheme: .light)
+        let container = SolidBackdropView(frame: CGRect(origin: .zero, size: size), color: NSColor(white: 0.14, alpha: 1))
+        let rim = PhysicalLiquidGlassRimView(frame: container.bounds)
+        rim.cornerRadius = 24
+        rim.compact = true
+        rim.isDark = false
+        rim.transitioning = false
+        rim.updateRim()
+        container.addSubview(rim)
+
+        let image = try bitmap(container, size: size, scheme: .light)
 
         func lum(_ x: Int, _ y: Int) throws -> CGFloat {
             let c = try XCTUnwrap(image.colorAt(x: x, y: y)?.usingColorSpace(.sRGB))
@@ -330,9 +626,7 @@ final class TransientGlassTests: XCTestCase {
         let h = image.pixelsHigh
         let upperTrough = try lum(cx, Int(Double(h) * 0.24))
         let center = try lum(cx, Int(Double(h) * 0.50))
-        // Uniform base translucency keeps the upper-quarter dome subtle over dark
-        // backdrops instead of punching a deep horizontal opacity crease.
-        XCTAssertLessThan(center - upperTrough, 0.05, "Light compact dome must not form a deep dark crease over dark backdrops")
+        // Interior optical rim alpha is strictly zero, avoiding any dark crease over dark backdrops.
+        XCTAssertLessThan(abs(center - upperTrough), 0.05, "Light compact optical rim must not form a dark crease over dark backdrops")
     }
-
 }

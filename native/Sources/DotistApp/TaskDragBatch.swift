@@ -1,8 +1,5 @@
 import AppKit
-import Combine
-import CoreText
 import DotistCore
-import SwiftUI
 
 enum TaskDragBatch {
     /// Preflight every selected subtree before the first write. Core owns each

@@ -1,116 +1,146 @@
 import AppKit
-import Combine
 import DotistCore
-import SwiftUI
+import QuartzCore
 
-extension MainWindow {
+/// Custom NSTableView subclass supporting transparent background, blank-area click dismiss, and context menu.
+@MainActor
+final class DotistTaskTableView: NSTableView {
+    var onBlankClick: (() -> Void)?
+    var onBlankContextMenu: ((NSEvent, NSView) -> Void)?
+
+    override var isOpaque: Bool { false }
+
+    override func accessibilityChildren() -> [Any]? {
+        var rows: [Any] = []
+        let count = numberOfRows
+        rows.reserveCapacity(count)
+        for index in 0..<count {
+            if let rowView = rowView(atRow: index, makeIfNecessary: false) {
+                rows.append(rowView)
+            }
+        }
+        return rows
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        let pt = convert(event.locationInWindow, from: nil)
+        let row = self.row(at: pt)
+        if row < 0 {
+            onBlankClick?()
+            return
+        }
+        super.mouseDown(with: event)
+    }
+
+    override func rightMouseDown(with event: NSEvent) {
+        let pt = convert(event.locationInWindow, from: nil)
+        let row = self.row(at: pt)
+        if row < 0 {
+            onBlankContextMenu?(event, self)
+            return
+        }
+        super.rightMouseDown(with: event)
+    }
+}
+
+extension MainPanelView: NSTableViewDataSource, NSTableViewDelegate {
     #if DEBUG
     static var taskListRenders = 0
     #endif
 
-    var taskList: some View {
+    func setupTaskList() {
+        taskScrollView.drawsBackground = false
+        taskScrollView.borderType = .noBorder
+        taskScrollView.hasVerticalScroller = true
+        taskScrollView.hasHorizontalScroller = false
+        taskScrollView.autohidesScrollers = true
+        taskScrollView.contentInsets = NSEdgeInsets(top: 0, left: 0, bottom: 12, right: 0)
+        taskScrollView.automaticallyAdjustsContentInsets = false
+
+        let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("task-column"))
+        column.resizingMask = .autoresizingMask
+        taskTableView.addTableColumn(column)
+        taskTableView.headerView = nil
+        taskTableView.backgroundColor = .clear
+        taskTableView.selectionHighlightStyle = .none
+        taskTableView.intercellSpacing = .zero
+        taskTableView.usesAlternatingRowBackgroundColors = false
+        taskTableView.focusRingType = .none
+        taskTableView.style = .plain
+        taskTableView.dataSource = self
+        taskTableView.delegate = self
+        taskTableView.onBlankClick = { [weak self] in self?.dismissActiveFocus() }
+        taskTableView.onBlankContextMenu = { [weak self] event, view in self?.showListContextMenu(event, in: view) }
+
+        taskScrollView.documentView = taskTableView
+        listHostView.addSubview(taskScrollView)
+
+        contentTransitionOpacity.onValueChanged = { [weak self] value in
+            self?.taskScrollView.alphaValue = CGFloat(max(0.001, value))
+        }
+        contentTransitionView.opacity = contentTransitionOpacity
+        listHostView.addSubview(contentTransitionView)
+
+        emptyStateView.onAdd = { [weak self] in
+            guard let self else { return }
+            self.focusEmptyStateComposer(self.emptyStateContext)
+        }
+        listHostView.addSubview(emptyStateView)
+
+        reorderRuntime.scrollView = taskScrollView
+        reorderRuntime.registerPickup(listHostView, role: .viewport)
+    }
+
+    func reloadListEntries() {
         #if DEBUG
         Self.taskListRenders += 1
         #endif
-        return ScrollViewReader { proxy in
-            GeometryReader { space in
-                TaskContentPresentation(state: state, dragging: drag != nil || model.dragId != nil) {
-                    ScrollView {
-                        // An eager stack keeps the gesture source alive while auto-scrolling
-                        // beyond the viewport. A lazy stack may recycle it mid-drag.
-                        VStack(alignment: .leading, spacing: 0) { listSections }
-                            .animation(LayoutMotionInputs.shouldReduceMotion(reduceMotion) ? nil : .easeOut(duration: 0.16),
-                                       value: TaskContentSelection(state: state))
-                            // The viewport owns surplus height. Never propose that
-                            // height to sections or their minimum-height row labels.
-                            .fixedSize(horizontal: false, vertical: true)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(.bottom, 12)
-                            .frame(minHeight: max(space.size.height, showsEmptyState ? emptyStateHeight : 0), alignment: .topLeading)
-                            .overlay(alignment: .topLeading) {
-                                if showsEmptyState {
-                                    emptyState(viewportHeight: space.size.height)
-                                        .background(GeometryReader { geometry in
-                                            Color.clear.preference(key: TaskEmptyStateHeightKey.self, value: geometry.size.height)
-                                        })
-                                }
-                            }
-                            // Keep an overflowing empty block scrollable in short
-                            // windows without letting it size the section stack.
-                            .onPreferenceChange(TaskEmptyStateHeightKey.self) { emptyStateHeight = $0 }
-                            .padding(.horizontal, 16)
-                            .background(FloatingWindowDragArea(onClick: dismissActiveFocus))
-                            .background(TaskReorderScrollBridge(runtime: reorderRuntime))
-                    }
-                .background(TaskPickupFrameProbe(runtime: reorderRuntime, role: .viewport))
-                .background(GeometryReader { geometry in
-                    Color.clear.onAppear { listViewport = geometry.frame(in: .named(Self.listSpace)) }
-                        .onChange(of: geometry.frame(in: .named(Self.listSpace))) { listViewport = $0 }
-                })
-                .contextMenu { listMenu }
-                .onChange(of: model.gotoGroup) { id in
-                    guard primary, let id else { return }
-                    state.groupID = id == DotistGroup.inboxID ? nil : id
-                    withAnimation(NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? nil : .easeInOut(duration: 0.22)) { proxy.scrollTo(id, anchor: .top) }
-                    model.gotoGroup = nil
-                }
-                .onReceive(selection.navigation) { id in proxy.scrollTo(id, anchor: .center) }
-                .onChange(of: model.focusNavigation) { _ in
-                    guard primary, let id = model.focusId else { return }
-                    if let task = model.tasks.first(where: { $0.id == id }), task.completed, hideCompleted {
-                        hideCompleted = false
-                    }
-                    selection.setFocusTarget(id)
-                    proxy.scrollTo(id, anchor: .center)
-                }
-                .onAppear {
-                    if let id = model.focusId {
-                        selection.setFocusTarget(id)
-                        proxy.scrollTo(id, anchor: .center)
-                    } else if let id = model.gotoGroup { proxy.scrollTo(id, anchor: .top) }
-                    model.gotoGroup = nil
-                }
-                }
+        let previousEntries = presentedEntries
+        let entries = computePresentedListEntries()
+        presentedEntries = entries
+
+        let disabledTransition = drag != nil || model.dragId != nil || DotistMotion.shouldReduceMotion
+        contentTransitionView.update(state: state, selection: TaskContentSelection(state: state), disabled: disabledTransition)
+
+        if let editID = editingTaskID,
+           previousEntries.map(\.id) == entries.map(\.id),
+           let editIndex = entries.firstIndex(where: { $0.row?.task.id == editID }),
+           taskTableView.numberOfRows == entries.count,
+           let existingCell = taskTableView.view(atColumn: 0, row: editIndex, makeIfNecessary: false) as? TaskRowCellView,
+           existingCell.hasActiveInlineEditor {
+            // Preserve the live TaskTextView field editor across background task updates (e.g. caret-move checkpoint).
+            var nonEditingRows = IndexSet(integersIn: 0..<entries.count)
+            nonEditingRows.remove(editIndex)
+            if !nonEditingRows.isEmpty {
+                taskTableView.reloadData(forRowIndexes: nonEditingRows, columnIndexes: IndexSet(integer: 0))
             }
+        } else {
+            taskTableView.reloadData()
         }
+        taskScrollView.layoutSubtreeIfNeeded()
+        taskTableView.layoutSubtreeIfNeeded()
+        updateEmptyStateView()
+        refreshCachedFramesFromTable()
+        updateGhostFrame()
+        updateGuardRowFrames()
     }
 
-    /// One ForEach owns headers and task rows. Moving the invisible gesture
-    /// owner through this array preserves its identity even across groups.
-    private var listSections: some View {
-        ForEach(presentedListEntries) { entry in
-            if let row = entry.row {
-                CollapsibleTaskSection(expanded: entry.expanded) {
-                    interactiveTaskRow(row.task, children: model.children(of: row.task), sub: row.sub,
-                        allTasks: row.allTasks, previous: row.previous, next: row.next, hideDue: row.hideDue,
-                        titleParts: model.tags(for: row.task), actionsVisible: drag == nil && (hoveredTask == row.task.id || pickingTask == row.task.id),
-                        region: row.region, date: row.date)
-                        .opacity(row.context ? 0.5 : 1)
-                }
-            } else if let group = entry.group {
-                entry.content
-                    .background(groupGeometry(group.id, region: group.region, date: group.date))
-                    .background(TaskPickupFrameProbe(runtime: reorderRuntime, role: .group(group.region), group: group))
-                    .id(group.id)
-            } else { entry.content }
+    func computePresentedListEntries() -> [TaskListEntry] {
+        let entries = buildListEntries().filter { entry in
+            // Collapsed group rows are excluded from the table to avoid invisible interactive cells.
+            entry.row == nil || entry.expanded
         }
-    }
-
-    private var presentedListEntries: [TaskListEntry] {
-        let entries = listEntries
-        guard let drag, let head = entries.first(where: { $0.row?.task.id == drag.taskID && drag.carries(drag.taskID, region: $0.row?.region ?? "") }),
-              let destination = drag.destination else { return entries }
+        guard let drag,
+              let head = entries.first(where: { $0.row?.task.id == drag.taskID && drag.carries(drag.taskID, region: $0.row?.region ?? "") }),
+              let destination = drag.destination else {
+            return entries
+        }
         var rest = reorderRestEntries(entries, session: drag)
-        // Slot is an index in the content array without the carried block.
-        // Draft/spacing decorations are not part of midpoint counting.
         let index = TaskListEntry.insertionIndex(destination.slot, in: rest)
-        rest.insert(head, at: index)
+        rest.insert(head, at: min(index, rest.count))
         return rest
     }
 
-    /// Filtered groups exist only while they contain displayed rows. Apply
-    /// that same rule to the projected outline before release, so removing an
-    /// empty source heading cannot shift the committed destination a second time.
     func reorderRestEntries(_ entries: [TaskListEntry], session: TaskListDrag) -> [TaskListEntry] {
         var rest = entries.filter { entry in
             guard let row = entry.row else { return true }
@@ -127,38 +157,65 @@ extension MainWindow {
         return rest
     }
 
-    var listEntries: [TaskListEntry] {
+    func buildListEntries() -> [TaskListEntry] {
         var entries: [TaskListEntry] = []
-        func extra(_ id: String, _ view: some View) {
-            entries.append(.init(id: id, content: AnyView(view)))
+
+        func addHeader(_ group: DotistGroup, region: String, date: String? = nil, empty: Bool, after: DotistTask?, inset: CGFloat = 0, visible: Bool = true) {
+            entries.append(TaskListEntry(
+                id: "header:" + region,
+                group: TaskListGroupFrame(id: group.id, region: region, frame: .zero, date: date),
+                kind: .groupHeader(group: group, region: region, date: date, empty: empty, afterTaskID: after?.id, inset: inset, visible: visible)
+            ))
         }
-        func header(_ group: DotistGroup, region: String, date: String? = nil, empty: Bool, after: DotistTask?, inset: CGFloat = 0, visible: Bool = true) {
-            entries.append(.init(id: "header:" + region,
-                group: .init(id: group.id, region: region, frame: .zero, date: date),
-                content: AnyView(Group {
-                    if visible { groupHeader(group, empty: empty, after: after, region: region).padding(.top, inset) }
-                    else { Color.clear.frame(height: inset) }
-                })))
+
+        func addRow(_ task: DotistTask, region: String, date: String? = nil, flat: Bool = false, context: Bool = false, previous: String?, next: String?) {
+            let depth = model.depth(of: task)
+            let rowFrame = TaskListRowFrame(
+                task: task,
+                frame: .zero,
+                sub: depth > 0,
+                allTasks: flat,
+                hideDue: date != nil,
+                region: region,
+                date: date,
+                depth: depth,
+                context: context,
+                previous: previous,
+                next: next
+            )
+            let expanded = state.showsGroupContents(task.category, hasHeader: task.category != DotistGroup.inboxID)
+            entries.append(TaskListEntry(
+                id: "row:" + region + ":" + task.id,
+                expanded: expanded,
+                row: rowFrame,
+                kind: .taskRow(rowFrame)
+            ))
+            if draftAfterTaskID == task.id && expanded {
+                let draftDepth = draftParentID.flatMap { id in model.tasks.first { $0.id == id } }.map { model.depth(of: $0) + 1 } ?? 0
+                entries.append(TaskListEntry(
+                    id: "draft:" + region + ":" + task.id,
+                    kind: .draftRow(afterTask: task, depth: draftDepth)
+                ))
+            }
         }
-        func row(_ task: DotistTask, region: String, date: String? = nil, flat: Bool = false, context: Bool = false, previous: String?, next: String?) {
-            entries.append(.init(id: "row:" + region + ":" + task.id,
-                expanded: state.showsGroupContents(task.category, hasHeader: task.category != DotistGroup.inboxID),
-                row: .init(task: task, frame: .zero, sub: model.depth(of: task) > 0, allTasks: flat, hideDue: date != nil,
-                    region: region, date: date, depth: model.depth(of: task), context: context, previous: previous, next: next)))
-            extra("draft:" + region + ":" + task.id, draftRow(after: task, sub: model.depth(of: task) > 0))
-        }
-        func tree(_ task: DotistTask, region: String, result: TaskFilterResult, previous: String?, next: String?) {
-            row(task, region: region, context: result.contextIDs.contains(task.id), previous: previous, next: next)
-            // "Only open" also hides completed subtasks of an open parent.
+
+        func addTree(_ task: DotistTask, region: String, result: TaskFilterResult, previous: String?, next: String?) {
+            addRow(task, region: region, context: result.contextIDs.contains(task.id), previous: previous, next: next)
             let children = model.visibleChildren(of: task).filter { child in
                 panelTasks.contains { $0.id == child.id } && !(hideCompleted && child.completed)
             }
             for (index, child) in children.enumerated() {
-                tree(child, region: region, result: result, previous: index > 0 ? children[index - 1].id : nil,
-                     next: index + 1 < children.count ? children[index + 1].id : nil)
+                addTree(
+                    child,
+                    region: region,
+                    result: result,
+                    previous: index > 0 ? children[index - 1].id : nil,
+                    next: index + 1 < children.count ? children[index + 1].id : nil
+                )
             }
         }
-        func flat(_ result: TaskFilterResult, section: String, date: String? = nil) {
+
+        func addFlat(_ result: TaskFilterResult, section: String, date: String? = nil) {
             for id in dropGroupIDs.filter({ state.groupID == nil || $0 == state.groupID }) {
                 let items = result.tasks.filter { $0.category == id }
                 guard !items.isEmpty, let group = model.groups.first(where: { $0.id == id }) else { continue }
@@ -168,30 +225,48 @@ extension MainWindow {
                 let children = Dictionary(grouping: items.filter { $0.parentId != nil }, by: { $0.parentId! })
                 func outline(_ task: DotistTask) -> [DotistTask] { [task] + (children[task.id] ?? []).flatMap(outline) }
                 let ordered = heads.flatMap(outline)
-                header(group, region: region, date: date, empty: false, after: heads.last, visible: id != DotistGroup.inboxID)
+                addHeader(group, region: region, date: date, empty: false, after: heads.last, visible: id != DotistGroup.inboxID)
                 for (index, task) in ordered.enumerated() {
-                        row(task, region: region, date: date, flat: true, context: result.contextIDs.contains(task.id),
-                            previous: index > 0 ? ordered[index - 1].id : nil, next: index + 1 < ordered.count ? ordered[index + 1].id : nil)
+                    addRow(
+                        task,
+                        region: region,
+                        date: date,
+                        flat: true,
+                        context: result.contextIDs.contains(task.id),
+                        previous: index > 0 ? ordered[index - 1].id : nil,
+                        next: index + 1 < ordered.count ? ordered[index + 1].id : nil
+                    )
                 }
             }
         }
-        func section(_ title: String, result: TaskFilterResult, key: String, date: String? = nil, gap: CGFloat = 0) {
-            extra("section:" + key, HStack(alignment: .opticalCenter, spacing: 6) {
-                OpticalText(title: model.text(title), size: 15, weight: .semibold, language: model.language)
-                    .foregroundColor(title == "已逾期" ? DotistDesign.danger : DotistDesign.ink)
-            }.frame(height: 30).padding(.top, 4 + gap).accessibilityIdentifier("section-heading:\(title)")
-                .preference(key: TaskSectionHeadingKey.self, value: [title]))
-            flat(result, section: key, date: date)
+
+        func addSection(_ title: String, result: TaskFilterResult, key: String, date: String? = nil, gap: CGFloat = 0) {
+            entries.append(TaskListEntry(
+                id: "section:" + key,
+                kind: .sectionHeader(
+                    title: model.text(title),
+                    key: key,
+                    danger: title == "已逾期",
+                    gap: gap,
+                    identifier: "section-heading:\(title)",
+                    dropGroup: nil,
+                    dropRegion: nil,
+                    dropDate: nil
+                )
+            ))
+            addFlat(result, section: key, date: date)
         }
-        func disclosure(_ title: String, result: TaskFilterResult, upcoming: Bool, gap: CGFloat) {
+
+        func addDisclosure(_ title: String, result: TaskFilterResult, upcoming: Bool, gap: CGFloat) {
             let key = upcoming ? "upcoming" : "completed"
-            extra("disclosure:" + key, Button {
-                withAnimation(reorderAnimation()) { if upcoming { upcomingOpen.toggle() } else { todayDoneOpen.toggle() } }
-            } label: {
-                DisclosureRow(title: model.text(title), expanded: upcoming ? upcomingOpen : todayDoneOpen, language: model.language)
-            }.buttonStyle(.plain).modifier(DotistFocusRing()).padding(.top, gap))
-            if upcoming ? upcomingOpen : todayDoneOpen { flat(result, section: key) }
+            let open = upcoming ? upcomingOpen : todayDoneOpen
+            entries.append(TaskListEntry(
+                id: "disclosure:" + key,
+                kind: .disclosure(title: model.text(title), key: key, upcoming: upcoming, expanded: open, gap: gap)
+            ))
+            if open { addFlat(result, section: key) }
         }
+
         if state.scope == "all" && customDateRange == nil {
             guard !showsEmptyState else { return [] }
             let groups = model.groups.filter { dropGroupIDs.contains($0.id) && (state.groupID == nil || state.groupID == $0.id) }
@@ -204,69 +279,81 @@ extension MainWindow {
                 let completed = done.roots.filter { !openIDs.contains($0.id) }
                 let roots = model.ordered(panelTasks.filter { $0.category == group.id && $0.parentId == nil })
                 let visible = group.id != DotistGroup.inboxID
-                header(group, region: group.id, empty: roots.isEmpty, after: open.roots.last,
-                       inset: first ? 6 : 8, visible: visible)
+                addHeader(group, region: group.id, empty: roots.isEmpty, after: open.roots.last, inset: first ? 6 : 8, visible: visible)
                 if visible || !roots.isEmpty { first = false }
                 for result in [open, done] {
-                    let roots = result.roots.filter { result.roots == open.roots || (!hideCompleted && completed.contains($0)) }
-                    for (index, task) in roots.enumerated() {
-                        tree(task, region: group.id, result: result, previous: index > 0 ? roots[index - 1].id : nil,
-                             next: index + 1 < roots.count ? roots[index + 1].id : nil)
+                    let resultRoots = result.roots.filter { result.roots == open.roots || (!hideCompleted && completed.contains($0)) }
+                    for (index, task) in resultRoots.enumerated() {
+                        addTree(
+                            task,
+                            region: group.id,
+                            result: result,
+                            previous: index > 0 ? resultRoots[index - 1].id : nil,
+                            next: index + 1 < resultRoots.count ? resultRoots[index + 1].id : nil
+                        )
                     }
                 }
                 if state.showsGroupContents(group.id, hasHeader: visible), addingToGroup == group.id {
-                    extra("group-draft:" + group.id, groupDraft(group))
+                    entries.append(TaskListEntry(id: "group-draft:" + group.id, kind: .groupDraft(group: group)))
                 }
             }
         } else if let values = state.todayAgenda(in: model) {
             var hasSection = false
-            if !values.overdue.matches.isEmpty { section("已逾期", result: values.overdue, key: "overdue"); hasSection = true }
+            if !values.overdue.matches.isEmpty { addSection("已逾期", result: values.overdue, key: "overdue"); hasSection = true }
             if !values.today.matches.isEmpty {
-                if hasSection { extra("today-gap", Color.clear.frame(height: 20)) }
-                flat(values.today, section: "today", date: Date().dotistDay); hasSection = true
+                if hasSection { entries.append(TaskListEntry(id: "today-gap", kind: .spacer(height: 20))) }
+                addFlat(values.today, section: "today", date: Date().dotistDay)
+                hasSection = true
             } else if drag != nil, !values.overdue.matches.isEmpty || (upcomingOpen && !values.upcoming.matches.isEmpty) {
                 let targetGroupID = state.groupID ?? drag?.visibleBlock.first?.task.category ?? DotistGroup.inboxID
                 if let group = model.groups.first(where: { $0.id == targetGroupID }) ?? model.groups.first {
-                    if hasSection { extra("today-gap", Color.clear.frame(height: 20)) }
+                    if hasSection { entries.append(TaskListEntry(id: "today-gap", kind: .spacer(height: 20))) }
                     let today = Date().dotistDay
                     let region = "today-drop:" + group.id
-                    entries.append(.init(
+                    entries.append(TaskListEntry(
                         id: "header:" + region,
-                        group: .init(id: group.id, region: region, frame: .zero, date: today),
-                        content: AnyView(
-                            HStack(alignment: .opticalCenter, spacing: 6) {
-                                OpticalText(title: model.text("今天"), size: 15, weight: .semibold, language: model.language)
-                                    .foregroundColor(DotistDesign.ink)
-                                Spacer(minLength: 0)
-                            }
-                            .frame(height: 30)
-                            .padding(.top, 4)
-                            .accessibilityIdentifier("section-heading:today-drop")
+                        group: TaskListGroupFrame(id: group.id, region: region, frame: .zero, date: today),
+                        kind: .sectionHeader(
+                            title: model.text("今天"),
+                            key: region,
+                            danger: false,
+                            gap: 0,
+                            identifier: "section-heading:today-drop",
+                            dropGroup: group,
+                            dropRegion: region,
+                            dropDate: today
                         )
                     ))
                     hasSection = true
                 }
             }
-            if !values.upcoming.matches.isEmpty { disclosure("接下来 {n} 天".replacingOccurrences(of: "{n}", with: "7"), result: values.upcoming, upcoming: true, gap: hasSection ? 20 : 0); hasSection = true }
-            if !values.completed.matches.isEmpty { disclosure("已完成", result: values.completed, upcoming: false, gap: hasSection ? 20 : 0) }
+            if !values.upcoming.matches.isEmpty {
+                addDisclosure("接下来 {n} 天".replacingOccurrences(of: "{n}", with: "7"), result: values.upcoming, upcoming: true, gap: hasSection ? 20 : 0)
+                hasSection = true
+            }
+            if !values.completed.matches.isEmpty {
+                addDisclosure("已完成", result: values.completed, upcoming: false, gap: hasSection ? 20 : 0)
+            }
         } else if let plan = state.planScope {
-            flat(dateFilterResult(), section: plan.rawValue)
+            addFlat(dateFilterResult(), section: plan.rawValue)
         } else {
             let result = dateFilterResult()
             if customDateRange == nil && state.scope == "overdue" {
-                if !result.matches.isEmpty { section("已逾期", result: result, key: "overdue") }
-            } else if customDateRange == nil && state.scope == "undated" { flat(result, section: "undated") }
-            else if customDateRange == nil && state.scope == "done" {
-                if !result.matches.isEmpty { section("已完成", result: result, key: "done") }
+                if !result.matches.isEmpty { addSection("已逾期", result: result, key: "overdue") }
+            } else if customDateRange == nil && state.scope == "undated" {
+                addFlat(result, section: "undated")
+            } else if customDateRange == nil && state.scope == "done" {
+                if !result.matches.isEmpty { addSection("已完成", result: result, key: "done") }
             } else {
                 let dates = Array(Set(result.matches.compactMap(\.dueDate))).sorted()
                 for (index, date) in dates.enumerated() {
-                    section(model.dueLabel(date), result: dateFilterResult(range: TaskDateRange(date, date)), key: date, date: date, gap: index > 0 ? 20 : 0)
+                    addSection(model.dueLabel(date), result: dateFilterResult(range: TaskDateRange(date, date)), key: date, date: date, gap: index > 0 ? 20 : 0)
                 }
                 let done = dateFilterResult(completed: true)
-                if !done.matches.isEmpty { disclosure("已完成", result: done, upcoming: false, gap: dates.isEmpty ? 0 : 20) }
+                if !done.matches.isEmpty { addDisclosure("已完成", result: done, upcoming: false, gap: dates.isEmpty ? 0 : 20) }
             }
         }
+
         return entries
     }
 
@@ -279,22 +366,11 @@ extension MainWindow {
         return result.including(pinnedID: pinnedID, in: model.tasks)
     }
 
-    private func groupDraft(_ group: DotistGroup) -> some View {
-        TaskRowLayout(depth: 0, editing: true) {
-            TaskCheckmark(depth: 0, completed: false, children: [], emphasized: false)
-            TaskEditor(text: Binding(get: { groupTitles[group.id] ?? "" }, set: { groupTitles[group.id] = $0 }), height: $draftHeight,
-                font: DotistDesign.nativeFont(13, language: model.language), label: model.text("新任务（{name}）").replacingOccurrences(of: "{name}", with: group.name), minRowHeight: 32,
-                commit: { saveGroupDraft(group, continuing: true) }, cancel: { clearInputs() }, indent: { _ in }, blur: { _ = settleGroupDraft(for: group.id, sealHistory: true) })
-                .id("group:\(group.id)").frame(height: max(draftHeight, 32))
-            Color.clear.frame(width: 0, height: 0)
-        }
-    }
-
-    private var emptyStateContext: TaskEmptyState {
+    var emptyStateContext: TaskEmptyState {
         TaskEmptyState(scope: state.scope, groupID: state.groupID, customRange: customDateRange)
     }
 
-    private var showsEmptyState: Bool {
+    var showsEmptyState: Bool {
         if customDateRange == nil && state.scope == "all" { return panelTasks.isEmpty }
         if let sections = state.todayAgenda(in: model) {
             return sections.openCount == 0
@@ -308,9 +384,7 @@ extension MainWindow {
         return !showsCompletedRows
     }
 
-    // Folded auxiliary sections retain their original position. The empty-state
-    // block stays below their hit boxes, even in a short resized window.
-    private var emptyStateMinimumTop: CGFloat {
+    var emptyStateMinimumTop: CGFloat {
         if let sections = state.todayAgenda(in: model) {
             let count = (sections.upcoming.matches.isEmpty ? 0 : 1) + (sections.completed.matches.isEmpty ? 0 : 1)
             return count == 0 ? 0 : CGFloat(count * 28 + (count - 1) * 20 + 16)
@@ -320,99 +394,217 @@ extension MainWindow {
         return 0
     }
 
-    private func emptyState(viewportHeight: CGFloat) -> some View {
-        let context = emptyStateContext
-        return TaskEmptyStateLayout(viewportHeight: viewportHeight, minimumTop: emptyStateMinimumTop) {
-            TaskEmptyStateContent(title: model.text(context.title), hint: context.hint.map { model.text($0) }, language: model.language) {
-                if context.allowsAdding {
-                    Button { focusEmptyStateComposer(context) } label: {
-                        TaskEmptyAddLabel()
-                            .background(RoundedRectangle(cornerRadius: 6).fill(DotistDesign.rule.opacity(emptyAddHovered ? 0.10 : 0)))
-                    }.buttonStyle(.plain).modifier(DotistFocusRing())
-                        .onHover { emptyAddHovered = $0 }
-                        .accessibilityLabel(Text(model.text(TaskEmptyState.addAccessibilityLabel)))
-                        .accessibilityIdentifier("empty-state-add")
+    func updateEmptyStateView() {
+        let show = showsEmptyState
+        emptyStateView.isHidden = !show
+        guard show else { return }
+        let ctx = emptyStateContext
+        emptyStateView.minimumTop = emptyStateMinimumTop
+        emptyStateView.configure(
+            title: model.text(ctx.title),
+            hint: ctx.hint.map { model.text($0) },
+            allowsAdding: ctx.allowsAdding,
+            addAccessibilityLabel: model.text(TaskEmptyState.addAccessibilityLabel),
+            language: model.language
+        )
+    }
+
+    func refreshCachedFramesFromTable() {
+        var rows: [TaskListRowFrame] = []
+        var groups: [TaskListGroupFrame] = []
+        reorderRuntime.clearRegisteredRows()
+
+        for (index, entry) in presentedEntries.enumerated() {
+            let rawRect = taskTableView.rect(ofRow: index)
+            let paddedRect = CGRect(x: rawRect.minX + 16, y: rawRect.minY, width: max(0, rawRect.width - 32), height: rawRect.height)
+            let inPanel = convert(paddedRect, from: taskTableView)
+            if var row = entry.row {
+                row.frame = inPanel
+                rows.append(row)
+                if let cell = taskTableView.view(atColumn: 0, row: index, makeIfNecessary: false) as? TaskRowCellView {
+                    reorderRuntime.registerPickup(cell.contentArea, role: .row(.before(row.task.id, region: row.region)), row: row)
+                }
+            } else if let group = entry.group {
+                let gf = TaskListGroupFrame(id: group.id, region: group.region, frame: inPanel, date: group.date)
+                groups.append(gf)
+                if let cell = taskTableView.view(atColumn: 0, row: index, makeIfNecessary: false) {
+                    reorderRuntime.registerPickup(cell, role: .group(group.region), group: gf)
                 }
             }
-        }.accessibilityElement(children: .contain)
+        }
+        rowFrames = rows
+        groupFrames = groups
+        reorderRuntime.setValidRowSlots(Set(rows.map { .before($0.task.id, region: $0.region) }))
     }
 
-    private func focusEmptyStateComposer(_ context: TaskEmptyState) {
-        clearInputs()
-        selection.update { $0.clear() }
-        category = context.groupID
-        composerDate.contextDay = context.dueDate
-        composerFocused = true
-        let generation = UUID()
-        composerCueGeneration = generation
-        var transaction = Transaction()
-        transaction.disablesAnimations = true
-        withTransaction(transaction) { composerCueVisible = true }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
-            guard composerCueGeneration == generation else { return }
-            if reduceMotion || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
-                composerCueVisible = false
-            } else {
-                withAnimation(.easeOut(duration: 0.2)) { composerCueVisible = false }
+    func scrollToTaskID(_ id: String) {
+        guard let index = presentedEntries.firstIndex(where: { $0.row?.task.id == id }) else { return }
+        taskTableView.scrollRowToVisible(index)
+    }
+
+    func scrollToGroupID(_ id: String) {
+        guard let index = presentedEntries.firstIndex(where: { $0.group?.id == id }) else { return }
+        taskTableView.scrollRowToVisible(index)
+    }
+
+    func refreshVisibleTaskRowAppearance() {
+        let visibleRange = taskTableView.rows(in: taskTableView.visibleRect)
+        guard visibleRange.length > 0 else { return }
+        for idx in visibleRange.location..<(visibleRange.location + visibleRange.length) {
+            if let cell = taskTableView.view(atColumn: 0, row: idx, makeIfNecessary: false) as? TaskRowCellView {
+                cell.refreshVisualState()
             }
         }
     }
 
-    func dismissComposerCue() {
-        composerCueGeneration = UUID()
-        var transaction = Transaction()
-        transaction.disablesAnimations = true
-        withTransaction(transaction) { composerCueVisible = false }
-    }
-
-    @ViewBuilder private var listMenu: some View {
+    func showListContextMenu(_ event: NSEvent, in view: NSView) {
+        let menu = NSMenu()
         if model.canUndoAgentAction {
-            Button(model.text("撤销 AI 改动")) {
-                model.undoLastAgentAction { showNotice("已撤销 AI 改动") }
+            let undoAI = NSMenuItem(title: model.text("撤销 AI 改动"), action: #selector(handleUndoAgentMenu), keyEquivalent: "")
+            undoAI.target = self
+            menu.addItem(undoAI)
+            menu.addItem(.separator())
+        }
+        let addGroup = NSMenuItem(title: model.text("新建分组…"), action: #selector(handleOpenGroupsMenu), keyEquivalent: "")
+        addGroup.target = self
+        menu.addItem(addGroup)
+        let mg = NSMenuItem(title: model.text("管理分组…"), action: #selector(handleOpenGroupsMenu), keyEquivalent: "")
+        mg.target = self
+        menu.addItem(mg)
+        let mt = NSMenuItem(title: model.text("管理标签…"), action: #selector(handleOpenTagsMenu), keyEquivalent: "")
+        mt.target = self
+        menu.addItem(mt)
+        let views = NSMenuItem(title: model.text("任务视图"), action: #selector(handleShowViewsMenu), keyEquivalent: "")
+        views.target = self
+        menu.addItem(views)
+        let col = NSMenuItem(title: model.text("收起为悬浮球"), action: #selector(handleCollapseMenu), keyEquivalent: "")
+        col.target = self
+        menu.addItem(col)
+        NSMenu.popUpContextMenu(menu, with: event, for: view)
+    }
+
+    @objc private func handleUndoAgentMenu() { model.undoLastAgentAction { [weak self] in self?.showNotice("已撤销 AI 改动") } }
+    @objc private func handleOpenGroupsMenu() { manageGroups = true }
+    @objc private func handleOpenTagsMenu() { manageTags = true }
+    @objc private func handleShowViewsMenu() { showViews() }
+    @objc private func handleCollapseMenu() { collapse() }
+
+    // MARK: - NSTableViewDataSource
+
+    func numberOfRows(in tableView: NSTableView) -> Int {
+        presentedEntries.count
+    }
+
+    // MARK: - NSTableViewDelegate
+
+    func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {
+        guard presentedEntries.indices.contains(row) else { return 32 }
+        switch presentedEntries[row].kind {
+        case .taskRow(let info):
+            let carried = drag?.carries(info.task.id, region: info.region) == true
+            if carried { return 32 }
+            if editingTaskID == info.task.id {
+                return max(editHeight, TaskRowMetrics.height(info.depth, titleHeight: 20))
             }
-            Divider()
+            return TaskRowMetrics.height(info.depth, titleHeight: 20)
+        case .groupHeader(_, _, _, _, _, let inset, let visible):
+            return visible ? (32 + inset) : max(1, inset)
+        case .sectionHeader(_, _, _, let gap, _, _, _, _):
+            return 34 + gap
+        case .disclosure(_, _, _, _, let gap):
+            return 28 + gap
+        case .draftRow(_, let depth):
+            return max(draftHeight, TaskRowMetrics.height(depth, titleHeight: 20))
+        case .groupDraft:
+            return max(draftHeight, 32)
+        case .spacer(let height):
+            return height
         }
-        Button(model.text("新建分组…")) { manageGroups = true }
-        Button(model.text("管理分组…")) { manageGroups = true }
-        Button(model.text("管理标签…")) { manageTags = true }
-        Button(model.text("任务视图"), action: showViews)
-        Button(model.text("收起为悬浮球"), action: collapse)
     }
 
-    var composerArea: some View {
-        GlassEffectContainer(spacing: 12) {
-            Group {
-                if drag != nil && state.groupID != nil { groupShelf } else { composerBar }
-            }.overlay(alignment: .top) {
-                if let notice {
-                    Text(model.text(notice)).font(font(13)).foregroundStyle(DotistDesign.muted)
-                        .padding(.horizontal, 16).frame(height: 36).glassEffect(.regular, in: .capsule).fixedSize().offset(y: -48)
-                        .onHover { noticeLifetime.setHovered($0, at: ProcessInfo.processInfo.systemUptime) }
-                        .onDisappear { noticeLifetime.setHovered(false, at: ProcessInfo.processInfo.systemUptime) }
-                } else { undoToast }
+    func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
+        guard presentedEntries.indices.contains(row) else { return nil }
+        let entry = presentedEntries[row]
+        switch entry.kind {
+        case .taskRow(let info):
+            let id = NSUserInterfaceItemIdentifier("TaskRowCell")
+            let cell = (tableView.makeView(withIdentifier: id, owner: self) as? TaskRowCellView) ?? {
+                let c = TaskRowCellView(frame: .zero)
+                c.identifier = id
+                return c
+            }()
+            cell.configure(panel: self, row: info)
+            reorderRuntime.registerPickup(cell.contentArea, role: .row(.before(info.task.id, region: info.region)), row: info)
+            return cell
+
+        case .groupHeader(let group, let region, let date, let empty, let afterTaskID, let inset, let visible):
+            let id = NSUserInterfaceItemIdentifier("GroupHeaderCell")
+            let cell = (tableView.makeView(withIdentifier: id, owner: self) as? GroupHeaderCellView) ?? {
+                let c = GroupHeaderCellView(frame: .zero)
+                c.identifier = id
+                return c
+            }()
+            cell.configure(panel: self, group: group, region: region, empty: empty, afterTaskID: afterTaskID, topInset: inset, visible: visible)
+            reorderRuntime.registerPickup(cell, role: .group(region), group: TaskListGroupFrame(id: group.id, region: region, frame: .zero, date: date))
+            return cell
+
+        case .sectionHeader(let title, _, let danger, let gap, let identifier, let dropGroup, let dropRegion, let dropDate):
+            let id = NSUserInterfaceItemIdentifier("SectionHeaderCell")
+            let cell = (tableView.makeView(withIdentifier: id, owner: self) as? SectionHeaderCellView) ?? {
+                let c = SectionHeaderCellView(frame: .zero)
+                c.identifier = id
+                return c
+            }()
+            cell.configure(title: title, language: model.language, danger: danger, topGap: gap, identifier: identifier)
+            if let dropGroup, let dropRegion {
+                reorderRuntime.registerPickup(cell, role: .group(dropRegion), group: TaskListGroupFrame(id: dropGroup.id, region: dropRegion, frame: .zero, date: dropDate))
             }
+            return cell
+
+        case .disclosure(let title, _, let upcoming, let expanded, let gap):
+            let id = NSUserInterfaceItemIdentifier("DisclosureCell")
+            let cell = (tableView.makeView(withIdentifier: id, owner: self) as? DisclosureCellView) ?? {
+                let c = DisclosureCellView(frame: .zero)
+                c.identifier = id
+                return c
+            }()
+            cell.configure(title: title, expanded: expanded, language: model.language, topGap: gap) { [weak self] in
+                guard let self else { return }
+                if upcoming { self.upcomingOpen.toggle() } else { self.todayDoneOpen.toggle() }
+                self.reloadListEntries()
+            }
+            return cell
+
+        case .draftRow(let afterTask, let depth):
+            let id = NSUserInterfaceItemIdentifier("DraftRowCell")
+            let cell = (tableView.makeView(withIdentifier: id, owner: self) as? DraftRowCellView) ?? {
+                let c = DraftRowCellView(frame: .zero)
+                c.identifier = id
+                return c
+            }()
+            cell.configureTaskDraft(panel: self, afterTask: afterTask, depth: depth)
+            return cell
+
+        case .groupDraft(let group):
+            let id = NSUserInterfaceItemIdentifier("GroupDraftCell")
+            let cell = (tableView.makeView(withIdentifier: id, owner: self) as? DraftRowCellView) ?? {
+                let c = DraftRowCellView(frame: .zero)
+                c.identifier = id
+                return c
+            }()
+            cell.configureGroupDraft(panel: self, group: group)
+            return cell
+
+        case .spacer:
+            let id = NSUserInterfaceItemIdentifier("SpacerCell")
+            let cell = tableView.makeView(withIdentifier: id, owner: self) ?? {
+                let c = NSTableCellView(frame: .zero)
+                c.identifier = id
+                return c
+            }()
+            return cell
         }
     }
 
-    @ViewBuilder private var undoToast: some View {
-        if undoToastVisible, let undo = model.undo {
-            HStack(alignment: .opticalCenter, spacing: 8) {
-                OpticalText(title: model.text(undo.group ? "已删除分组「{title}」，任务已移至无分组" : "已删除「{title}」").replacingOccurrences(of: "{title}", with: undo.title), size: 13, language: model.language).lineLimit(1)
-                Button { model.restore() } label: { OpticalText(title: model.text("撤销"), size: 13, weight: .medium, language: model.language) }.foregroundColor(DotistDesign.accent)
-                Button { undoToastVisible = false } label: { OpticalSymbol(name: "xmark", size: 11).frame(width: 22, height: 22) }
-                    .accessibilityLabel(Text(model.text("关闭")))
-            }.buttonStyle(.plain).font(font(13)).foregroundColor(DotistDesign.muted)
-                .padding(.leading, 16).padding(.trailing, 6).frame(height: 36)
-                .glassEffect(.regular, in: .capsule).fixedSize().offset(y: -48)
-                .onHover { undoToastLifetime.setHovered($0, at: ProcessInfo.processInfo.systemUptime) }
-                .onDisappear { undoToastLifetime.setHovered(false, at: ProcessInfo.processInfo.systemUptime) }
-                .accessibilityIdentifier("undo-toast")
-        }
-    }
-
-}
-
-private struct TaskEmptyStateHeightKey: PreferenceKey {
-    static let defaultValue: CGFloat = 0
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
+    func tableView(_ tableView: NSTableView, shouldSelectRow row: Int) -> Bool { false }
 }

@@ -2,7 +2,6 @@ import AppKit
 import Combine
 import DotistCore
 import QuartzCore
-import SwiftUI
 
 /// Screen coordinates, shared by the child window, hit testing and reorder preview.
 enum SideTabGeometry {
@@ -15,7 +14,6 @@ enum SideTabGeometry {
     static let expansionDuration = 0.16
     static let collapseDelay = 0.12
     static let shadowInset: CGFloat = 0
-    // Reach past the glass clearance and cover the composited window edge.
     static let connectionOverlap = FloatingSurface.expandedOpticalClearance + 1
     static var stride: CGFloat { height + spacing }
 
@@ -48,16 +46,24 @@ enum SideTabGeometry {
         return CGRect(x: x(panel: panel, width: width, inward: inward, visibleMinX: visibleMinX),
                       y: panel.maxY - topInset - total, width: width, height: total)
     }
-    /// One sample drives the window, glass geometry, text reveal and mouse regions.
+
     struct Snapshot {
         let window: CGRect
         let tabs: [CGRect]
         let textOpacity: Double
         let opacities: [Double]
     }
-    static func snapshot(panel: CGRect, fullWidths: [CGFloat], progress: CGFloat, inward: Bool, visibleMinX: CGFloat? = nil,
-                         selectedIndex: Int? = nil, entrance: [CGFloat]? = nil,
-                         bridgesOpticalClearance: Bool = true) -> Snapshot {
+
+    static func snapshot(
+        panel: CGRect,
+        fullWidths: [CGFloat],
+        progress: CGFloat,
+        inward: Bool,
+        visibleMinX: CGFloat? = nil,
+        selectedIndex: Int? = nil,
+        entrance: [CGFloat]? = nil,
+        bridgesOpticalClearance: Bool = true
+    ) -> Snapshot {
         let progress = min(1, max(0, progress))
         let opacities = fullWidths.indices.map { Double(min(1, max(0, entrance?[$0] ?? 1))) }
         let clearance = bridgesOpticalClearance ? FloatingSurface.expandedOpticalClearance : 0
@@ -66,7 +72,6 @@ enum SideTabGeometry {
         let tabs = fullWidths.enumerated().map { index, fullWidth in
             let resting = index == selectedIndex ? selectedWidth : collapsedWidth
             let entranceInset = 8 * (1 - CGFloat(opacities[index]))
-            // Add the buried point without taking width from the visible ear.
             let restingWidth = resting + restingExtension
             let width = max(0, restingWidth + (fullWidth - restingWidth) * progress - entranceInset)
             let tab = frame(panel: panel, index: index, width: width, inward: false)
@@ -75,7 +80,6 @@ enum SideTabGeometry {
             let restingX = max(panel.minX + overlap - max(0, restingWidth - entranceInset),
                                visibleMinX ?? -.infinity)
             let expandedX = x(panel: panel, width: width, inward: true, visibleMinX: visibleMinX)
-            // Keep each ear on its ordinary outside edge until expansion starts.
             let origin = restingX + (expandedX - restingX) * progress
             return tab.offsetBy(dx: origin - tab.minX, dy: 0)
         }
@@ -84,11 +88,13 @@ enum SideTabGeometry {
             inward: false) : bounds).insetBy(dx: -shadowInset, dy: -shadowInset)
         return Snapshot(window: window, tabs: tabs, textOpacity: Double(progress), opacities: opacities)
     }
+
     static func isDrag(_ delta: CGPoint) -> Bool { hypot(delta.x, delta.y) > 4 }
-    /// Index is in visibleGroups; the fixed All tab is outside this coordinate space.
+
     static func destination(source: Int, screenDeltaY: CGFloat, count: Int) -> Int {
         min(max(0, source + Int((-screenDeltaY / stride).rounded())), max(0, count - 1))
     }
+
     static func reordered(_ ids: [String], id: String, to index: Int) -> [String] {
         guard let source = ids.firstIndex(of: id) else { return ids }
         var result = ids
@@ -96,10 +102,22 @@ enum SideTabGeometry {
         result.insert(id, at: min(max(0, index), result.count))
         return result
     }
+
+    static func tabPath(in rect: CGRect, inwardProgress: CGFloat, flipped: Bool = false) -> CGPath {
+        let radius = min(8, rect.width / 2, rect.height / 2)
+        let leading = radius * (1 - inwardProgress)
+        let trailing = radius * inwardProgress
+        return DotistContinuousPath.unevenRoundedRect(
+            in: rect,
+            topLeading: leading,
+            bottomLeading: leading,
+            bottomTrailing: trailing,
+            topTrailing: trailing,
+            flipped: flipped
+        )
+    }
 }
 
-/// Placement is independent of hover animation. The 80pt hysteresis prevents
-/// jitter; only native mouse capture postpones an anchor change until release.
 struct SideTabPlacement {
     private(set) var inward = false
     private(set) var requestedInward = false
@@ -112,7 +130,6 @@ struct SideTabPlacement {
     }
 }
 
-/// Retarget from the current presentation so quick pointer reversals never jump.
 struct SideTabExpansion {
     private(set) var target: CGFloat = 0
     private var origin: CGFloat = 0
@@ -120,9 +137,10 @@ struct SideTabExpansion {
 
     func progress(at time: TimeInterval) -> CGFloat {
         let t = min(1, max(0, (time - started) / SideTabGeometry.expansionDuration))
-        let eased = UnitCurve.easeOut.value(at: t)
+        let eased = DotistUnitCurve.easeOut(t)
         return origin + (target - origin) * CGFloat(eased)
     }
+
     mutating func setExpanded(_ expanded: Bool, at time: TimeInterval, reduceMotion: Bool) {
         let next: CGFloat = expanded ? 1 : 0
         let current = progress(at: time)
@@ -131,8 +149,6 @@ struct SideTabExpansion {
     }
 }
 
-/// ID-keyed tracks share the controller's existing display-link clock. Repeated
-/// samples never restart a track; reversals begin at its current presentation.
 struct SideTabEntrance {
     static let duration = 0.18
     static let interval = 0.035
@@ -143,7 +159,7 @@ struct SideTabEntrance {
         var started: TimeInterval = 0
         func value(at time: TimeInterval) -> CGFloat {
             let t = min(1, max(0, (time - started) / SideTabEntrance.duration))
-            return origin + (target - origin) * CGFloat(UnitCurve.easeOut.value(at: t))
+            return origin + (target - origin) * CGFloat(DotistUnitCurve.easeOut(t))
         }
     }
     private var tracks: [String: Track] = [:]
@@ -165,19 +181,9 @@ struct SideTabEntrance {
             tracks[id] = track
         }
     }
+
     func values(ids: [String], at time: TimeInterval) -> [CGFloat] {
         ids.map { tracks[$0]?.value(at: time) ?? 0 }
-    }
-}
-
-private struct SideTabShape: Shape {
-    let inwardProgress: CGFloat
-    func path(in rect: CGRect) -> Path {
-        let radius = min(8, rect.width / 2, rect.height / 2)
-        let leading = radius * (1 - inwardProgress)
-        let trailing = radius * inwardProgress
-        return UnevenRoundedRectangle(topLeadingRadius: leading, bottomLeadingRadius: leading,
-            bottomTrailingRadius: trailing, topTrailingRadius: trailing, style: .continuous).path(in: rect)
     }
 }
 
@@ -192,281 +198,163 @@ struct SideTabLayout: Equatable, Identifiable {
     var interactive: Bool = true
 }
 
-@MainActor
-private final class SideTabPresentation: ObservableObject {
-    @Published var rows: [SideTabLayout] = []
-    @Published var size: CGSize = .zero
-    @Published var inwardProgress: CGFloat = 0
-    @Published var textOpacity = 0.0
-    @Published var hovered: String?
-    @Published var dropTarget: String?
-    @Published var visible = false
-}
-
-/// A detached, transparent child panel has no in-window backdrop to sample.
-/// A tint fill is the reliable default there and in ImageRenderer. A host with a real
-/// backdrop can opt into glass; only the background enters that effect graph.
 enum SideTabSurfaceStyle {
     case tint
     case glass
 }
 
-private struct SideTabSurfaceStyleKey: EnvironmentKey {
-    static let defaultValue = SideTabSurfaceStyle.tint
-}
-
-/// Explicit rendering context for offscreen snapshots. The live canvas reads
-/// the system accessibility environment instead; those system keys are read-only.
-fileprivate struct SideTabAccessibility: EnvironmentKey {
-    static let defaultValue: SideTabAccessibility? = nil
-    let reduceTransparency: Bool
-    let contrast: ColorSchemeContrast
-}
-
-extension EnvironmentValues {
-    var sideTabSurfaceStyle: SideTabSurfaceStyle {
-        get { self[SideTabSurfaceStyleKey.self] }
-        set { self[SideTabSurfaceStyleKey.self] = newValue }
-    }
-
-    fileprivate var sideTabAccessibility: SideTabAccessibility? {
-        get { self[SideTabAccessibility.self] }
-        set { self[SideTabAccessibility.self] = newValue }
-    }
-}
-
-private struct SideTabBackground: View {
-    let inwardProgress: CGFloat
-    let color: DotistGroupColor
-    let selected: Bool
-    var dropTarget: Bool = false
-    let opacity: UInt8
-    @Environment(\.sideTabSurfaceStyle) private var style
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-    @Environment(\.colorSchemeContrast) private var contrast
-    @Environment(\.colorScheme) private var scheme
-    @Environment(\.sideTabAccessibility) private var accessibility
-
-    var body: some View {
-        let shape = SideTabShape(inwardProgress: inwardProgress)
-        let reduceTransparency = accessibility?.reduceTransparency ?? self.reduceTransparency
-        let contrast = accessibility?.contrast ?? self.contrast
-        let alpha = reduceTransparency || contrast == .increased ? 1 : Double(min(100, opacity)) / 100
-        let emphasized = selected || dropTarget
-        ZStack {
-            // This underlay also protects contrast if a glass host loses sampling.
-            // Resolve one fill before rasterizing its silhouette. Stacking two
-            // antialiased shapes produces a darker seam at low background alpha.
-            shape.fill(DotistDesign.paper.mix(with: color == .none ? DotistDesign.ink : DotistTheme.swatch(color),
-                by: emphasized ? (contrast == .increased ? GlassTintMaterial.tabHighContrastSelectedTint : GlassTintMaterial.tabSelectedTint) : GlassTintMaterial.tabUnselectedTint, in: .device))
-            if dropTarget {
-                shape.fill(DotistDesign.accent.opacity(contrast == .increased ? 0.24 : 0.14))
-            }
-            if style == .glass && !reduceTransparency && contrast != .increased {
-                Color.clear
-                    .glassEffect(.regular.tint(DotistTheme.tint(color, scheme).opacity(emphasized ? 1 : 0.5)), in: shape)
-            }
-        }
-        // Composite first so tint cannot raise the configured alpha.
-        // Foreground text lives outside this background group.
-        .compositingGroup()
-        .opacity(alpha)
-        .allowsHitTesting(false)
-    }
-}
-
-/// Foreground is an ordinary sibling of the material, never part of a glass ID,
-/// mask or effect container. Its layout always uses the expanded width.
-struct SideTabLabel: View {
-    let name: String
-    let language: String
-    let selected: Bool
-    let hovered: Bool
-    var dropTarget: Bool = false
-    // Compatibility with the optical label harness: this is the reveal direction,
-    // never a choice of which side of the panel hosts the tabs.
-    let right: Bool
-    let width: CGFloat
-    let fullWidth: CGFloat
-    let textOpacity: Double
-    @Environment(\.colorSchemeContrast) private var contrast
-    @Environment(\.sideTabAccessibility) private var accessibility
-
-    var body: some View {
-        OpticalText(title: name, size: 13, weight: selected || dropTarget ? .semibold : .regular, serif: true, language: language)
-            .foregroundStyle(selected || hovered || dropTarget || (accessibility?.contrast ?? contrast) == .increased ? DotistDesign.ink : DotistDesign.faint)
-            .lineLimit(1)
-            .fixedSize()
-            .padding(.horizontal, 14)
-            .frame(width: fullWidth, height: SideTabGeometry.height, alignment: .leading)
-            .frame(width: width, height: SideTabGeometry.height, alignment: right ? .leading : .trailing)
-            .clipped()
-            .opacity(textOpacity)
-            .allowsHitTesting(false)
-    }
-}
-
-private struct SideTabContent: View {
-    let row: SideTabLayout
-    let language: String
-    let color: DotistGroupColor
-    let selected: Bool
-    let hovered: Bool
-    var dropTarget: Bool = false
-    let inwardProgress: CGFloat
-    let textOpacity: Double
-    let opacity: UInt8
-
-    var body: some View {
-        ZStack(alignment: inwardProgress > 0 ? .leading : .trailing) {
-            SideTabBackground(inwardProgress: inwardProgress, color: color, selected: selected, dropTarget: dropTarget, opacity: opacity)
-                .frame(width: row.rect.width, height: SideTabGeometry.height)
-            SideTabLabel(name: row.name, language: language, selected: selected,
-                         hovered: hovered, dropTarget: dropTarget, right: inwardProgress > 0, width: row.rect.width,
-                         fullWidth: row.fullWidth, textOpacity: textOpacity)
-        }
-        .frame(width: row.rect.width, height: SideTabGeometry.height)
-        .clipped()
-    }
-}
-
-/// The live host and raster snapshots share this entire tree, including surfaces,
-/// label clipping and absolute tab positions. Each tab has an independent surface.
-struct SideTabsCanvas: View {
-    let rows: [SideTabLayout]
-    let size: CGSize
-    let language: String
-    let selectedGroupID: String?
-    let hovered: String?
-    var dropTarget: String? = nil
-    let inwardProgress: CGFloat
-    let textOpacity: Double
-    let opacity: UInt8
-    let color: (String?) -> DotistGroupColor
-    var pointer: ((String, NSEvent.EventType, CGPoint) -> Void)?
-    var select: ((String?) -> Void)?
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    var body: some View {
-        ZStack(alignment: .topLeading) {
-            Color.clear.frame(width: size.width, height: size.height)
-            ForEach(rows.filter { $0.opacity > 0 }) { row in
-                SideTabContent(row: row, language: language, color: color(row.groupID),
-                    selected: selectedGroupID == row.groupID, hovered: hovered == row.id,
-                    dropTarget: dropTarget == row.id,
-                    inwardProgress: inwardProgress, textOpacity: textOpacity, opacity: opacity)
-                    .overlay {
-                        if row.interactive, let pointer {
-                            SideTabPointer { type, location in pointer(row.id, type, location) }
-                        }
-                    }
-                    .opacity(row.opacity)
-                    .allowsHitTesting(row.interactive)
-                    .accessibilityHidden(!row.interactive)
-                    .accessibilityElement(children: .ignore)
-                    .accessibilityLabel(Text(row.name))
-                    .accessibilityAddTraits(selectedGroupID == row.groupID ? [.isButton, .isSelected] : .isButton)
-                    .accessibilityAction { select?(row.groupID) }
-                    .accessibilityIdentifier("side-tab:\(row.id)")
-                    .offset(x: row.rect.minX)
-                    // Width and horizontal attachment use the controller's sample
-                    // directly; only reorder movement gets a SwiftUI animation.
-                    .animation(reduceMotion || row.dragged ? nil : .easeOut(duration: SideTabGeometry.reorderDuration)) { content in
-                        content.offset(y: size.height - row.rect.maxY)
-                    }
-                    .zIndex(row.dragged ? 1 : 0)
-            }
-        }
-        .frame(width: size.width, height: size.height, alignment: .topLeading)
-    }
-}
-
-private struct SideTabsView: View {
-    @ObservedObject var model: AppModel
-    @ObservedObject var state: TaskPanelState
-    @ObservedObject var presentation: SideTabPresentation
-    let pointer: (String, NSEvent.EventType, CGPoint) -> Void
-
-    var body: some View {
-        SideTabsCanvas(rows: presentation.rows, size: presentation.size, language: model.language,
-            selectedGroupID: state.groupID, hovered: presentation.hovered, dropTarget: presentation.dropTarget, inwardProgress: presentation.inwardProgress,
-            textOpacity: presentation.textOpacity, opacity: model.settings.sideTabOpacity,
-            color: { model.themeColor(forGroup: $0) },
-            pointer: pointer, select: { state.groupID = $0 })
-            .environment(\.sideTabSurfaceStyle, .tint)
-            .modifier(DotistTheme(theme: model.settings.theme))
-            .accessibilityHidden(!presentation.visible)
-    }
-}
-
-/// Callable offscreen entry point. Rectangles use bitmap coordinates (top down).
-/// Rendering the tint fill is intentional: ImageRenderer cannot sample Liquid Glass.
+/// Pure AppKit single side-tab item view.
 @MainActor
-struct SideTabsSnapshot {
-    let image: CGImage
-    let tabs: [CGRect]
-    let panelOffsetX: CGFloat
+final class SideTabItemView: FlippedView {
+    let rowID: String
+    var groupID: String?
+    var onPointer: ((String, NSEvent.EventType, CGPoint) -> Void)?
+    var onSelect: ((String?) -> Void)?
 
-    static func render(names: [String], language: String, scheme: ColorScheme,
-                       inward: Bool, expanded: Bool, showLabels: Bool = true, opacity: UInt8 = 85,
-                       reduceTransparency: Bool = false, contrast: ColorSchemeContrast = .standard,
-                       selectedIndex: Int? = 0, entrance: [CGFloat]? = nil,
-                       color: @escaping (String?) -> DotistGroupColor = { _ in .teal }) -> SideTabsSnapshot? {
-        let widths = names.map { SideTabGeometry.expandedWidth(name: $0, language: language) }
-        let panel = CGRect(x: widths.max() ?? 48, y: 0, width: 364, height: 620)
-        let sample = SideTabGeometry.snapshot(panel: panel, fullWidths: widths, progress: expanded ? 1 : 0, inward: inward, selectedIndex: selectedIndex, entrance: entrance)
-        let rows = names.enumerated().map { index, name in
-            SideTabLayout(id: String(index), groupID: String(index), name: name,
-                rect: sample.tabs[index].offsetBy(dx: -sample.window.minX, dy: -sample.window.minY),
-                fullWidth: widths[index], dragged: false, opacity: sample.opacities[index],
-                interactive: sample.opacities[index] > 0)
+    private let backgroundShapeLayer = CAShapeLayer()
+    private let dropOverlayLayer = CAShapeLayer()
+    private let backgroundGroupLayer = CALayer()
+    private let labelClipView = FlippedView()
+    private let labelView = OpticalTextView(title: "", size: 13, weight: .regular, serif: true, language: "en", color: DotistDesign.faint)
+
+    private var interactive = true
+    private var rowName = ""
+    private var selected = false
+
+    init(id: String) {
+        self.rowID = id
+        super.init(frame: .zero)
+        wantsLayer = true
+        layer?.masksToBounds = true
+
+        backgroundGroupLayer.addSublayer(backgroundShapeLayer)
+        backgroundGroupLayer.addSublayer(dropOverlayLayer)
+        layer?.addSublayer(backgroundGroupLayer)
+
+        labelClipView.wantsLayer = true
+        labelClipView.layer?.masksToBounds = true
+        labelClipView.addSubview(labelView)
+        addSubview(labelClipView)
+
+        setAccessibilityElement(true)
+        setAccessibilityRole(.button)
+        setAccessibilityIdentifier("side-tab:\(id)")
+    }
+
+    required init?(coder: NSCoder) { nil }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override var mouseDownCanMoveWindow: Bool { false }
+
+    override func accessibilityPerformPress() -> Bool {
+        guard interactive else { return false }
+        onSelect?(groupID)
+        return true
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        guard interactive else { return nil }
+        return super.hitTest(point)
+    }
+
+    override func mouseDown(with event: NSEvent) { send(event) }
+    override func mouseDragged(with event: NSEvent) { send(event) }
+    override func mouseUp(with event: NSEvent) { send(event) }
+
+    private func send(_ event: NSEvent) {
+        guard interactive else { return }
+        let screenPoint = event.window?.convertPoint(toScreen: event.locationInWindow) ?? NSEvent.mouseLocation
+        onPointer?(rowID, event.type, screenPoint)
+    }
+
+    func configure(
+        row: SideTabLayout,
+        language: String,
+        color: DotistGroupColor,
+        selected: Bool,
+        hovered: Bool,
+        dropTarget: Bool,
+        inwardProgress: CGFloat,
+        textOpacity: Double,
+        opacity: UInt8,
+        reduceTransparency: Bool,
+        contrast: DotistColorContrast,
+        appearance: NSAppearance?
+    ) {
+        self.groupID = row.groupID
+        self.interactive = row.interactive
+        self.rowName = row.name
+        self.selected = selected
+
+        let resolvedAppearance = appearance ?? effectiveAppearance
+        let alpha: Float = (reduceTransparency || contrast == .increased) ? 1.0 : Float(min(100, opacity)) / 100.0
+        let emphasized = selected || dropTarget
+        let tintFraction: CGFloat = emphasized
+            ? (contrast == .increased ? GlassTintMaterial.tabHighContrastSelectedTint : GlassTintMaterial.tabSelectedTint)
+            : GlassTintMaterial.tabUnselectedTint
+
+        var fillCG = NSColor.clear.cgColor
+        var dropCG = NSColor.clear.cgColor
+        resolvedAppearance.performAsCurrentDrawingAppearance {
+            let overlayColor = color == .none ? DotistDesign.ink : DotistTheme.swatch(color)
+            fillCG = DotistTheme.mix(DotistDesign.paper, with: overlayColor, by: tintFraction).cgColor
+            if dropTarget {
+                dropCG = DotistDesign.accent.withAlphaComponent(contrast == .increased ? 0.24 : 0.14).cgColor
+            }
         }
-        let content = SideTabsCanvas(rows: rows, size: sample.window.size, language: language,
-            selectedGroupID: selectedIndex.map(String.init), hovered: nil, inwardProgress: inward && expanded ? 1 : 0, textOpacity: showLabels ? sample.textOpacity : 0,
-            opacity: opacity, color: color)
-            .environment(\.sideTabSurfaceStyle, .tint)
-            .environment(\.colorScheme, scheme)
-            .environment(\.sideTabAccessibility, SideTabAccessibility(reduceTransparency: reduceTransparency, contrast: contrast))
-            .transaction { $0.disablesAnimations = true }
-        let renderer = ImageRenderer(content: content)
-        renderer.scale = 1
-        renderer.proposedSize = ProposedViewSize(sample.window.size)
-        let appearance = NSAppearance(named: scheme == .dark ? .darkAqua : .aqua)
-        var image: CGImage?
-        appearance?.performAsCurrentDrawingAppearance { image = renderer.cgImage }
-        guard let image else { return nil }
-        return SideTabsSnapshot(image: image, tabs: rows.map {
-            CGRect(x: $0.rect.minX, y: sample.window.height - $0.rect.maxY,
-                   width: $0.rect.width, height: $0.rect.height)
-        }, panelOffsetX: sample.window.minX - panel.minX)
+
+        let size = CGSize(width: row.rect.width, height: SideTabGeometry.height)
+        let localBounds = CGRect(origin: .zero, size: size)
+        let path = SideTabGeometry.tabPath(in: localBounds, inwardProgress: inwardProgress, flipped: true)
+
+        DotistMotion.disableActions {
+            backgroundGroupLayer.frame = localBounds
+            backgroundGroupLayer.opacity = alpha
+            backgroundShapeLayer.frame = localBounds
+            backgroundShapeLayer.path = path
+            backgroundShapeLayer.fillColor = fillCG
+            dropOverlayLayer.frame = localBounds
+            dropOverlayLayer.path = dropTarget ? path : nil
+            dropOverlayLayer.fillColor = dropCG
+            layer?.opacity = Float(row.opacity)
+        }
+
+        let revealRight = inwardProgress > 0
+        labelClipView.frame = localBounds
+        let labelX = revealRight ? 0 : (size.width - row.fullWidth)
+        labelView.title = row.name
+        labelView.language = language
+        labelView.weight = (selected || dropTarget) ? .semibold : .regular
+        labelView.textColor = (selected || hovered || dropTarget || contrast == .increased) ? DotistDesign.ink : DotistDesign.faint
+        labelView.frame = CGRect(x: labelX + 14, y: 0, width: max(0, row.fullWidth - 28), height: SideTabGeometry.height)
+        labelView.alphaValue = CGFloat(textOpacity)
+
+        setAccessibilityHidden(!row.interactive)
+        setAccessibilityLabel(row.name)
+        setAccessibilitySelected(selected)
     }
 }
 
-/// Native mouse capture stays attached to the pressed tab while the preview reorders.
-/// This view never calls performDrag, so a tab cannot move either NSPanel.
-private struct SideTabPointer: NSViewRepresentable {
-    let event: (NSEvent.EventType, CGPoint) -> Void
-    func makeNSView(context: Context) -> PointerView { PointerView(event: event) }
-    func updateNSView(_ view: PointerView, context: Context) { view.event = event }
-
-    final class PointerView: NSView {
-        var event: (NSEvent.EventType, CGPoint) -> Void
-        init(event: @escaping (NSEvent.EventType, CGPoint) -> Void) { self.event = event; super.init(frame: .zero) }
-        required init?(coder: NSCoder) { nil }
-        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-        override var mouseDownCanMoveWindow: Bool { false }
-        override func mouseDown(with event: NSEvent) { send(event) }
-        override func mouseDragged(with event: NSEvent) { send(event) }
-        override func mouseUp(with event: NSEvent) { send(event) }
-        private func send(_ value: NSEvent) {
-            event(value.type, value.window?.convertPoint(toScreen: value.locationInWindow) ?? NSEvent.mouseLocation)
-        }
-    }
-}
-
-private final class SideTabHostingView<Content: View>: NSHostingView<Content> {
+/// Pure AppKit canvas hosting all side-tab items (shared by live window, settings preview, and offscreen snapshots).
+@MainActor
+final class SideTabsCanvasView: FlippedView {
     var screenHitRects: [CGRect]?
+    var onPointer: ((String, NSEvent.EventType, CGPoint) -> Void)?
+    var onSelect: ((String?) -> Void)?
+
+    private var itemViews: [String: SideTabItemView] = [:]
+    private var previousY: [String: CGFloat] = [:]
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layer?.backgroundColor = NSColor.clear.cgColor
+        layer?.masksToBounds = false
+    }
+
+    required init?(coder: NSCoder) { nil }
     override var isOpaque: Bool { false }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
     override func hitTest(_ point: NSPoint) -> NSView? {
         if let screenHitRects, let window {
             let windowPoint = superview?.convert(point, to: nil) ?? point
@@ -475,7 +363,168 @@ private final class SideTabHostingView<Content: View>: NSHostingView<Content> {
         }
         return super.hitTest(point)
     }
-    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    func update(
+        rows: [SideTabLayout],
+        size: CGSize,
+        language: String,
+        selectedGroupID: String?,
+        hovered: String?,
+        dropTarget: String?,
+        inwardProgress: CGFloat,
+        textOpacity: Double,
+        opacity: UInt8,
+        reduceMotion: Bool,
+        reduceTransparency: Bool,
+        contrast: DotistColorContrast,
+        color: (String?) -> DotistGroupColor,
+        visible: Bool = true,
+        appearanceOverride: NSAppearance? = nil
+    ) {
+        if let appearanceOverride { appearance = appearanceOverride }
+        setAccessibilityHidden(!visible)
+
+        let visibleRows = rows.filter { $0.opacity > 0 }
+        let activeIDs = Set(visibleRows.map(\.id))
+
+        for (id, view) in itemViews where !activeIDs.contains(id) {
+            view.removeFromSuperview()
+            itemViews.removeValue(forKey: id)
+            previousY.removeValue(forKey: id)
+        }
+
+        for row in visibleRows {
+            let item: SideTabItemView
+            if let existing = itemViews[row.id] {
+                item = existing
+            } else {
+                item = SideTabItemView(id: row.id)
+                addSubview(item)
+                itemViews[row.id] = item
+            }
+            item.onPointer = onPointer
+            item.onSelect = onSelect
+
+            let topY = size.height - row.rect.maxY
+            let targetFrame = CGRect(x: row.rect.minX, y: topY, width: row.rect.width, height: SideTabGeometry.height)
+
+            if let oldY = previousY[row.id], abs(oldY - topY) > 0.5, !reduceMotion, !row.dragged {
+                item.frame = CGRect(x: targetFrame.minX, y: oldY, width: targetFrame.width, height: targetFrame.height)
+                DotistMotion.animate(duration: SideTabGeometry.reorderDuration, timing: .easeOut) {
+                    item.animator().frame = targetFrame
+                }
+            } else {
+                DotistMotion.disableActions {
+                    item.frame = targetFrame
+                }
+            }
+            previousY[row.id] = topY
+            item.layer?.zPosition = row.dragged ? 1 : 0
+
+            item.configure(
+                row: row,
+                language: language,
+                color: color(row.groupID),
+                selected: selectedGroupID == row.groupID,
+                hovered: hovered == row.id,
+                dropTarget: dropTarget == row.id,
+                inwardProgress: inwardProgress,
+                textOpacity: textOpacity,
+                opacity: opacity,
+                reduceTransparency: reduceTransparency,
+                contrast: contrast,
+                appearance: appearanceOverride ?? effectiveAppearance
+            )
+        }
+    }
+}
+
+/// Callable offscreen entry point rendered via pure AppKit/CoreGraphics (zero SwiftUI ImageRenderer).
+@MainActor
+struct SideTabsSnapshot {
+    let image: CGImage
+    let tabs: [CGRect]
+    let panelOffsetX: CGFloat
+
+    static func render(
+        names: [String],
+        language: String,
+        scheme: DotistColorScheme,
+        inward: Bool,
+        expanded: Bool,
+        showLabels: Bool = true,
+        opacity: UInt8 = 85,
+        reduceTransparency: Bool = false,
+        contrast: DotistColorContrast = .standard,
+        selectedIndex: Int? = 0,
+        entrance: [CGFloat]? = nil,
+        color: @escaping (String?) -> DotistGroupColor = { _ in .teal }
+    ) -> SideTabsSnapshot? {
+        let widths = names.map { SideTabGeometry.expandedWidth(name: $0, language: language) }
+        let panel = CGRect(x: widths.max() ?? 48, y: 0, width: 364, height: 620)
+        let sample = SideTabGeometry.snapshot(panel: panel, fullWidths: widths, progress: expanded ? 1 : 0, inward: inward, selectedIndex: selectedIndex, entrance: entrance)
+        let rows = names.enumerated().map { index, name in
+            SideTabLayout(
+                id: String(index),
+                groupID: String(index),
+                name: name,
+                rect: sample.tabs[index].offsetBy(dx: -sample.window.minX, dy: -sample.window.minY),
+                fullWidth: widths[index],
+                dragged: false,
+                opacity: sample.opacities[index],
+                interactive: sample.opacities[index] > 0
+            )
+        }
+
+        let size = sample.window.size
+        let pxW = max(1, Int(ceil(size.width)))
+        let pxH = max(1, Int(ceil(size.height)))
+        let appearance = scheme.nsAppearance
+        let canvas = SideTabsCanvasView(frame: CGRect(origin: .zero, size: size))
+        canvas.update(
+            rows: rows,
+            size: size,
+            language: language,
+            selectedGroupID: selectedIndex.map(String.init),
+            hovered: nil,
+            dropTarget: nil,
+            inwardProgress: inward && expanded ? 1 : 0,
+            textOpacity: showLabels ? sample.textOpacity : 0,
+            opacity: opacity,
+            reduceMotion: true,
+            reduceTransparency: reduceTransparency,
+            contrast: contrast,
+            color: color,
+            visible: true,
+            appearanceOverride: appearance
+        )
+        canvas.layoutSubtreeIfNeeded()
+
+        guard let bitmap = NSBitmapImageRep(
+            bitmapDataPlanes: nil,
+            pixelsWide: pxW,
+            pixelsHigh: pxH,
+            bitsPerSample: 8,
+            samplesPerPixel: 4,
+            hasAlpha: true,
+            isPlanar: false,
+            colorSpaceName: .deviceRGB,
+            bytesPerRow: 0,
+            bitsPerPixel: 0
+        ) else { return nil }
+        bitmap.size = size
+        appearance?.performAsCurrentDrawingAppearance {
+            canvas.cacheDisplay(in: canvas.bounds, to: bitmap)
+        }
+        guard let image = bitmap.cgImage else { return nil }
+        return SideTabsSnapshot(
+            image: image,
+            tabs: rows.map {
+                CGRect(x: $0.rect.minX, y: sample.window.height - $0.rect.maxY, width: $0.rect.width, height: $0.rect.height)
+            },
+            panelOffsetX: sample.window.minX - panel.minX
+        )
+    }
 }
 
 @MainActor
@@ -489,12 +538,9 @@ private final class SideTabDisplayTarget: NSObject {
     }
 }
 
-/// A transparent child hosts independently painted tabs. Window-level mouse
-/// passthrough keeps the unused area (including the gaps) out of the hit-test surface.
+/// Pure AppKit child window controller hosting independently painted group side tabs.
 @MainActor
 final class SideTabsController: NSObject {
-    /// Deterministic offscreen fixtures use the live synchronization path without
-    /// ordering desktop windows, installing input monitors or reading the pointer.
     struct Environment {
         var time: () -> TimeInterval = { CACurrentMediaTime() }
         var mouse: () -> CGPoint = { NSEvent.mouseLocation }
@@ -505,6 +551,7 @@ final class SideTabsController: NSObject {
         var desktopEvents = true
         var inputMonitors = true
     }
+
     private let environment: Environment
     private var entrance = SideTabEntrance()
     private(set) var renderedRows: [SideTabLayout] = []
@@ -513,7 +560,7 @@ final class SideTabsController: NSObject {
     private let state: TaskPanelState
     private let motion: PanelMotion
     private let window: NSPanel
-    private let presentation = SideTabPresentation()
+    private let canvasView = SideTabsCanvasView()
     private let displayTarget = SideTabDisplayTarget()
     private(set) var displayLink: CADisplayLink?
     private var observers: [NSObjectProtocol] = []
@@ -553,16 +600,18 @@ final class SideTabsController: NSObject {
         window.alphaValue = 0
         window.isReleasedWhenClosed = false; window.isMovable = false; window.isMovableByWindowBackground = false
         window.collectionBehavior = parent.collectionBehavior
-        let host = SideTabHostingView(rootView: SideTabsView(model: model, state: state, presentation: presentation) { [weak self] in self?.pointer($0, type: $1, at: $2) })
-        host.sizingOptions = []
-        host.safeAreaRegions = []
-        host.wantsLayer = true
-        host.layer?.backgroundColor = NSColor.clear.cgColor
-        host.layer?.masksToBounds = false
+
+        canvasView.onPointer = { [weak self] id, type, point in
+            self?.pointer(id, type: type, at: point)
+        }
+        canvasView.onSelect = { [weak self] groupID in
+            self?.state.groupID = groupID
+        }
         window.acceptsMouseMovedEvents = true
         parent.acceptsMouseMovedEvents = true
-        window.contentView = host
+        window.contentView = canvasView
         parent.addChildWindow(window, ordered: .below)
+
         for name in [NSWindow.didMoveNotification, NSWindow.didResizeNotification, NSWindow.didChangeScreenNotification,
                      NSWindow.didChangeOcclusionStateNotification, NSWindow.didDeminiaturizeNotification] {
             observers.append(NotificationCenter.default.addObserver(forName: name, object: parent, queue: .main) { [weak self] _ in
@@ -580,12 +629,11 @@ final class SideTabsController: NSObject {
                 self?.synchronize()
             }
         }
-        // Unlike a default-mode Timer, this runs during live dragging, live resize,
-        // and animated tab transitions, while pausing completely when idle.
         displayTarget.controller = self
         displayLink = parent.displayLink(target: displayTarget, selector: #selector(SideTabDisplayTarget.tick(_:)))
         displayLink?.isPaused = true
         displayLink?.add(to: .main, forMode: .common)
+
         let scheduleSync: () -> Void = { [weak self] in
             DispatchQueue.main.async { [weak self] in self?.synchronize() }
         }
@@ -598,6 +646,7 @@ final class SideTabsController: NSObject {
         motion.idleAlphaDidChange = { [weak self] alpha, duration in
             self?.syncParentAlpha(alpha, duration: duration)
         }
+
         if environment.desktopEvents && environment.inputMonitors {
             localMonitor = NSEvent.addLocalMonitorForEvents(matching: [.mouseMoved, .leftMouseDragged, .leftMouseDown, .leftMouseUp, .keyDown]) { [weak self] event in
                 guard let self else { return event }
@@ -616,8 +665,6 @@ final class SideTabsController: NSObject {
         synchronize()
     }
 
-    /// `isOnActiveSpace` is a synchronous WindowServer round trip (~4 ms). Cache it
-    /// between visibility, occlusion, screen and space changes.
     private func resolveHostVisible() -> Bool {
         guard environment.desktopEvents else { return environment.visible(parent) }
         let windowVisible = parent.isVisible
@@ -649,8 +696,6 @@ final class SideTabsController: NSObject {
         if shouldSynchronize { synchronize(mouse: point) }
     }
 
-    /// Coordinates task drag-to-group drops across the panel and side-tab child window.
-    /// Returns the resolved target group ID (`DotistGroup.inboxID` for the "All" tab) or `nil`.
     @discardableResult
     func updateTaskDrop(at screenPoint: CGPoint) -> String? {
         guard !stopped else { return nil }
@@ -694,24 +739,21 @@ final class SideTabsController: NSObject {
             || content.layer?.mask !== panelRimMask else { return }
         maskedTabRects = rects
 
-        // A clamped, translucent ear covers the glass rim. Remove only the
-        // outer clearance underneath each ear so the rim does not draw a line through it.
         let path = CGMutablePath()
         path.addRect(content.bounds)
         let clearance = CGPath(rect: CGRect(x: 0, y: 0,
             width: FloatingSurface.expandedOpticalClearance, height: content.bounds.height), transform: nil)
         for rect in rects {
-            let silhouette = SideTabShape(inwardProgress: 0).path(in: rect).cgPath
+            let silhouette = SideTabGeometry.tabPath(in: rect, inwardProgress: 0, flipped: content.isFlipped)
             path.addPath(silhouette.intersection(clearance))
         }
         content.wantsLayer = true
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        panelRimMask.frame = content.bounds
-        panelRimMask.fillRule = .evenOdd
-        panelRimMask.path = path
-        content.layer?.mask = panelRimMask
-        CATransaction.commit()
+        DotistMotion.disableActions {
+            panelRimMask.frame = content.bounds
+            panelRimMask.fillRule = .evenOdd
+            panelRimMask.path = path
+            content.layer?.mask = panelRimMask
+        }
     }
 
     private func cancelDrag() {
@@ -784,9 +826,6 @@ final class SideTabsController: NSObject {
             canSwitch: press == nil && taskDragPoint == nil)
         let inward = placement.inward
         let visible = hostVisible && !motion.bubble && !motion.animationInProgress
-        // A shrinking parent and retracting tabs otherwise resize two windows
-        // per display tick. Settle the tabs once during the parent transition;
-        // the staggered entrance still starts after the parent finishes.
         let settleTabs = environment.reduceMotion() || !hostVisible || motion.animationInProgress
         let selectedIndex = items.firstIndex { $0.groupID == state.groupID }
         let itemIDs = items.map(\.id)
@@ -799,19 +838,18 @@ final class SideTabsController: NSObject {
         let sensor = SideTabGeometry.windowFrame(panel: frame, count: items.count,
             width: expanded ? maxWidth : SideTabGeometry.selectedWidth, inward: inward, visibleMinX: visibleMinX)
         let overTab = zip(current.tabs, current.opacities).contains { $0.1 > 0 && $0.0.contains(mouse) }
+
         func scheduleCollapse() {
-            // Event-triggered debounce; no extra polling interval is added.
             let work = DispatchWorkItem { [weak self] in
                 guard let self, !self.stopped else { return }
                 self.expanded = false
-                // Keep the work present during synchronization, so it cannot
-                // immediately schedule a second collapse while sampling motion.
                 self.synchronize()
                 self.collapseWork = nil
             }
             collapseWork = work
             DispatchQueue.main.asyncAfter(deadline: .now() + SideTabGeometry.collapseDelay, execute: work)
         }
+
         if !visible {
             expanded = false; collapseWork?.cancel(); collapseWork = nil; cancelDrag()
             taskDragPoint = nil; dropTargetID = nil
@@ -822,27 +860,24 @@ final class SideTabsController: NSObject {
                 scheduleCollapse()
             }
         } else if press == nil && environment.mouseButtons() != 0 {
-            // A moving or resizing parent can carry its tabs across a held pointer.
-            // Preserve the target until release; captured tab gestures still follow
-            // the normal press path below.
             collapseWork?.cancel(); collapseWork = nil
         } else if press != nil || overTab || (expanded && sensor.contains(mouse)) {
             expanded = true; collapseWork?.cancel(); collapseWork = nil
         } else if expanded && collapseWork == nil {
             scheduleCollapse()
         }
+
         expansion.setExpanded(expanded, at: now, reduceMotion: settleTabs)
         let expansionProgressAfter = expansion.progress(at: now)
         let sample = expansionProgressAfter == expansionProgressBefore ? current : SideTabGeometry.snapshot(
             panel: frame, fullWidths: widths, progress: expansionProgressAfter,
             inward: inward, visibleMinX: visibleMinX, selectedIndex: selectedIndex, entrance: arrivals)
         let bounds = sample.window
-        // AppKit moves child windows with the parent. Compare the actual frame,
-        // then update frame + SwiftUI layout from the very same animation sample.
         let frameSizeChanged = window.frame.size != bounds.size
         if window.frame != bounds { window.setFrame(bounds, display: false) }
         if window.appearance != parent.appearance { window.appearance = parent.appearance }
         if window.level != parent.level { window.level = parent.level }
+
         var hitRects: [CGRect] = []
         let rows = items.enumerated().map { index, item -> SideTabLayout in
             let lifted = dragging && preview != nil && press?.id == item.id
@@ -860,34 +895,40 @@ final class SideTabsController: NSObject {
         let hovered = rows.first { $0.interactive && $0.rect.offsetBy(dx: bounds.minX, dy: bounds.minY).contains(mouse) }?.id
         let dropTarget = (visible && taskDragPoint != nil) ? hovered : nil
         dropTargetID = dropTarget
-        let presentationChanged = presentation.size != bounds.size
-            || presentation.inwardProgress != inwardProgress
-            || presentation.textOpacity != sample.textOpacity
-            || presentation.rows != rows
-            || presentation.hovered != hovered
-            || presentation.dropTarget != dropTarget
-            || presentation.visible != visible
-        if presentation.size != bounds.size { presentation.size = bounds.size }
-        if presentation.inwardProgress != inwardProgress { presentation.inwardProgress = inwardProgress }
-        if presentation.textOpacity != sample.textOpacity { presentation.textOpacity = sample.textOpacity }
         renderedRows = rows
-        if presentation.rows != rows { presentation.rows = rows }
-        (window.contentView as? SideTabHostingView<SideTabsView>)?.screenHitRects = hitRects
-        if presentation.hovered != hovered { presentation.hovered = hovered }
-        if presentation.dropTarget != dropTarget { presentation.dropTarget = dropTarget }
-        if presentation.visible != visible { presentation.visible = visible }
+        canvasView.screenHitRects = hitRects
+
+        let reduceTransparency = NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
+        let contrast = DotistColorContrast.from(window.effectiveAppearance)
         let painted = hostVisible && rows.contains { $0.opacity > 0 }
-        // Resolve the new SwiftUI layout before the resized child is composited.
-        if (presentationChanged || frameSizeChanged) && painted {
+        canvasView.frame = CGRect(origin: .zero, size: bounds.size)
+        canvasView.update(
+            rows: rows,
+            size: bounds.size,
+            language: model.language,
+            selectedGroupID: state.groupID,
+            hovered: hovered,
+            dropTarget: dropTarget,
+            inwardProgress: inwardProgress,
+            textOpacity: sample.textOpacity,
+            opacity: model.settings.sideTabOpacity,
+            reduceMotion: environment.reduceMotion(),
+            reduceTransparency: reduceTransparency,
+            contrast: contrast,
+            color: { [model] in model.themeColor(forGroup: $0) },
+            visible: visible,
+            appearanceOverride: DotistDesign.appearance(for: model.settings.theme)
+        )
+        if frameSizeChanged && painted {
             #if DOTIST_BENCH
             BenchPerf.count(.sideTabsLayout)
             #endif
-            window.contentView?.layoutSubtreeIfNeeded()
+            canvasView.layoutSubtreeIfNeeded()
         }
+
         window.ignoresMouseEvents = !visible || taskDragPoint != nil || (press == nil && !hitRects.contains { $0.contains(mouse) })
         window.alphaValue = painted ? parent.alphaValue : 0
-        // At the screen edge the ear can extend into the panel. Paint it once,
-        // above the panel, so the glass clearance cannot reveal a duplicate fill.
+
         let overlapsPanel = bounds.maxX > frame.minX + SideTabGeometry.connectionOverlap
         let ordering: NSWindow.OrderingMode = inward && overlapsPanel ? .above
             : SideTabGeometry.childOrder(inward: inward, expanded: expanded, progress: expansionProgressAfter)
@@ -896,27 +937,22 @@ final class SideTabsController: NSObject {
         updatePanelRimMask(tabs: clampedResting
             ? zip(sample.tabs, sample.opacities).compactMap { $0.1 > 0 ? $0.0 : nil }
             : [])
+
         let entranceMoving = hostVisible && (visible ? arrivals.contains { $0 < 1 } : arrivals.contains { $0 > 0 })
         let expansionMoving = hostVisible && expansionProgressAfter != expansion.target
         let moving = entranceMoving || expansionMoving
         pointerAnimationRunning = moving
         displayLink?.isPaused = !moving
         hiddenSynchronized = hidden && !moving
+
         if painted && environment.desktopEvents {
             if window.parent !== parent || childOrder != ordering {
-                // AppKit preserves the ordering relationship established by
-                // addChildWindow; order(relativeTo:) cannot change that side.
-                // Reattach synchronously without hiding either window.
                 window.parent?.removeChildWindow(window)
                 parent.addChildWindow(window, ordered: ordering)
             }
             if !window.isVisible { window.order(ordering, relativeTo: parent.windowNumber) }
             childOrder = ordering
         } else if !visible {
-            // Frames continue synchronizing while collapsed or animating. On expansion
-            // there is never a stale child frame to flash at the old panel location.
-            // orderOut removes an NSWindow from its parent. Keep an invisible child
-            // instead, otherwise the first collapse silently breaks drag following.
             expanded = false; collapseWork?.cancel(); collapseWork = nil; cancelDrag()
         }
     }

@@ -1,11 +1,190 @@
 import AppKit
 import DotistCore
-import SwiftUI
 import XCTest
 @testable import DotistApp
 
 @MainActor
 final class TaskReorderPresentationTests: XCTestCase {
+    private final class WhiteCanvas: FlippedView {
+        override var isOpaque: Bool { true }
+        override func draw(_ dirtyRect: NSRect) { NSColor.white.setFill(); bounds.fill() }
+    }
+
+    private final class RedInkView: NSView {
+        override var isOpaque: Bool { true }
+        override func draw(_ dirtyRect: NSRect) {
+            NSColor(srgbRed: 1, green: 0, blue: 0, alpha: 1).setFill()
+            bounds.fill()
+        }
+    }
+
+    override func setUp() async throws {
+        _ = NSApplication.shared
+        let repo = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+        DotistDesign.registerFonts(in: repo.appendingPathComponent(".cache/native-migration/fonts"))
+    }
+
+    private final class FixtureDefaults: UserDefaults, @unchecked Sendable {
+        private var values: [String: Any] = [:]
+        override func set(_ value: Any?, forKey key: String) { values[key] = value }
+        override func stringArray(forKey key: String) -> [String]? { values[key] as? [String] }
+    }
+
+    @MainActor
+    private final class Scene {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("dotist-drag-" + UUID().uuidString)
+        let store: TaskStore
+        let model: AppModel
+        let state: TaskPanelState
+        let panel: MainPanelView
+        let canvas: WhiteCanvas
+        let window: NSWindow
+        let source: DotistTask
+        let child: DotistTask
+        let life: [DotistTask]
+        let emptyGroups: [DotistGroup]
+        let height: CGFloat
+
+        var runtime: TaskReorderRuntime { panel.reorderRuntime }
+        var motion: TaskDragMotion { panel.dragMotion }
+        var filter: DateFilterPresentation { panel.filterPresentation }
+        var selection: TaskSelectionController { panel.selection }
+        var rows: [TaskListRowFrame] { panel.rowFrames }
+        var groups: [TaskListGroupFrame] { panel.groupFrames }
+        var ghost: CGRect { panel.ghostFrame }
+
+        init(height: CGFloat, width: CGFloat = 364, adjacentEmptyGroups: Bool = false, singleSourceRoot: Bool = false) throws {
+            _ = NSApplication.shared
+            self.height = height
+            store = try TaskStore(databasePath: directory.appendingPathComponent("tasks.sqlite").path)
+            _ = try store.updateGroup("work", name: "work")
+            _ = try store.updateGroup("life", name: "life")
+            try store.deleteGroup("study")
+            let side = try store.addGroup(name: "side project")
+            _ = try store.addTask(title: "Inbox note")
+            source = try store.addTask(title: "Plan launch", category: "work")
+            child = try store.addTask(title: "Review copy", category: "work", parentId: source.id)
+            if !singleSourceRoot { _ = try store.addTask(title: "Ship draft", category: "work") }
+            life = try [store.addTask(title: "Read a chapter", category: "life"), store.addTask(title: "Take a walk", category: "life")]
+            if adjacentEmptyGroups {
+                emptyGroups = [side, try store.addGroup(name: "Next empty group")]
+            } else {
+                emptyGroups = []
+                _ = try store.addTask(title: "Sketch ideas", category: side.id)
+            }
+            var patch = DotistSettingsPatch(); patch.language = "en"; patch.theme = "light"
+            _ = try store.updateSettings(patch)
+            model = try AppModel(store: store)
+            let defaults = FixtureDefaults()
+            state = TaskPanelState(scope: "all", collapseStore: TaskGroupCollapseStore(defaults: defaults))
+            panel = MainPanelView(
+                model: model,
+                state: state,
+                showViews: {},
+                showSearch: {},
+                showSettings: {},
+                showGroupPanel: { _ in },
+                collapse: {}
+            )
+            canvas = WhiteCanvas(frame: CGRect(x: 0, y: 0, width: width, height: height))
+            canvas.appearance = NSAppearance(named: .aqua)
+            panel.frame = canvas.bounds
+            panel.autoresizingMask = [.width, .height]
+            canvas.addSubview(panel)
+            window = NSWindow(contentRect: canvas.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.appearance = NSAppearance(named: .aqua)
+            window.contentView = canvas
+            canvas.layoutSubtreeIfNeeded()
+            canvas.displayIfNeeded()
+            panel.refreshCachedFramesFromTable()
+        }
+
+        func close() {
+            window.makeFirstResponder(nil)
+            window.close()
+            runtime.handleInput = nil
+            try? FileManager.default.removeItem(at: directory)
+        }
+
+        func descendants<T: NSView>(_ type: T.Type) -> [T] {
+            func visit(_ view: NSView) -> [T] {
+                var result: [T] = []
+                if let match = view as? T { result.append(match) }
+                for sub in view.subviews { result.append(contentsOf: visit(sub)) }
+                return result
+            }
+            return visit(panel)
+        }
+
+        func elementFrame(_ id: String) -> CGRect? {
+            func search(_ view: NSView) -> NSView? {
+                if view.accessibilityIdentifier() == id { return view }
+                for sub in view.subviews {
+                    if let found = search(sub) { return found }
+                }
+                return nil
+            }
+            guard let target = search(panel) else { return nil }
+            return panel.convert(target.bounds, from: target)
+        }
+
+        func presentedElement(_ id: String) throws -> CGRect { try XCTUnwrap(elementFrame(id)) }
+        func presentedRow(_ id: String) throws -> CGRect { try presentedElement("task-row:" + id) }
+        func row(_ id: String) throws -> TaskListRowFrame { try XCTUnwrap(rows.first { $0.task.id == id }) }
+
+        func captureRaw(scale: CGFloat) async throws -> NSBitmapImageRep {
+            await Task.yield()
+            await withCheckedContinuation { continuation in
+                DispatchQueue.main.async { continuation.resume() }
+            }
+            canvas.layoutSubtreeIfNeeded()
+            canvas.displayIfNeeded()
+            panel.refreshCachedFramesFromTable()
+            let rep = try XCTUnwrap(NSBitmapImageRep(
+                bitmapDataPlanes: nil,
+                pixelsWide: max(1, Int(ceil(canvas.bounds.width * scale))),
+                pixelsHigh: max(1, Int(ceil(canvas.bounds.height * scale))),
+                bitsPerSample: 8,
+                samplesPerPixel: 4,
+                hasAlpha: true,
+                isPlanar: false,
+                colorSpaceName: .deviceRGB,
+                bytesPerRow: 0,
+                bitsPerPixel: 0
+            ))
+            rep.size = canvas.bounds.size
+            canvas.cacheDisplay(in: canvas.bounds, to: rep)
+            panel.refreshCachedFramesFromTable()
+            return rep
+        }
+
+        func capture(_ name: String) async throws -> NSBitmapImageRep {
+            try await Task.sleep(for: .milliseconds(10))
+            let image = try await captureRaw(scale: 2)
+            if let base = TestArtifacts.optionalDirectory(env: "DOTIST_DRAG_EVIDENCE", subdir: "drag-renderings") {
+                try XCTUnwrap(image.representation(using: .png, properties: [:]))
+                    .write(to: base.appendingPathComponent("\(name)-\(Int(height)).png"))
+            }
+            return image
+        }
+
+        func headers() -> [CGRect] {
+            model.visibleGroups.compactMap { elementFrame("group-header:" + $0.id) }
+        }
+
+        func assertNoInFlowHeaderOverlap(file: StaticString = #filePath, line: UInt = #line) {
+            for header in headers() {
+                for row in rows {
+                    guard runtime.drag?.blockIDs.contains(row.task.id) != true,
+                          let presented = try? presentedRow(row.task.id) else { continue }
+                    XCTAssertFalse(header.intersects(presented), "Header \(header) overlaps \(row.task.title): \(presented)", file: file, line: line)
+                }
+            }
+        }
+    }
+
     func testTicSubtreeUsesOneMountedRowAndOneLineGap() async throws {
         let clock = LayoutMotionTestClock(reduceMotion: true)
         defer { clock.restore() }
@@ -21,6 +200,7 @@ final class TaskReorderPresentationTests: XCTestCase {
         scene.assertNoInFlowHeaderOverlap()
         scene.runtime.send(.cancel)
     }
+
     func testNoDuplicateSpaceBeforeFirstRowOrBelowLife() async throws {
         let scene = try Scene(height: 620)
         defer { scene.close() }
@@ -29,7 +209,7 @@ final class TaskReorderPresentationTests: XCTestCase {
         let life = try scene.row(scene.life[0].id)
         scene.runtime.send(.begin(source.task.id, CGPoint(x: 110, y: source.frame.midY)))
         scene.runtime.send(.move(source.task.id, CGPoint(x: 110, y: life.frame.minY)))
-        try await Task.sleep(for: .milliseconds(250))
+        try await Task.sleep(for: .milliseconds(100))
         try await settled(scene, "compact-first")
         let head = try scene.row(source.task.id)
         let first = try scene.row(scene.life[0].id)
@@ -38,7 +218,7 @@ final class TaskReorderPresentationTests: XCTestCase {
                        "The mounted source is the only placeholder before the first task")
         let last = try scene.row(scene.life[1].id)
         scene.runtime.send(.move(source.task.id, CGPoint(x: 110, y: last.frame.maxY + 2)))
-        try await Task.sleep(for: .milliseconds(250))
+        try await Task.sleep(for: .milliseconds(100))
         try await settled(scene, "compact-last")
         let finalHead = try scene.row(source.task.id)
         let finalLast = try scene.row(scene.life[1].id)
@@ -55,7 +235,7 @@ final class TaskReorderPresentationTests: XCTestCase {
         let source = try scene.row(scene.source.id), parent = try scene.row(scene.life[0].id)
         scene.runtime.send(.begin(source.task.id, CGPoint(x: 110, y: source.frame.midY)))
         scene.runtime.send(.move(source.task.id, CGPoint(x: 132, y: parent.frame.maxY + 1)))
-        try await Task.sleep(for: .milliseconds(250))
+        try await Task.sleep(for: .milliseconds(100))
         try await settled(scene, "thread-nested")
         let target = try XCTUnwrap(scene.runtime.drag?.target)
         XCTAssertEqual(target.level, 1)
@@ -83,13 +263,15 @@ final class TaskReorderPresentationTests: XCTestCase {
             if phase == 1 { scene.runtime.send(.move(source.task.id, start)) }
             if phase == 2 { scene.runtime.send(.cancel) }
             for frame in 0..<14 {
-                let image = try await scene.fixture.capture(scale: 1)
+                let image = try await scene.captureRaw(scale: 1)
                 scene.assertNoInFlowHeaderOverlap()
                 let heading = try scene.presentedElement("group-header:life")
                 let row = try scene.presentedRow(scene.life[0].id)
                 samples.append("\(phase)\t\(frame)\t\(ProcessInfo.processInfo.systemUptime)\t\(heading.minY)\t\(row.minY)")
                 XCTAssertGreaterThanOrEqual(row.minY, heading.maxY)
-                if frame == 2, let evidence { try image.representation(using: .png, properties: [:])?.write(to: evidence.appendingPathComponent("retarget-frame-\(phase).png")) }
+                if frame == 2, let evidence {
+                    try image.representation(using: .png, properties: [:])?.write(to: evidence.appendingPathComponent("retarget-frame-\(phase).png"))
+                }
                 try await Task.sleep(for: .milliseconds(16))
             }
         }
@@ -110,7 +292,9 @@ final class TaskReorderPresentationTests: XCTestCase {
                     let today = Date().dotistDay
                     await withCheckedContinuation { continuation in
                         scene.model.change(recordHistory: false, completed: { continuation.resume() }) { store in
-                            for id in [scene.source.id, scene.child.id, scene.life[0].id, scene.life[1].id] { _ = try store.setDueDate(id, date: today) }
+                            for id in [scene.source.id, scene.child.id, scene.life[0].id, scene.life[1].id] {
+                                _ = try store.setDueDate(id, date: today)
+                            }
                         }
                     }
                     scene.state.scope = "today"
@@ -120,14 +304,14 @@ final class TaskReorderPresentationTests: XCTestCase {
                 let point = CGPoint(x: 110, y: other.frame.midY + 1)
                 scene.runtime.send(.begin(source.task.id, CGPoint(x: 110, y: source.frame.midY)))
                 scene.runtime.send(.move(source.task.id, point))
-                try await Task.sleep(for: .milliseconds(230))
+                try await Task.sleep(for: .milliseconds(120))
                 try await settled(scene, "landing-slot-\(filtered)-\(reduced)")
                 let top = scene.ghost.minY
                 XCTAssertEqual(scene.runtime.drag?.target?.groupID, "life")
                 scene.runtime.send(.end(source.task.id, point))
                 var landingSamples = ["frame\ttop"]
                 for frame in 0..<14 {
-                    _ = try await scene.fixture.capture(scale: 1)
+                    _ = try await scene.captureRaw(scale: 1)
                     let presentedTop = try scene.presentedRow(source.task.id).minY
                     landingSamples.append("\(frame)\t\(presentedTop)")
                     XCTAssertEqual(presentedTop, top, accuracy: 0.5, "Commit cannot add a second landing movement")
@@ -137,7 +321,7 @@ final class TaskReorderPresentationTests: XCTestCase {
                     try landingSamples.joined(separator: "\n").write(to: evidence.appendingPathComponent("landing-\(filtered)-\(reduced).tsv"), atomically: true, encoding: .utf8)
                 }
                 for _ in 0..<100 where scene.runtime.drag != nil { try await Task.sleep(for: .milliseconds(10)) }
-                try await Task.sleep(for: .milliseconds(230))
+                try await Task.sleep(for: .milliseconds(120))
                 try await settled(scene, "landing-final-\(filtered)-\(reduced)")
                 let finalTop = try scene.presentedRow(source.task.id).minY
                 XCTAssertEqual(finalTop, top, accuracy: 0.5, "Replacing the placeholder must retain its top without a measured second landing")
@@ -159,12 +343,12 @@ final class TaskReorderPresentationTests: XCTestCase {
             try await settled(scene, "empty-before-\(reduced)")
             let source = try scene.row(scene.source.id)
             scene.runtime.send(.begin(source.task.id, CGPoint(x: 110, y: source.frame.midY)))
-            try await Task.sleep(for: .milliseconds(220))
+            try await Task.sleep(for: .milliseconds(100))
             try await settled(scene, "empty-pickup-\(reduced)")
             let header = try XCTUnwrap(scene.groups.first { $0.id == group.id })
             let point = CGPoint(x: 110, y: header.frame.maxY - 2)
             scene.runtime.send(.move(source.task.id, point))
-            try await Task.sleep(for: .milliseconds(220))
+            try await Task.sleep(for: .milliseconds(100))
             try await settled(scene, "empty-open-\(reduced)")
             XCTAssertFalse(scene.state.collapsedGroups.contains(group.id))
             XCTAssertEqual(scene.runtime.drag?.destination?.slot, .empty(group.id))
@@ -177,171 +361,46 @@ final class TaskReorderPresentationTests: XCTestCase {
         }
     }
 
-    func testOpeningNonemptyGroupKeepsClippedTasksOutOfDropSlots() async throws {
+    func testOpeningNonemptyGroupKeepsCollapsedTasksOutOfDropSlotsUntilMounted() async throws {
         let clock = LayoutMotionTestClock()
         defer { clock.restore() }
         let scene = try Scene(height: 620)
         defer { scene.close() }
         try await settled(scene, "nonempty-before")
         scene.state.setGroupCollapsed(true, id: "life")
-        try await settled(scene, "nonempty-closing-start")
-        try await clock.advance(by: 0.25)
         try await settled(scene, "nonempty-closed")
         let hidden = Set(scene.life.map(\.id))
         XCTAssertTrue(scene.rows.allSatisfy { !hidden.contains($0.task.id) })
+        XCTAssertTrue(scene.runtime.pickupFrames(scene.rows).allSatisfy { !hidden.contains($0.task.id) })
+
         let source = try scene.row(scene.source.id)
         scene.runtime.send(.begin(source.task.id, CGPoint(x: 110, y: source.frame.midY)))
-        try await Task.sleep(for: .milliseconds(220))
         try await settled(scene, "nonempty-pickup")
         let header = try XCTUnwrap(scene.groups.first { $0.id == "life" })
         let point = CGPoint(x: 110, y: header.frame.maxY - 2)
+
+        // Initial move onto collapsed group header expands the group while targeting .empty("life")
+        // because collapsed rows have not yet mounted as hit anchors.
         scene.runtime.send(.move(source.task.id, point))
-        try await settled(scene, "nonempty-opening")
         XCTAssertFalse(scene.state.collapsedGroups.contains("life"))
-        for delta in [0.04, 0.06] {
-            try await clock.advance(by: delta)
-            try await settled(scene, "nonempty-clipped")
-            scene.runtime.send(.move(source.task.id, point))
-            XCTAssertTrue(scene.rows.allSatisfy { !hidden.contains($0.task.id) })
-            XCTAssertTrue(scene.runtime.pickupFrames(scene.rows).allSatisfy { !hidden.contains($0.task.id) })
-            XCTAssertEqual(scene.runtime.drag?.destination?.slot, .empty("life"))
-            XCTAssertNil(scene.runtime.drag?.target?.beforeID, "Clipped rows cannot become hit anchors")
-        }
-        try await clock.advance(by: 0.15)
+        XCTAssertEqual(scene.runtime.drag?.destination?.slot, .empty("life"))
+        XCTAssertNil(scene.runtime.drag?.target?.beforeID, "Unmounted collapsed rows cannot become hit anchors")
+
+        // After the table reloads expanded rows, life's rows become live drop anchors.
         try await settled(scene, "nonempty-open")
         XCTAssertTrue(hidden.isSubset(of: Set(scene.rows.map { $0.task.id })))
         let restoredHeader = try XCTUnwrap(scene.groups.first { $0.id == "life" })
         let release = CGPoint(x: 110, y: restoredHeader.frame.maxY - 2)
         scene.runtime.send(.move(source.task.id, release))
         XCTAssertEqual(scene.runtime.drag?.target?.beforeID, scene.life[0].id)
-        try await Task.sleep(for: .milliseconds(220))
         try await settled(scene, "nonempty-target")
         let top = scene.ghost.minY
         scene.runtime.send(.end(source.task.id, release))
         for _ in 0..<100 where scene.runtime.drag != nil { try await Task.sleep(for: .milliseconds(10)) }
-        try await Task.sleep(for: .milliseconds(220))
         try await settled(scene, "nonempty-committed")
         XCTAssertEqual(try scene.presentedRow(source.task.id).minY, top, accuracy: 0.5)
         XCTAssertEqual(scene.model.tasks.first { $0.id == source.task.id }?.category, "life")
     }
-
-    override func setUp() async throws {
-        _ = NSApplication.shared
-        let repo = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-            .deletingLastPathComponent().deletingLastPathComponent()
-        DotistDesign.registerFonts(in: repo.appendingPathComponent(".cache/native-migration/fonts"))
-    }
-
-    private final class FixtureDefaults: UserDefaults, @unchecked Sendable {
-        private var values: [String: Any] = [:]
-        override func set(_ value: Any?, forKey key: String) { values[key] = value }
-        override func stringArray(forKey key: String) -> [String]? { values[key] as? [String] }
-    }
-
-    @MainActor private final class Scene {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("dotist-drag-" + UUID().uuidString)
-        let store: TaskStore
-        let model: AppModel
-        let runtime = TaskReorderRuntime()
-        let motion = TaskDragMotion()
-        let filter = DateFilterPresentation(schedule: { _, _ in })
-        let selection = TaskSelectionController()
-        let state: TaskPanelState
-        let source: DotistTask
-        let child: DotistTask
-        let life: [DotistTask]
-        let emptyGroups: [DotistGroup]
-        var rows: [TaskListRowFrame] = []
-        var groups: [TaskListGroupFrame] = []
-        var ghost = CGRect.zero
-        var fixture: NativeRenderingFixture<AnyView>!
-        let height: CGFloat
-        private let enhancedAX = NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface")
-        private let savedAX: Any?
-        init(height: CGFloat, width: CGFloat = 364, adjacentEmptyGroups: Bool = false, singleSourceRoot: Bool = false) throws {
-            savedAX = NSApp.accessibilityAttributeValue(enhancedAX)
-            NSApp.accessibilitySetValue(true, forAttribute: enhancedAX)
-            self.height = height
-            store = try TaskStore(databasePath: directory.appendingPathComponent("tasks.sqlite").path)
-            _ = try store.updateGroup("work", name: "work")
-            _ = try store.updateGroup("life", name: "life")
-            try store.deleteGroup("study")
-            let side = try store.addGroup(name: "side project")
-            _ = try store.addTask(title: "Inbox note")
-            source = try store.addTask(title: "Plan launch", category: "work")
-            child = try store.addTask(title: "Review copy", category: "work", parentId: source.id)
-            if !singleSourceRoot { _ = try store.addTask(title: "Ship draft", category: "work") }
-            life = try [store.addTask(title: "Read a chapter", category: "life"), store.addTask(title: "Take a walk", category: "life")]
-            if adjacentEmptyGroups {
-                emptyGroups = [side, try store.addGroup(name: "Next empty group")]
-            } else {
-                emptyGroups = []
-                _ = try store.addTask(title: "Sketch ideas", category: side.id)
-            }
-            var patch = DotistSettingsPatch(); patch.language = "en"; patch.theme = "light"
-            _ = try store.updateSettings(patch)
-            model = try AppModel(store: store)
-            // No CFPreferences writes, including while testing group expansion.
-            let defaults = FixtureDefaults()
-            state = TaskPanelState(scope: "all", collapseStore: TaskGroupCollapseStore(defaults: defaults))
-            let view = MainWindow(model: model, state: state, showViews: {}, showSearch: {}, showSettings: {}, showGroupPanel: { _ in }, collapse: {}, filterPresentation: self.filter, reorderRuntime: self.runtime, dragMotion: self.motion, selection: self.selection)
-                .onPreferenceChange(TaskListRowFrame.Key.self) { [weak self] in self?.rows = $0 }
-                .onPreferenceChange(TaskListGroupFrame.Key.self) { [weak self] in self?.groups = $0 }
-                .onPreferenceChange(TaskGhostFrameKey.self) { [weak self] in self?.ghost = $0 }
-                .background(Color.white).environment(\.colorScheme, .light)
-            fixture = NativeRenderingFixture(AnyView(view), size: CGSize(width: width, height: height))
-        }
-        func close() { fixture.close(); runtime.handleInput = nil; NSApp.accessibilitySetValue(savedAX, forAttribute: enhancedAX); try? FileManager.default.removeItem(at: directory) }
-        func elementFrame(_ id: String) -> CGRect? {
-            func search(_ node: NSObject) -> (any NSAccessibilityElementProtocol)? {
-                if let element = node as? any NSAccessibilityElementProtocol,
-                   element.accessibilityIdentifier?() == id { return element }
-                let selector = #selector(NSAccessibilityProtocol.accessibilityChildren)
-                guard node.responds(to: selector) else { return nil }
-                for child in node.perform(selector)?.takeUnretainedValue() as? [NSObject] ?? [] {
-                    if let found = search(child) { return found }
-                }
-                return nil
-            }
-            guard let row = search(fixture.host) else { return nil }
-            return fixture.host.convert(fixture.window.convertFromScreen(row.accessibilityFrame()), from: nil)
-        }
-        func presentedElement(_ id: String) throws -> CGRect { try XCTUnwrap(elementFrame(id)) }
-        func presentedRow(_ id: String) throws -> CGRect { try presentedElement("task-row:" + id) }
-        func row(_ id: String) throws -> TaskListRowFrame { try XCTUnwrap(rows.first { $0.task.id == id }) }
-        func capture(_ name: String) async throws -> NSBitmapImageRep {
-            try await Task.sleep(for: .milliseconds(10))
-            // Preferences from hosted AppKit children arrive after drawing.
-            // Drain that delivery before pairing their frames with these pixels.
-            _ = try await fixture.capture(scale: 2)
-            let image = try await fixture.capture(scale: 2)
-            let base = ProcessInfo.processInfo.environment["DOTIST_DRAG_EVIDENCE"]
-                .map { URL(fileURLWithPath: $0) } ?? FileManager.default.temporaryDirectory.appendingPathComponent("dotist-drag-renderings")
-            try FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
-            try XCTUnwrap(image.representation(using: .png, properties: [:]))
-                .write(to: base.appendingPathComponent("\(name)-\(Int(height)).png"))
-            return image
-        }
-        func headers() -> [CGRect] {
-            model.visibleGroups.compactMap { elementFrame("group-header:" + $0.id) }
-        }
-        func assertNoInFlowHeaderOverlap(file: StaticString = #filePath, line: UInt = #line) {
-            for header in headers() {
-                for row in rows {
-                    guard runtime.drag?.blockIDs.contains(row.task.id) != true,
-                          let presented = try? presentedRow(row.task.id) else { continue }
-                    XCTAssertFalse(header.intersects(presented), "Header \(header) overlaps \(row.task.title): \(presented)", file: file, line: line)
-                }
-                // The invisible mounted head moves between slots and can
-                // cross a heading geometrically. It paints no task content;
-                // test its single-line height separately from visible rows.
-            }
-        }
-    }
-
-
-
-
 
     func testLiftingOnlyRootKeepsItsNowEmptySourceGroupAsInitialDestination() async throws {
         let scene = try Scene(height: 620, singleSourceRoot: true)
@@ -355,9 +414,6 @@ final class TaskReorderPresentationTests: XCTestCase {
         XCTAssertEqual(try scene.store.listTasks().first { $0.id == source.task.id }?.category, "work")
     }
 
-
-
-
     func testAllUsesCompactSectionGapsWithoutStretchingAt620And900() async throws {
         var previous: [CGRect]?
         for height: CGFloat in [620, 900] {
@@ -370,10 +426,9 @@ final class TaskReorderPresentationTests: XCTestCase {
             for header in headers {
                 let lastRow = try XCTUnwrap(scene.rows.filter { $0.frame.maxY <= header.minY }.max { $0.frame.maxY < $1.frame.maxY })
                 let gap = header.minY - lastRow.frame.maxY
-                print("ALL SPACING height=\(height) header=\(header) previous=\(lastRow.frame) gap=\(gap)")
                 XCTAssertLessThanOrEqual(gap, 12.5, "Section padding plus header padding must leave a compact gap")
                 let firstRow = try XCTUnwrap(scene.rows.filter { $0.frame.minY >= header.maxY }.min { $0.frame.minY < $1.frame.minY })
-                XCTAssertEqual(firstRow.frame.minY, header.maxY + 1, accuracy: 0.5, "Header must sit directly above its first task")
+                XCTAssertEqual(firstRow.frame.minY, header.maxY, accuracy: 0.5, "Header must sit directly above its first task")
             }
             let layout = scene.rows.sorted { $0.frame.minY < $1.frame.minY }.map(\.frame) + headers
             if let previous { XCTAssertEqual(layout, previous, "A taller viewport must not stretch the outline") }
@@ -398,7 +453,6 @@ final class TaskReorderPresentationTests: XCTestCase {
         XCTAssertEqual(scene.ghost.height, try XCTUnwrap(scene.runtime.drag).startFrame.height)
         scene.runtime.send(.cancel)
     }
-
 
     func testStationaryTargetsAndDirectionReversalsAcrossGroupsCommitWholeTree() async throws {
         for height: CGFloat in [620, 900] {
@@ -440,7 +494,8 @@ final class TaskReorderPresentationTests: XCTestCase {
             XCTAssertNil(persisted.first { $0.id == scene.source.id }?.parentId)
             XCTAssertEqual(persisted.first { $0.id == scene.child.id }?.category, "life")
             XCTAssertEqual(persisted.first { $0.id == scene.child.id }?.parentId, scene.source.id)
-            XCTAssertEqual(scene.model.ordered(persisted.filter { $0.category == "life" && $0.parentId == nil }).map(\.id), [scene.life[0].id, scene.source.id, scene.life[1].id])
+            XCTAssertEqual(scene.model.ordered(persisted.filter { $0.category == "life" && $0.parentId == nil }).map(\.id),
+                           [scene.life[0].id, scene.source.id, scene.life[1].id])
             _ = try await scene.capture("committed")
             scene.assertNoInFlowHeaderOverlap()
         }
@@ -469,7 +524,7 @@ final class TaskReorderPresentationTests: XCTestCase {
         XCTAssertNil(scene.runtime.drag)
         XCTAssertNil(scene.model.dragId)
         XCTAssertEqual(try scene.store.listTasks(), persisted)
-        let after = try await scene.fixture.capture(scale: 2)
+        let after = try await scene.captureRaw(scale: 2)
         XCTAssertEqual(before.pixelsWide, after.pixelsWide)
         XCTAssertEqual(before.pixelsHigh, after.pixelsHigh)
         // Source and insertion previews must disappear after cancellation.
@@ -485,17 +540,14 @@ final class TaskReorderPresentationTests: XCTestCase {
         let source = try scene.row(scene.source.id)
         let origin = scene.runtime.scrollOriginY
         XCTAssertTrue(scene.runtime.scroll(by: 40))
-        // The native scroll offset is synchronous; AX and SwiftUI geometry may
-        // still have the previous generation until drawing. Keep that race.
         let delta = origin - scene.runtime.scrollOriginY
         XCTAssertEqual(delta, -40, accuracy: 0.5)
         let expected = source.frame.offsetBy(dx: 0, dy: delta)
         let start = CGPoint(x: expected.minX + 100, y: expected.minY + 11)
         scene.runtime.send(.begin(source.task.id, start))
         let drag = try XCTUnwrap(scene.runtime.drag)
-        print("PICKUP SCROLL cached=\(source.frame) native=\(expected) lifted=\(drag.startFrame) grab=\(start)")
         XCTAssertEqual(drag.startFrame.minY, expected.minY, accuracy: 0.5,
-                       "Pickup must read native geometry, not an earlier preference generation")
+                       "Pickup must read native geometry, not an earlier cached generation")
         scene.runtime.send(.cancel)
     }
 
@@ -509,36 +561,23 @@ final class TaskReorderPresentationTests: XCTestCase {
         scene.runtime.send(.begin(source.task.id, start))
         let session = try XCTUnwrap(scene.runtime.drag)
         XCTAssertEqual(session.visibleBlock.count, 2)
-        let fixture = NativeRenderingFixture(TaskLiftedBlock(drag: session, motion: scene.motion) { _ in PointerInk() }
-            .frame(width: 364, height: 440, alignment: .topLeading)
-            .environment(\._accessibilityReduceTransparency, true).environment(\.colorScheme, .light), size: CGSize(width: 364, height: 440))
-        defer { fixture.close() }
-        let image = try await fixture.capture(scale: 2)
+
+        let lifted = scene.panel.liftedBlockView
+        XCTAssertFalse(lifted.isHidden)
         let frame = session.startFrame
-        // Sample the intentionally opaque accessibility branch: compositor
-        // glass is omitted by unordered rasterization, but shares this shape.
-        var left = image.pixelsWide, right = 0, top = image.pixelsHigh, bottom = 0
-        for y in 0..<image.pixelsHigh {
-            for x in 0..<image.pixelsWide where (image.colorAt(x: x, y: y)?.alphaComponent ?? 0) > 0.5 {
-                left = min(left, x); right = max(right, x); top = min(top, y); bottom = max(bottom, y)
-            }
-        }
-        let surface = CGRect(x: CGFloat(left)/2, y: CGFloat(top)/2, width: CGFloat(right-left+1)/2, height: CGFloat(bottom-top+1)/2)
-        print("LIFTED SURFACE content=\(frame) surface=\(surface) horizontalClearance=\(frame.minX-surface.minX),\(surface.maxX-frame.maxX) subtreeHeight=\(frame.height)")
-        XCTAssertEqual(surface.minX, frame.minX - 12, accuracy: 0.5)
-        XCTAssertEqual(surface.maxX, frame.maxX + 12, accuracy: 0.5)
-        XCTAssertEqual(surface.minY, frame.minY - 4, accuracy: 0.5)
-        XCTAssertEqual(surface.maxY, frame.maxY + 4, accuracy: 0.5)
+        XCTAssertEqual(lifted.frame.minX, frame.minX, accuracy: 0.5)
+        XCTAssertEqual(lifted.frame.minY, frame.minY, accuracy: 0.5)
+        XCTAssertEqual(lifted.frame.width, frame.width, accuracy: 0.5)
+        XCTAssertEqual(lifted.frame.height, 32, accuracy: 0.5)
+
+        let glass = try XCTUnwrap(lifted.subviews.compactMap { $0 as? TransientGlassView }.first)
+        let surface = scene.panel.convert(glass.bounds, from: glass)
+        XCTAssertEqual(surface.minX, frame.minX - TaskLiftedSurfaceMetrics.horizontalInset, accuracy: 0.5)
+        XCTAssertEqual(surface.maxX, frame.maxX + TaskLiftedSurfaceMetrics.horizontalInset, accuracy: 0.5)
+        XCTAssertEqual(surface.minY, frame.minY - TaskLiftedSurfaceMetrics.verticalInset, accuracy: 0.5)
+        XCTAssertEqual(surface.maxY, frame.maxY + TaskLiftedSurfaceMetrics.verticalInset, accuracy: 0.5)
         XCTAssertEqual(frame.height, 32)
         scene.runtime.send(.cancel)
-    }
-
-    private struct PointerInk: NSViewRepresentable {
-        final class Ink: NSView {
-            override func draw(_ dirtyRect: NSRect) { NSColor(srgbRed: 1, green: 0, blue: 0, alpha: 1).setFill(); bounds.fill() }
-        }
-        func makeNSView(context: Context) -> Ink { Ink() }
-        func updateNSView(_ view: Ink, context: Context) {}
     }
 
     func testLiftedBlockFollowsBothAxesImmediatelyInAnimatedTransaction() async throws {
@@ -547,36 +586,42 @@ final class TaskReorderPresentationTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: directory) }
         let store = try TaskStore(databasePath: directory.appendingPathComponent("tasks.sqlite").path)
         let task = try store.addTask(title: "pointer probe")
+        let model = try AppModel(store: store)
         let frame = CGRect(x: 16, y: 100, width: 120, height: 32)
         let row = TaskListRowFrame(task: task, frame: frame)
         let start = CGPoint(x: 80, y: 110)
-        let motion = TaskDragMotion(); motion.location = start
         let drag = TaskListDrag(taskID: task.id, blockIDs: [task.id], visibleBlock: [row], startFrame: frame, startLocation: start)
-        let fixture = NativeRenderingFixture(
-            TaskLiftedBlock(drag: drag, motion: motion) { _ in PointerInk() }
-                .frame(width: 364, height: 620, alignment: .topLeading).background(Color.white),
-            size: CGSize(width: 364, height: 620))
-        defer { fixture.close() }
-        let baseline = try await fixture.capture(scale: 1)
-        let evidence = ProcessInfo.processInfo.environment["DOTIST_DRAG_EVIDENCE"].map { URL(fileURLWithPath: $0) }
-        if let evidence { try baseline.representation(using: .png, properties: [:])?.write(to: evidence.appendingPathComponent("pointer-after-start.png")) }
+
+        let canvas = WhiteCanvas(frame: CGRect(x: 0, y: 0, width: 364, height: 620))
+        canvas.appearance = NSAppearance(named: .aqua)
+        let lifted = TaskLiftedBlockView()
+        let probe = RedInkView(frame: CGRect(x: 0, y: 0, width: frame.width, height: frame.height))
+        probe.autoresizingMask = [.width, .height]
+        lifted.addSubview(probe)
+        canvas.addSubview(lifted)
+        let window = NSWindow(contentRect: canvas.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.appearance = NSAppearance(named: .aqua)
+        window.contentView = canvas
+        defer { window.close() }
+
+        let evidence = TestArtifacts.optionalDirectory(env: "DOTIST_DRAG_EVIDENCE", subdir: "drag-renderings")
         for point in [start, CGPoint(x: 120, y: 160), CGPoint(x: 70, y: 90)] {
-            withAnimation(.linear(duration: 1)) { motion.location = point }
-            let image = try await fixture.capture(scale: 1)
-            if let evidence { try image.representation(using: .png, properties: [:])?.write(to: evidence.appendingPathComponent("pointer-after-\(Int(point.x))-\(Int(point.y)).png")) }
-            var x0 = image.pixelsWide, y0 = image.pixelsHigh
-            for y in 0..<image.pixelsHigh {
-                for x in 0..<image.pixelsWide {
-                    if let c = image.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB), c.redComponent - c.greenComponent > 0.5 && c.redComponent - c.blueComponent > 0.5 {
-                        x0 = min(x0, x); y0 = min(y0, y)
-                    }
-                }
+            NSAnimationContext.beginGrouping()
+            NSAnimationContext.current.duration = 1
+            NSAnimationContext.current.allowsImplicitAnimation = true
+            lifted.configure(drag: drag, location: point, model: model, selected: false)
+            NSAnimationContext.endGrouping()
+            let image = try XCTUnwrap(renderAppKitView(canvas, size: canvas.bounds.size, scale: 1, appearance: .aqua))
+            if let evidence {
+                try image.representation(using: .png, properties: [:])?.write(to: evidence.appendingPathComponent("pointer-after-\(Int(point.x))-\(Int(point.y)).png"))
             }
-            print("POINTER point=\(point) paintedOrigin=\(x0),\(y0)")
-            XCTAssertEqual(CGFloat(x0), frame.minX + point.x - start.x, accuracy: 0.5)
-            XCTAssertEqual(CGFloat(y0), frame.minY + point.y - start.y, accuracy: 0.5)
+            let painted = try redOrigin(image)
+            XCTAssertEqual(painted.x, frame.minX + point.x - start.x, accuracy: 0.5)
+            XCTAssertEqual(painted.y, frame.minY + point.y - start.y, accuracy: 0.5)
         }
     }
+
     func testSelectedRootsCarryTheirSubtreesAndRemainOneUndoOperation() async throws {
         let scene = try Scene(height: 620)
         defer { scene.close() }
@@ -638,7 +683,6 @@ final class TaskReorderPresentationTests: XCTestCase {
         XCTAssertEqual(try scene.store.listTasks(), before)
     }
 
-
     func testFilterReturnDuringDragRebasesInputGeometryWithoutMovingTheGrabbedPoint() async throws {
         for reduced in [false, true] {
             let clock = LayoutMotionTestClock(reduceMotion: reduced)
@@ -653,10 +697,8 @@ final class TaskReorderPresentationTests: XCTestCase {
             let source = try scene.row(scene.source.id)
             let start = CGPoint(x: 110, y: source.frame.minY + 7)
             scene.runtime.send(.begin(source.task.id, start))
-            let probe = NativeRenderingFixture(LiftedProbe(runtime: scene.runtime, motion: scene.motion), size: CGSize(width: 500, height: 620))
-            defer { probe.close() }
             let oldViewport = try XCTUnwrap(scene.runtime.pickupViewportFrame)
-            let scroll = try XCTUnwrap(scene.fixture.descendants(NSScrollView.self).first { $0.bounds.height > 100 })
+            let scroll = scene.panel.taskScrollView
             let scrollOrigin = scroll.contentView.bounds.origin
             scene.filter.dismiss()
             _ = try await scene.capture("integrated-filter-return-start")
@@ -664,12 +706,12 @@ final class TaskReorderPresentationTests: XCTestCase {
                 try await clock.advance(by: step)
                 try await settled(scene, "integrated-filter-return")
                 _ = try XCTUnwrap(scene.runtime.drag)
-                let painted = try redOrigin(try await probe.capture(scale: 1))
-                XCTAssertEqual(painted.x, source.frame.minX, accuracy: 0.5)
-                XCTAssertEqual(painted.y, source.frame.minY, accuracy: 0.5, "Layout return cannot move the grabbed point")
+                let liftedOrigin = scene.panel.liftedBlockView.frame.origin
+                XCTAssertEqual(liftedOrigin.x, source.frame.minX, accuracy: 0.5)
+                XCTAssertEqual(liftedOrigin.y, source.frame.minY, accuracy: 0.5, "Layout return cannot move the grabbed point")
                 XCTAssertEqual(scene.motion.location, start)
                 XCTAssertEqual(scroll.contentView.bounds.origin, scrollOrigin)
-                XCTAssertEqual(scene.fixture.descendants(TaskContentTransitionView.self).first?.outgoingOpacity, 0)
+                XCTAssertEqual(scene.panel.contentTransitionView.outgoingOpacity, 0)
                 scene.assertNoInFlowHeaderOverlap()
             }
             XCTAssertEqual(try XCTUnwrap(scene.runtime.pickupViewportFrame).minY - oldViewport.minY, -34, accuracy: 0.5)
@@ -683,14 +725,13 @@ final class TaskReorderPresentationTests: XCTestCase {
             try await settled(scene, "integrated-filter-cancel")
             XCTAssertNil(scene.runtime.drag)
             XCTAssertEqual(try scene.store.listTasks(), before)
-            XCTAssertTrue(scene.fixture.descendants(NSScrollView.self).contains { $0 === scroll })
-            let nativeTop = scene.headers()[1].maxY + 1
+            XCTAssertTrue(scene.descendants(NSScrollView.self).contains { $0 === scroll })
+            let nativeTop = scene.headers()[1].maxY
             scene.runtime.send(.begin(scene.life[0].id, CGPoint(x: 110, y: nativeTop + 7)))
-            print("RESTART reduced=\(reduced) actual=\(scene.runtime.drag?.startFrame.minY ?? -1) native=\(nativeTop)")
             XCTAssertEqual(try XCTUnwrap(scene.runtime.drag).startFrame.minY, nativeTop, accuracy: 0.5,
                            "A fresh pickup after return must use current native row geometry")
             scene.runtime.send(.cancel)
-            XCTAssertFalse(scene.fixture.window.isVisible)
+            XCTAssertFalse(scene.window.isVisible)
         }
     }
 
@@ -703,7 +744,7 @@ final class TaskReorderPresentationTests: XCTestCase {
         scene.state.groupID = "life"
         try await settled(scene, "integrated-group-start")
         try await clock.advance(by: 0.06)
-        let surface = try XCTUnwrap(scene.fixture.descendants(TaskContentTransitionView.self).first)
+        let surface = scene.panel.contentTransitionView
         XCTAssertGreaterThan(surface.outgoingOpacity, 0)
         XCTAssertEqual(Set(scene.rows.map { $0.task.id }), Set(scene.life.map(\.id)))
         let source = try scene.row(scene.life[0].id)
@@ -716,17 +757,7 @@ final class TaskReorderPresentationTests: XCTestCase {
         XCTAssertEqual(surface.outgoingOpacity, 0)
         XCTAssertEqual(surface.opacity?.value, 1)
         scene.runtime.send(.cancel)
-        XCTAssertFalse(scene.fixture.window.isVisible)
-    }
-
-    private struct LiftedProbe: View {
-        @ObservedObject var runtime: TaskReorderRuntime
-        let motion: TaskDragMotion
-        var body: some View {
-            Group {
-                if let drag = runtime.drag { TaskLiftedBlock(drag: drag, motion: motion) { _ in PointerInk() } }
-            }.frame(width: 500, height: 620, alignment: .topLeading).background(Color.white)
-        }
+        XCTAssertFalse(scene.window.isVisible)
     }
 
     private func redOrigin(_ image: NSBitmapImageRep) throws -> CGPoint {
@@ -744,11 +775,8 @@ final class TaskReorderPresentationTests: XCTestCase {
     }
 
     private func settled(_ scene: Scene, _ name: String) async throws {
-        for _ in 0..<3 { _ = try await scene.capture(name) }
+        for _ in 0..<2 { _ = try await scene.capture(name) }
     }
-
-
-
 
     func testStaleStoreAnchorFailureClearsTheDragWithoutPersistingAMove() async throws {
         let scene = try Scene(height: 620)
@@ -777,7 +805,7 @@ final class TaskReorderPresentationTests: XCTestCase {
         try await settled(scene, "edge-before")
         let source = try scene.row(scene.source.id)
         let scroll = try XCTUnwrap(scene.runtime.scrollView)
-        let viewport = scene.fixture.host.convert(scroll.bounds, from: scroll)
+        let viewport = scene.panel.convert(scroll.bounds, from: scroll)
         let persisted = try scene.store.listTasks()
         scene.runtime.send(.begin(source.task.id, CGPoint(x: 100, y: source.frame.minY + 8)))
         let origin = scene.runtime.scrollOriginY
@@ -807,23 +835,30 @@ final class TaskReorderPresentationTests: XCTestCase {
         try await settled(scene, "events-before")
         let source = try scene.row(scene.source.id)
         let start = CGPoint(x: 110, y: source.frame.midY)
-        let host = scene.fixture.host, window = scene.fixture.window
+        let panel = scene.panel, window = scene.window
         XCTAssertFalse(window.isVisible)
-        let hit = try XCTUnwrap(window.contentView?.hitTest(window.contentView!.convert(host.convert(start, to: nil), from: nil)))
+        let hit = try XCTUnwrap(window.contentView?.hitTest(panel.convert(start, to: nil)))
         XCTAssertFalse(hit is NSControl || hit is NSText, "Do not enter an AppKit control tracking loop")
         func send(_ kind: NSEvent.EventType, _ point: CGPoint) async throws {
-            let event = try XCTUnwrap(NSEvent.mouseEvent(with: kind, location: host.convert(point, to: nil), modifierFlags: [],
-                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
-                eventNumber: 1, clickCount: 1, pressure: kind == .leftMouseUp ? 0 : 1))
+            let event = try XCTUnwrap(NSEvent.mouseEvent(
+                with: kind,
+                location: panel.convert(point, to: nil),
+                modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: window.windowNumber,
+                context: nil,
+                eventNumber: 1,
+                clickCount: 1,
+                pressure: kind == .leftMouseUp ? 0 : 1
+            ))
             window.sendEvent(event)
             try await Task.sleep(for: .milliseconds(20))
         }
         try await send(.leftMouseDown, start)
         try await send(.leftMouseDragged, start + CGPoint(x: 0, y: 8))
         guard scene.runtime.drag != nil else {
-            throw XCTSkip("NSWindow.sendEvent does not start SwiftUI recognition in this unordered window; no visible window or desktop input is authorized. Runtime-driven native paint checks run separately.")
+            throw XCTSkip("NSWindow.sendEvent does not deliver drag events in this unordered window; no visible window or desktop input is authorized. Runtime-driven native paint checks run separately.")
         }
-        try await Task.sleep(for: .milliseconds(650))
         let next = start + CGPoint(x: 18, y: 80)
         try await send(.leftMouseDragged, next)
         XCTAssertEqual(scene.motion.location.x, next.x, accuracy: 0.5)
@@ -835,7 +870,6 @@ final class TaskReorderPresentationTests: XCTestCase {
         XCTAssertFalse(window.isVisible)
         try await settled(scene, "events-after")
     }
-
 }
 
 private func + (lhs: CGPoint, rhs: CGPoint) -> CGPoint { CGPoint(x: lhs.x + rhs.x, y: lhs.y + rhs.y) }

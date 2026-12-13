@@ -1,6 +1,5 @@
 import AppKit
 import DotistCore
-import SwiftUI
 import XCTest
 @testable import DotistApp
 
@@ -42,15 +41,26 @@ final class PanelColorTests: XCTestCase {
     }
 
     func testSolidPaperRetainsColorInBothSchemesAndBubbleShapes() throws {
-        for scheme in [ColorScheme.light, .dark] {
+        for scheme in [DotistColorScheme.light, .dark] {
             for compact in [false, true] {
                 func pixel(_ color: DotistGroupColor) throws -> NSColor {
-                    let content = FloatingPanelSurface(material: .regular, compact: compact, color: color, solid: true, scheme: scheme)
-                        .frame(width: 48, height: 48)
-                        .environment(\.colorScheme, scheme)
-                    let renderer = ImageRenderer(content: content)
-                    renderer.scale = 1
-                    let bitmap = NSBitmapImageRep(cgImage: try XCTUnwrap(renderer.cgImage))
+                    let size = CGSize(width: 48, height: 48)
+                    let view = FloatingSurfaceView(frame: CGRect(origin: .zero, size: size))
+                    view.material = .regular
+                    view.compact = compact
+                    view.transitioning = false
+                    view.onRight = true
+                    view.reveal = 1
+                    view.groupColor = color
+                    view.reduceTransparencyOverride = true
+                    view.schemeOverride = scheme
+                    view.syncAll()
+                    let bitmap = try XCTUnwrap(renderAppKitView(
+                        view,
+                        size: size,
+                        scale: 1,
+                        appearance: scheme == .dark ? .darkAqua : .aqua
+                    ))
                     return try XCTUnwrap(bitmap.colorAt(x: 24, y: 24)?.usingColorSpace(.sRGB))
                 }
                 let neutral = try pixel(.none)

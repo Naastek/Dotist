@@ -1,13 +1,13 @@
 import AppKit
 import DotistCore
-import SwiftUI
+import QuartzCore
 import XCTest
 @testable import DotistApp
 
 @MainActor
 final class SideTabAppearanceTests: XCTestCase {
     func testOpacityControlsBackgroundAndLeavesExpandedTextOpaque() throws {
-        for scheme in [ColorScheme.light, .dark] {
+        for scheme in [DotistColorScheme.light, .dark] {
             for inward in [false, true] {
                 for opacity: UInt8 in [0, 4, 10, 47, 85, 100] {
                     let background = try bitmap(scheme: scheme, inward: inward, opacity: opacity, labels: false)
@@ -30,10 +30,10 @@ final class SideTabAppearanceTests: XCTestCase {
     }
 
     func testReducedTransparencyAndIncreasedContrastOverrideLowBackgroundOpacity() throws {
-        for scheme in [ColorScheme.light, .dark] {
+        for scheme in [DotistColorScheme.light, .dark] {
             for inward in [false, true] {
                 for reduceTransparency in [false, true] {
-                    for contrast in [ColorSchemeContrast.standard, .increased] {
+                    for contrast in [DotistColorContrast.standard, .increased] {
                         let sample = try XCTUnwrap(SideTabsSnapshot.render(names: ["Work projects"], language: "en", scheme: scheme,
                             inward: inward, expanded: true, showLabels: false, opacity: 10,
                             reduceTransparency: reduceTransparency, contrast: contrast))
@@ -89,59 +89,135 @@ final class SideTabAppearanceTests: XCTestCase {
         XCTAssertEqual(try surface(nil).blueComponent, blue.blueComponent, accuracy: 0.005)
     }
 
-    /// Independent paper shape rendered with the same rasterizer and appearance
-    /// as the full canvas. It intentionally has no production background view.
-    private func paperReference(size: CGSize, inward: Bool, scheme: ColorScheme, selected: Bool,
+    private func renderCanvasView(_ view: NSView, size: CGSize, scheme: DotistColorScheme) throws -> NSBitmapImageRep {
+        let appearance = scheme.nsAppearance
+        view.appearance = appearance
+        view.frame = CGRect(origin: .zero, size: size)
+        view.layoutSubtreeIfNeeded()
+        let rep = try XCTUnwrap(NSBitmapImageRep(
+            bitmapDataPlanes: nil,
+            pixelsWide: max(1, Int(ceil(size.width))),
+            pixelsHigh: max(1, Int(ceil(size.height))),
+            bitsPerSample: 8,
+            samplesPerPixel: 4,
+            hasAlpha: true,
+            isPlanar: false,
+            colorSpaceName: .deviceRGB,
+            bytesPerRow: 0,
+            bitsPerPixel: 0
+        ))
+        rep.size = size
+        try XCTUnwrap(rep.bitmapData).initialize(repeating: 0, count: rep.bytesPerRow * rep.pixelsHigh)
+        appearance?.performAsCurrentDrawingAppearance {
+            view.cacheDisplay(in: view.bounds, to: rep)
+        }
+        return rep
+    }
+
+    /// Independent shape rendered with the same AppKit rasterizer and appearance
+    /// as the full canvas. It intentionally uses no production SideTabItemView code.
+    private func paperReference(size: CGSize, inward: Bool, scheme: DotistColorScheme, selected: Bool,
                                 opacity: UInt8, protection: Int, legacyStroke: Bool = false) throws -> NSBitmapImageRep {
         let radius = min(8, size.width / 2, size.height / 2)
-        let shape = UnevenRoundedRectangle(topLeadingRadius: inward ? 0 : radius,
-            bottomLeadingRadius: inward ? 0 : radius, bottomTrailingRadius: inward ? radius : 0,
-            topTrailingRadius: inward ? radius : 0, style: .continuous)
-        let fill = DotistDesign.paper.mix(with: DotistDesign.ink,
-            by: selected ? (protection == 2 ? 0.42 : 0.30) : 0.06, in: .device)
-        let alpha = protection == 0 ? Double(opacity) / 100 : 1
-        let view = shape.fill(fill)
-            .overlay { if legacyStroke { shape.stroke(DotistDesign.faint.opacity(0.45), lineWidth: 0.75) } }
-            .compositingGroup().opacity(alpha).frame(width: size.width, height: size.height)
-            .environment(\.colorScheme, scheme)
-        let renderer = ImageRenderer(content: view); renderer.scale = 1
-        var image: CGImage?
-        NSAppearance(named: scheme == .dark ? .darkAqua : .aqua)?.performAsCurrentDrawingAppearance { image = renderer.cgImage }
-        return NSBitmapImageRep(cgImage: try XCTUnwrap(image))
+        let rect = CGRect(origin: .zero, size: size)
+        let path = DotistContinuousPath.unevenRoundedRect(
+            in: rect,
+            topLeading: inward ? 0 : radius,
+            bottomLeading: inward ? 0 : radius,
+            bottomTrailing: inward ? radius : 0,
+            topTrailing: inward ? radius : 0,
+            flipped: true
+        )
+        let alpha: Float = protection == 0 ? Float(opacity) / 100 : 1
+        var fillCG = NSColor.clear.cgColor
+        var strokeCG = NSColor.clear.cgColor
+        scheme.nsAppearance?.performAsCurrentDrawingAppearance {
+            let fraction: CGFloat = selected ? (protection == 2 ? 0.42 : 0.30) : 0.06
+            fillCG = DotistTheme.mix(DotistDesign.paper, with: DotistDesign.ink, by: fraction).cgColor
+            strokeCG = DotistDesign.faint.withAlphaComponent(0.45).cgColor
+        }
+        let view = FlippedView(frame: rect)
+        view.wantsLayer = true
+        view.layer?.masksToBounds = true
+        let group = CALayer()
+        group.frame = rect
+        group.opacity = alpha
+        let shapeLayer = CAShapeLayer()
+        shapeLayer.frame = rect
+        shapeLayer.path = path
+        shapeLayer.fillColor = fillCG
+        group.addSublayer(shapeLayer)
+        if legacyStroke {
+            let strokeLayer = CAShapeLayer()
+            strokeLayer.frame = rect
+            strokeLayer.path = path
+            strokeLayer.fillColor = nil
+            strokeLayer.strokeColor = strokeCG
+            strokeLayer.lineWidth = 0.75
+            group.addSublayer(strokeLayer)
+        }
+        view.layer?.addSublayer(group)
+        return try renderCanvasView(view, size: size, scheme: scheme)
     }
 
     /// Independent literal shapes in a canvas matching the snapshot's extent
     /// and absolute origins. A cropped tile can rasterize a corner differently.
-    private func canvasReference(size: CGSize, tabs: [CGRect], inward: Bool, scheme: ColorScheme,
+    private func canvasReference(size: CGSize, tabs: [CGRect], inward: Bool, scheme: DotistColorScheme,
                                  opacity: UInt8, protection: Int, legacyStroke: Bool = false) throws -> NSBitmapImageRep {
-        let alpha = protection == 0 ? Double(opacity) / 100 : 1
-        let view = ZStack(alignment: .topLeading) {
-            Color.clear.frame(width: size.width, height: size.height)
-            ForEach(Array(tabs.enumerated()), id: \.offset) { index, rect in
-                let radius = min(8, rect.width / 2, rect.height / 2)
-                let shape = UnevenRoundedRectangle(topLeadingRadius: inward ? 0 : radius,
-                    bottomLeadingRadius: inward ? 0 : radius, bottomTrailingRadius: inward ? radius : 0,
-                    topTrailingRadius: inward ? radius : 0, style: .continuous)
-                let fill = DotistDesign.paper.mix(with: DotistDesign.ink,
-                    by: index == 0 ? (protection == 2 ? 0.42 : 0.30) : 0.06, in: .device)
-                shape.fill(fill)
-                    .overlay { if legacyStroke { shape.stroke(DotistDesign.faint.opacity(0.45), lineWidth: 0.75) } }
-                    .compositingGroup().opacity(alpha)
-                    .frame(width: rect.width, height: rect.height).clipped()
-                    .offset(x: rect.minX, y: rect.minY)
-            }
+        let alpha: Float = protection == 0 ? Float(opacity) / 100 : 1
+        let canvas = FlippedView(frame: CGRect(origin: .zero, size: size))
+        canvas.wantsLayer = true
+        canvas.layer?.backgroundColor = NSColor.clear.cgColor
+        canvas.layer?.masksToBounds = false
+
+        var strokeCG = NSColor.clear.cgColor
+        scheme.nsAppearance?.performAsCurrentDrawingAppearance {
+            strokeCG = DotistDesign.faint.withAlphaComponent(0.45).cgColor
         }
-        .frame(width: size.width, height: size.height, alignment: .topLeading)
-        .environment(\.colorScheme, scheme)
-        .transaction { $0.disablesAnimations = true }
-        let renderer = ImageRenderer(content: view)
-        renderer.scale = 1; renderer.proposedSize = ProposedViewSize(size)
-        var image: CGImage?
-        NSAppearance(named: scheme == .dark ? .darkAqua : .aqua)?.performAsCurrentDrawingAppearance { image = renderer.cgImage }
-        return NSBitmapImageRep(cgImage: try XCTUnwrap(image))
+
+        for (index, rect) in tabs.enumerated() {
+            let localBounds = CGRect(origin: .zero, size: rect.size)
+            let radius = min(8, rect.width / 2, rect.height / 2)
+            let path = DotistContinuousPath.unevenRoundedRect(
+                in: localBounds,
+                topLeading: inward ? 0 : radius,
+                bottomLeading: inward ? 0 : radius,
+                bottomTrailing: inward ? radius : 0,
+                topTrailing: inward ? radius : 0,
+                flipped: true
+            )
+            var fillCG = NSColor.clear.cgColor
+            scheme.nsAppearance?.performAsCurrentDrawingAppearance {
+                let fraction: CGFloat = index == 0 ? (protection == 2 ? 0.42 : 0.30) : 0.06
+                fillCG = DotistTheme.mix(DotistDesign.paper, with: DotistDesign.ink, by: fraction).cgColor
+            }
+            let item = FlippedView(frame: rect)
+            item.wantsLayer = true
+            item.layer?.masksToBounds = true
+            let group = CALayer()
+            group.frame = localBounds
+            group.opacity = alpha
+            let shapeLayer = CAShapeLayer()
+            shapeLayer.frame = localBounds
+            shapeLayer.path = path
+            shapeLayer.fillColor = fillCG
+            group.addSublayer(shapeLayer)
+            if legacyStroke {
+                let strokeLayer = CAShapeLayer()
+                strokeLayer.frame = localBounds
+                strokeLayer.path = path
+                strokeLayer.fillColor = nil
+                strokeLayer.strokeColor = strokeCG
+                strokeLayer.lineWidth = 0.75
+                group.addSublayer(strokeLayer)
+            }
+            item.layer?.addSublayer(group)
+            canvas.addSubview(item)
+        }
+        return try renderCanvasView(canvas, size: size, scheme: scheme)
     }
 
-    /// Capture the actual live paper tree. Interior coverage must have exactly
+    /// Capture the actual live AppKit tab tree. Interior coverage must have exactly
     /// the same color at the perimeter; a stroked outline adds differing pixels.
     func testNoOutlinePixelsAndFlushCornersAcrossTransparencyAndAccessibility() throws {
         let directory = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
@@ -149,7 +225,7 @@ final class SideTabAppearanceTests: XCTestCase {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         var measurements = ["scheme,inward,expanded,opacity,protection,tab,backgroundAlpha,outlinePixels"]
         var pixelEvidence = ["name,tab,x,y,rectMinX,rectMinY,rectMaxX,rectMaxY,expectedAlpha,red,green,blue,alpha,referenceRed,referenceGreen,referenceBlue,referenceAlpha,visibleDifference"]
-        for scheme in [ColorScheme.light, .dark] {
+        for scheme in [DotistColorScheme.light, .dark] {
             for inward in [false, true] {
                 for expanded in [false, true] {
                     for opacity: UInt8 in [0, 4, 85, 100] {
@@ -204,28 +280,66 @@ final class SideTabAppearanceTests: XCTestCase {
         }
         try measurements.joined(separator: "\n").write(to: directory.appendingPathComponent("pixels.csv"), atomically: true, encoding: .utf8)
         try pixelEvidence.joined(separator: "\n").write(to: directory.appendingPathComponent("outline-pixels.csv"), atomically: true, encoding: .utf8)
+
         // A panel backdrop makes the two attachment directions inspectable.
         // The tab image is the same full live tree used by the pixel matrix;
         // the rectangle is an illustration, not an activated desktop window.
-        for scheme in [ColorScheme.light, .dark] {
+        for scheme in [DotistColorScheme.light, .dark] {
             for inward in [false, true] {
                 for expanded in [false, true] {
                     let tabs = try XCTUnwrap(SideTabsSnapshot.render(names: ["全部", "Work projects 工作计划"], language: "zh-CN",
                         scheme: scheme, inward: inward, expanded: expanded, opacity: 100, color: { _ in .teal }))
                     let panelX: CGFloat = 220
                     let clearance = FloatingSurface.expandedOpticalClearance
-                    let canvas = ZStack(alignment: .topLeading) {
-                        Color.clear.zIndex(-2)
-                        RoundedRectangle(cornerRadius: 20).fill(scheme == .dark ? Color(white: 0.2) : Color(white: 0.97))
-                            .frame(width: 364, height: 180).offset(x: panelX + clearance).zIndex(0)
-                        Image(decorative: tabs.image, scale: 1)
-                            .offset(x: panelX + tabs.panelOffsetX,
-                                    y: SideTabGeometry.topInset)
-                            .zIndex(inward && expanded ? 1 : -1)
-                    }.frame(width: 604, height: 180)
-                    let renderer = ImageRenderer(content: canvas)
-                    renderer.scale = 1
-                    let image = NSBitmapImageRep(cgImage: try XCTUnwrap(renderer.cgImage))
+                    let canvasSize = CGSize(width: 604, height: 180)
+                    let image = try XCTUnwrap(NSBitmapImageRep(
+                        bitmapDataPlanes: nil,
+                        pixelsWide: Int(canvasSize.width),
+                        pixelsHigh: Int(canvasSize.height),
+                        bitsPerSample: 8,
+                        samplesPerPixel: 4,
+                        hasAlpha: true,
+                        isPlanar: false,
+                        colorSpaceName: .deviceRGB,
+                        bytesPerRow: 0,
+                        bitsPerPixel: 0
+                    ))
+                    image.size = canvasSize
+                    try XCTUnwrap(image.bitmapData).initialize(repeating: 0, count: image.bytesPerRow * image.pixelsHigh)
+                    let graphics = try XCTUnwrap(NSGraphicsContext(bitmapImageRep: image))
+                    NSGraphicsContext.saveGraphicsState()
+                    let cg = graphics.cgContext
+                    cg.translateBy(x: 0, y: canvasSize.height)
+                    cg.scaleBy(x: 1, y: -1)
+                    NSGraphicsContext.current = NSGraphicsContext(cgContext: cg, flipped: true)
+
+                    let panelRect = CGRect(x: panelX + clearance, y: 0, width: 364, height: 180)
+                    let panelColor = scheme == .dark ? NSColor(white: 0.2, alpha: 1) : NSColor(white: 0.97, alpha: 1)
+                    let tabRect = CGRect(
+                        x: panelX + tabs.panelOffsetX,
+                        y: SideTabGeometry.topInset,
+                        width: CGFloat(tabs.image.width),
+                        height: CGFloat(tabs.image.height)
+                    )
+                    func drawPanel() {
+                        cg.setFillColor(panelColor.cgColor)
+                        cg.addPath(DotistContinuousPath.roundedRect(in: panelRect, cornerRadius: 20))
+                        cg.fillPath()
+                    }
+                    func drawTabs() {
+                        NSImage(cgImage: tabs.image, size: tabRect.size)
+                            .draw(in: tabRect, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+                    }
+                    if inward && expanded {
+                        drawPanel()
+                        drawTabs()
+                    } else {
+                        drawTabs()
+                        drawPanel()
+                    }
+                    graphics.flushGraphics()
+                    NSGraphicsContext.restoreGraphicsState()
+
                     for x in Int(panelX)..<Int(panelX + clearance) {
                         let pixel = try XCTUnwrap(image.colorAt(x: x, y: Int(SideTabGeometry.topInset + SideTabGeometry.height / 2)))
                         XCTAssertEqual(pixel.alphaComponent, 1, accuracy: 1.0 / 255.0, "The glass clearance must not expose the desktop")
@@ -234,7 +348,7 @@ final class SideTabAppearanceTests: XCTestCase {
                 }
             }
         }
-        print("SIDE TAB FIVE evidence=\(directory.path), screens=\(NSScreen.screens.count); ImageRenderer paper snapshots, no desktop window ordering")
+        print("SIDE TAB FIVE evidence=\(directory.path), screens=\(NSScreen.screens.count); pure AppKit snapshots, no desktop window ordering")
     }
 
     /// Compare final color over black AND white. Unassociated RGB magnifies
@@ -256,16 +370,38 @@ final class SideTabAppearanceTests: XCTestCase {
     }
 
     func testVisibleColorComparisonRetainsLegacyStrokeCounterexample() throws {
-        for scheme in [ColorScheme.light, .dark] {
+        for scheme in [DotistColorScheme.light, .dark] {
             for opacity in [0.85, 1.0] {
-                let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
-                let legacy = shape.fill(DotistDesign.paper)
-                    .overlay(shape.stroke(DotistDesign.faint.opacity(0.45), lineWidth: 0.75))
-                    .compositingGroup().opacity(opacity).frame(width: 120, height: 34)
-                    .environment(\.colorScheme, scheme)
-                let renderer = ImageRenderer(content: legacy)
-                renderer.scale = 1
-                let image = NSBitmapImageRep(cgImage: try XCTUnwrap(renderer.cgImage))
+                let size = CGSize(width: 120, height: 34)
+                let rect = CGRect(origin: .zero, size: size)
+                let path = DotistContinuousPath.roundedRect(in: rect, cornerRadius: 8)
+                var fillCG = NSColor.clear.cgColor
+                var strokeCG = NSColor.clear.cgColor
+                scheme.nsAppearance?.performAsCurrentDrawingAppearance {
+                    fillCG = DotistDesign.paper.cgColor
+                    strokeCG = DotistDesign.faint.withAlphaComponent(0.45).cgColor
+                }
+                let view = FlippedView(frame: rect)
+                view.wantsLayer = true
+                view.layer?.masksToBounds = true
+                let group = CALayer()
+                group.frame = rect
+                group.opacity = Float(opacity)
+                let fillLayer = CAShapeLayer()
+                fillLayer.frame = rect
+                fillLayer.path = path
+                fillLayer.fillColor = fillCG
+                let strokeLayer = CAShapeLayer()
+                strokeLayer.frame = rect
+                strokeLayer.path = path
+                strokeLayer.fillColor = nil
+                strokeLayer.strokeColor = strokeCG
+                strokeLayer.lineWidth = 0.75
+                group.addSublayer(fillLayer)
+                group.addSublayer(strokeLayer)
+                view.layer?.addSublayer(group)
+
+                let image = try renderCanvasView(view, size: size, scheme: scheme)
                 let center = try XCTUnwrap(image.colorAt(x: 60, y: 17)?.usingColorSpace(.deviceRGB))
                 var count = 0
                 for x in 12..<108 {
@@ -278,32 +414,38 @@ final class SideTabAppearanceTests: XCTestCase {
         }
         // The same reference comparison must reject the old stroke; it cannot
         // merely compare every corner against a center-colored pixel.
-        for scheme in [ColorScheme.light, .dark] {
+        for scheme in [DotistColorScheme.light, .dark] {
             let reference = try paperReference(size: CGSize(width: 120, height: 34), inward: false,
                 scheme: scheme, selected: false, opacity: 100, protection: 0)
             let legacy = try paperReference(size: CGSize(width: 120, height: 34), inward: false,
                 scheme: scheme, selected: false, opacity: 100, protection: 0, legacyStroke: true)
             var differences = 0
-            for y in 0..<34 { for x in 0..<120 {
-                let a = try XCTUnwrap(reference.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB))
-                let b = try XCTUnwrap(legacy.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB))
-                if a.alphaComponent == 1 && b.alphaComponent == 1 && visibleDifference(a, b) > 1.0 / 255 { differences += 1 }
-            } }
+            for y in 0..<34 {
+                for x in 0..<120 {
+                    let a = try XCTUnwrap(reference.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB))
+                    let b = try XCTUnwrap(legacy.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB))
+                    if a.alphaComponent == 1 && b.alphaComponent == 1 && visibleDifference(a, b) > 1.0 / 255 { differences += 1 }
+                }
+            }
             XCTAssertGreaterThan(differences, 0, "Same-path reference must detect a legacy stroke")
         }
         // Exercise the full-canvas comparator at nonzero tab origins as well.
         let controlTabs = [CGRect(x: 72, y: 0, width: 48, height: 34), CGRect(x: 0, y: 40, width: 120, height: 34)]
-        for scheme in [ColorScheme.light, .dark] {
+        for scheme in [DotistColorScheme.light, .dark] {
             let reference = try canvasReference(size: CGSize(width: 120, height: 74), tabs: controlTabs,
                 inward: false, scheme: scheme, opacity: 100, protection: 0)
             let legacy = try canvasReference(size: CGSize(width: 120, height: 74), tabs: controlTabs,
                 inward: false, scheme: scheme, opacity: 100, protection: 0, legacyStroke: true)
             var differences = 0
-            for rect in controlTabs { for y in Int(rect.minY)..<Int(rect.maxY) { for x in Int(rect.minX)..<Int(rect.maxX) {
-                let a = try XCTUnwrap(reference.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB))
-                let b = try XCTUnwrap(legacy.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB))
-                if b.alphaComponent == 1 && visibleDifference(a, b) > 1.0 / 255 { differences += 1 }
-            } } }
+            for rect in controlTabs {
+                for y in Int(rect.minY)..<Int(rect.maxY) {
+                    for x in Int(rect.minX)..<Int(rect.maxX) {
+                        let a = try XCTUnwrap(reference.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB))
+                        let b = try XCTUnwrap(legacy.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB))
+                        if b.alphaComponent == 1 && visibleDifference(a, b) > 1.0 / 255 { differences += 1 }
+                    }
+                }
+            }
             XCTAssertGreaterThan(differences, 0, "Full-canvas reference must detect the legacy stroke")
         }
         // Exact host outlier replay: unassociated RGB differs by 0.0785653,
@@ -314,7 +456,7 @@ final class SideTabAppearanceTests: XCTestCase {
         XCTAssertLessThan(visibleDifference(a, b), 1.0 / 255)
     }
 
-    private func bitmap(scheme: ColorScheme, inward: Bool, opacity: UInt8, labels: Bool) throws -> NSBitmapImageRep {
+    private func bitmap(scheme: DotistColorScheme, inward: Bool, opacity: UInt8, labels: Bool) throws -> NSBitmapImageRep {
         let sample = try XCTUnwrap(SideTabsSnapshot.render(names: ["Work projects"], language: "en", scheme: scheme,
             inward: inward, expanded: true, showLabels: labels, opacity: opacity))
         return NSBitmapImageRep(cgImage: sample.image)

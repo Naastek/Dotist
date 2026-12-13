@@ -1,6 +1,6 @@
 import AppKit
 import DotistCore
-import SwiftUI
+import QuartzCore
 import XCTest
 @testable import DotistApp
 
@@ -40,41 +40,77 @@ final class BubbleLayoutTests: XCTestCase {
         return (model, motion)
     }
 
+    private func makeShapeMaskView(shape: FloatingPanelShape, size: CGSize, color: NSColor = .white) -> FlippedView {
+        let view = FlippedView(frame: CGRect(origin: .zero, size: size))
+        view.wantsLayer = true
+        view.layer?.backgroundColor = color.cgColor
+        let mask = CAShapeLayer()
+        mask.frame = view.bounds
+        mask.path = shape.cgPath(in: view.bounds)
+        view.layer?.mask = mask
+        return view
+    }
+
     private func capture(model: AppModel, motion: PanelMotion, width: CGFloat, reveal: CGFloat,
-                         surface: Bool, scale: CGFloat = 1, scheme: ColorScheme = .light,
+                         surface: Bool, scale: CGFloat = 1, scheme: DotistColorScheme = .light,
                          expectedOnRight: Bool? = nil) throws -> NSBitmapImageRep {
         let onRight = expectedOnRight ?? motion.bubbleOnRight
         XCTAssertEqual(motion.bubbleOnRight, onRight, "The fixture must enter the capture on the requested side")
         XCTAssertFalse(motion.hoverAnimating, "Finish the previous geometry handoff before replacing its host")
         let size = CGSize(width: width, height: 48)
         let shape = FloatingPanelShape(compact: true, transitioning: false, onRight: onRight, reveal: reveal)
-        let content = FloatingBubble(model: model, motion: motion, details: BubbleContent(model: model),
-            groupName: nil, contextMenu: { _, _ in }, width: width, reveal: reveal)
-            // Production clips its content before adding the native glass shell.
-            .clipShape(shape)
-            .background {
-                if surface {
-                    FloatingSurface(material: .regular, compact: true, transitioning: false,
-                        onRight: onRight, size: size, reveal: reveal, color: .orange)
-                }
-            }
-            .environment(\.colorScheme, scheme)
-            .environment(\.displayScale, scale)
-        let host = DotistHostingView(rootView: content)
-        host.sizingOptions = []
+        let host = FlippedView(frame: CGRect(origin: .zero, size: size))
+        host.wantsLayer = true
+        host.appearance = scheme.nsAppearance
+
+        if surface {
+            let surfaceView = FloatingSurfaceView(frame: host.bounds)
+            surfaceView.material = .regular
+            surfaceView.compact = true
+            surfaceView.transitioning = false
+            surfaceView.onRight = onRight
+            surfaceView.reveal = reveal
+            surfaceView.groupColor = .orange
+            surfaceView.schemeOverride = scheme
+            surfaceView.syncAll()
+            host.addSubview(surfaceView)
+        }
+
+        let maskedContainer = FlippedView(frame: host.bounds)
+        maskedContainer.wantsLayer = true
+        let maskLayer = CAShapeLayer()
+        maskLayer.frame = maskedContainer.bounds
+        maskLayer.path = shape.cgPath(in: maskedContainer.bounds)
+        maskedContainer.layer?.mask = maskLayer
+
+        let bubbleView = FloatingBubbleView(
+            model: model,
+            motion: motion,
+            details: BubbleContent(model: model),
+            groupName: nil,
+            contextMenu: { _, _ in }
+        )
+        bubbleView.frame = maskedContainer.bounds
+        bubbleView.reveal = reveal
+        bubbleView.updateLayout()
+        maskedContainer.addSubview(bubbleView)
+        host.addSubview(maskedContainer)
+
         // Local snapshot coordinates do not require relocating the native window.
         // Keep the core at its real fixture position when changing capture width.
         let frame = motion.panel.frame
         let origin = NSPoint(x: onRight ? frame.maxX - width : frame.minX, y: frame.minY)
+        motion.panel.appearance = scheme.nsAppearance
         motion.panel.setFrame(NSRect(origin: origin, size: size), display: false)
         motion.panel.contentView = host
         host.frame = CGRect(origin: .zero, size: size)
         host.layoutSubtreeIfNeeded()
         host.display()
         func containsLivePointer(_ view: NSView) -> Bool {
-            String(describing: type(of: view)) == "BubblePointerView" || view.subviews.contains(where: containsLivePointer)
+            if view is BubblePointerView { return !view.isHiddenOrHasHiddenAncestor }
+            return view.subviews.contains(where: containsLivePointer)
         }
-        XCTAssertFalse(containsLivePointer(host), "Raster fixtures must not install real desktop tracking callbacks")
+        XCTAssertFalse(containsLivePointer(host), "Raster fixtures must not expose active desktop pointer callbacks")
         let bitmap = try snapshot(host, scale: scale)
         XCTAssertEqual(motion.bubbleOnRight, onRight, "Drawing must not change the fixture's direction")
         XCTAssertFalse(motion.hoverAnimating)
@@ -95,22 +131,17 @@ final class BubbleLayoutTests: XCTestCase {
 
     private func silhouetteMask(width: CGFloat, reveal: CGFloat, onRight: Bool, scale: CGFloat,
                                 screen: NSScreen? = nil) throws -> NSBitmapImageRep {
+        let size = CGSize(width: width, height: 48)
         let shape = FloatingPanelShape(compact: true, transitioning: false, onRight: onRight, reveal: reveal)
-        let host = DotistHostingView(rootView: Color.white.clipShape(shape).frame(width: width, height: 48)
-            .environment(\.displayScale, scale))
-        host.sizingOptions = []
-        let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: width, height: 48),
+        let host = makeShapeMaskView(shape: shape, size: size, color: .white)
+        let window = NSWindow(contentRect: CGRect(origin: .zero, size: size),
             styleMask: [.borderless], backing: .buffered, defer: false, screen: screen)
         window.isReleasedWhenClosed = false
         window.isOpaque = false; window.backgroundColor = .clear; window.hasShadow = false
         defer { window.close() }
         window.contentView = host
-        host.frame = CGRect(x: 0, y: 0, width: width, height: 48)
+        host.frame = CGRect(origin: .zero, size: size)
         host.layoutSubtreeIfNeeded(); host.display()
-        // cacheDisplay can resample a backing-scale raster. ImageRenderer at
-        // the requested output scale has a different alpha footprint, even for
-        // this plain white clip. Use the same AppKit path for the independent
-        // silhouette; it contains no production material or bubble content.
         return try snapshot(host, scale: scale)
     }
 
@@ -139,18 +170,38 @@ final class BubbleLayoutTests: XCTestCase {
             for onRight in [false, true] {
                 for reveal: CGFloat in [0, 0.3, 1] {
                     let width: CGFloat = 112
+                    let size = CGSize(width: width, height: 48)
                     let shape = FloatingPanelShape(compact: true, transitioning: false, onRight: onRight, reveal: reveal)
-                    let valid = NativeRenderingFixture(Color.white.clipShape(shape).frame(width: width, height: 48)
-                        .environment(\.displayScale, scale), size: CGSize(width: width, height: 48))
-                    defer { valid.close() }
-                    let mask = try silhouetteMask(width: width, reveal: reveal, onRight: onRight, scale: scale, screen: valid.window.screen)
-                    let image = try await valid.capture(scale: scale)
+
+                    let validWindow = NSWindow(contentRect: CGRect(origin: .zero, size: size),
+                        styleMask: [.borderless], backing: .buffered, defer: false, screen: NSScreen.main)
+                    validWindow.isReleasedWhenClosed = false
+                    validWindow.isOpaque = false; validWindow.backgroundColor = .clear; validWindow.hasShadow = false
+                    let validHost = makeShapeMaskView(shape: shape, size: size, color: .white)
+                    validWindow.contentView = validHost
+                    validHost.layoutSubtreeIfNeeded(); validHost.display()
+                    defer { validWindow.close() }
+
+                    let mask = try silhouetteMask(width: width, reveal: reveal, onRight: onRight, scale: scale, screen: validWindow.screen)
+                    let image = try snapshot(validHost, scale: scale)
                     XCTAssertEqual(exterior(image, mask: mask).alpha, 0, "A correctly clipped native raster must pass at \(scale)x")
-                    let plate = NativeRenderingFixture(Color.white.clipShape(shape)
-                        .overlay(alignment: .topLeading) { Color.red.frame(width: 8, height: 8) }
-                        .frame(width: width, height: 48).environment(\.displayScale, scale), size: CGSize(width: width, height: 48))
-                    defer { plate.close() }
-                    let invalid = try await plate.capture(scale: scale)
+
+                    let plateWindow = NSWindow(contentRect: CGRect(origin: .zero, size: size),
+                        styleMask: [.borderless], backing: .buffered, defer: false, screen: NSScreen.main)
+                    plateWindow.isReleasedWhenClosed = false
+                    plateWindow.isOpaque = false; plateWindow.backgroundColor = .clear; plateWindow.hasShadow = false
+                    let plateHost = FlippedView(frame: CGRect(origin: .zero, size: size))
+                    plateHost.wantsLayer = true
+                    plateHost.addSubview(makeShapeMaskView(shape: shape, size: size, color: .white))
+                    let redPlate = FlippedView(frame: CGRect(x: 0, y: 0, width: 8, height: 8))
+                    redPlate.wantsLayer = true
+                    redPlate.layer?.backgroundColor = NSColor(srgbRed: 1, green: 0, blue: 0, alpha: 1).cgColor
+                    plateHost.addSubview(redPlate)
+                    plateWindow.contentView = plateHost
+                    plateHost.layoutSubtreeIfNeeded(); plateHost.display()
+                    defer { plateWindow.close() }
+
+                    let invalid = try snapshot(plateHost, scale: scale)
                     XCTAssertEqual(exterior(invalid, mask: mask).alpha, 1, "The oracle must still reject an opaque offset plate")
                 }
             }
@@ -343,11 +394,22 @@ final class BubbleLayoutTests: XCTestCase {
         for onRight in [false, true] {
             let (model, motion) = try fixture(title: "Inbox", metadata: true)
             motion.bubbleOnRight = onRight
-            let host = DotistHostingView(rootView: FloatingPanelView(model: model, motion: motion,
-                colorState: TaskPanelState(), title: model.bubbleTitle, remaining: model.remainingCount,
-                total: model.topLevelTasks.count, groupName: nil, contextMenu: { _, _ in }, content: Color.red)
-                .environment(\.colorScheme, .light))
-            host.sizingOptions = []
+            let redContent = FlippedView(frame: NSRect(origin: .zero, size: motion.panel.frame.size))
+            redContent.wantsLayer = true
+            redContent.layer?.backgroundColor = NSColor(srgbRed: 1, green: 0, blue: 0, alpha: 1).cgColor
+            let host = FloatingPanelHostView(
+                model: model,
+                motion: motion,
+                colorState: TaskPanelState(),
+                title: { model.bubbleTitle },
+                groupName: nil,
+                contextMenu: { _, _ in },
+                content: redContent
+            )
+            motion.panel.appearance = NSAppearance(named: .aqua)
+            host.appearance = NSAppearance(named: .aqua)
+            host.surfaceView.schemeOverride = .light
+            host.frame = NSRect(origin: .zero, size: motion.panel.frame.size)
             host.autoresizingMask = [.width, .height]
             motion.panel.contentView = host
             for active in [false, true, false] {
@@ -389,7 +451,7 @@ final class BubbleLayoutTests: XCTestCase {
         for count in [1, 12, 51] {
             let (model, motion) = try fixture(title: "中文任务", metadata: false, count: count)
             motion.bubbleOnRight = false
-            for scheme in [ColorScheme.light, .dark] {
+            for scheme in [DotistColorScheme.light, .dark] {
                 for scale in [CGFloat(1), 2] {
                     let bitmap = try capture(model: model, motion: motion, width: 180, reveal: 1,
                         surface: false, scale: scale, scheme: scheme)

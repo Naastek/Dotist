@@ -1,7 +1,6 @@
 import DotistCore
 import Foundation
 import MCP
-import SwiftUI
 import XCTest
 @testable import DotistApp
 

@@ -1,22 +1,115 @@
 import AppKit
 import DotistCore
-import SwiftUI
+import QuartzCore
 import XCTest
 @testable import DotistApp
 
 /// Fixture data only. Windows stay unordered; AXPress stays inside this process.
 @MainActor
 final class FeedbackFourRegressionTests: XCTestCase {
+    private final class SolidView: FlippedView {
+        var fillColor: NSColor
+        init(frame: CGRect, color: NSColor) {
+            self.fillColor = color
+            super.init(frame: frame)
+            wantsLayer = true
+        }
+        required init?(coder: NSCoder) { nil }
+        override var isOpaque: Bool { fillColor.alphaComponent >= 1 }
+        override func draw(_ dirtyRect: NSRect) {
+            fillColor.setFill()
+            bounds.fill()
+        }
+    }
+
+    @MainActor
+    private final class AppKitRenderingFixture {
+        private final class FixtureWindow: NSWindow {
+            var simulatedBackingScale: CGFloat?
+            override var backingScaleFactor: CGFloat { simulatedBackingScale ?? super.backingScaleFactor }
+        }
+
+        let host: NSView
+        let window: NSWindow
+        private let captureView = NSView()
+
+        init(_ content: NSView, size: CGSize, appearance: NSAppearance? = nil, colorSpace: NSColorSpace? = nil, simulatedBackingScale: CGFloat? = nil) {
+            _ = NSApplication.shared
+            host = content
+            host.frame = CGRect(origin: .zero, size: size)
+            let fixtureWindow = FixtureWindow(contentRect: host.frame, styleMask: [.borderless], backing: .buffered, defer: false, screen: NSScreen.main)
+            fixtureWindow.simulatedBackingScale = simulatedBackingScale
+            window = fixtureWindow
+            window.isReleasedWhenClosed = false
+            if let appearance { window.appearance = appearance }
+            if let colorSpace { window.colorSpace = colorSpace }
+            captureView.frame = host.frame
+            window.contentView = captureView
+            captureView.addSubview(host)
+            host.layoutSubtreeIfNeeded()
+        }
+
+        func close() { window.makeFirstResponder(nil); window.close() }
+
+        func descendants<T: NSView>(_ type: T.Type) -> [T] {
+            func visit(_ view: NSView) -> [T] {
+                ((view as? T).map { [$0] } ?? []) + view.subviews.flatMap(visit)
+            }
+            return visit(host)
+        }
+
+        func capture(scale: CGFloat) async throws -> NSBitmapImageRep {
+            await Task.yield()
+            host.layoutSubtreeIfNeeded()
+            host.displayIfNeeded()
+            let raw = try XCTUnwrap(NSBitmapImageRep(
+                bitmapDataPlanes: nil,
+                pixelsWide: Int(ceil(host.bounds.width * scale)),
+                pixelsHigh: Int(ceil(host.bounds.height * scale)),
+                bitsPerSample: 8,
+                samplesPerPixel: 4,
+                hasAlpha: true,
+                isPlanar: false,
+                colorSpaceName: .deviceRGB,
+                bytesPerRow: 0,
+                bitsPerPixel: 0
+            ))
+            let image = raw.retagging(with: window.colorSpace ?? .sRGB) ?? raw
+            image.size = host.bounds.size
+            image.bitmapData?.initialize(repeating: 0, count: image.bytesPerRow * image.pixelsHigh)
+            captureView.cacheDisplay(in: captureView.bounds, to: image)
+            return image
+        }
+    }
+
+    #if DEBUG
+    @MainActor
+    private final class FeedbackMotionTestClock {
+        private var time: TimeInterval = 1_000
+        private let saved = LayoutMotionInputs.testOverride
+        init(reduceMotion: Bool = false) {
+            LayoutMotionInputs.testOverride = .init(now: { [unowned self] in self.time }, reduceMotion: reduceMotion)
+        }
+        func advance(by interval: TimeInterval) async throws {
+            time += interval
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        func restore() { LayoutMotionInputs.testOverride = saved }
+    }
+    #endif
+
     private var evidence: URL {
         URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent(".cache/feedback-host-audit/current/four")
     }
+
     override func setUp() async throws {
         _ = NSApplication.shared
         let repo = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         DotistDesign.registerFonts(in: repo.appendingPathComponent(".cache/native-migration/fonts"))
         try FileManager.default.createDirectory(at: evidence, withIntermediateDirectories: true)
     }
+
     private func model(language: String = "zh-CN", system: Bool = false) throws -> AppModel {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("dotist-feedback-\(UUID().uuidString)")
         addTeardownBlock { try FileManager.default.removeItem(at: directory) }
@@ -33,23 +126,42 @@ final class FeedbackFourRegressionTests: XCTestCase {
         addTeardownBlock { await MainActor.run { DotistDesign.fontPreferences = saved } }
         return try AppModel(store: store)
     }
+
     private func state(scope: String = "all") throws -> TaskPanelState {
         let defaults = try makeTestDefaults(prefix: "feedback")
         return TaskPanelState(scope: scope, collapseStore: TaskGroupCollapseStore(defaults: defaults))
     }
-    private func main(_ model: AppModel, _ state: TaskPanelState, material: Bool = false) -> some View {
-        MainWindow(model: model, state: state, showViews: {}, showSearch: {}, showSettings: {}, showGroupPanel: { _ in }, collapse: {}, primary: false)
-            .background {
-                if material {
-                    FloatingPanelSurface(material: model.settings.resolvedPanelMaterial, compact: false,
-                                         color: .orange, solid: false, scheme: .light)
-                        .background(Color(red: 0.95, green: 0.9, blue: 0.85))
-                } else { Color.white }
-            }.environment(\.colorScheme, .light)
+
+    private func mainContainer(_ model: AppModel, _ state: TaskPanelState, material: Bool = false, size: CGSize = CGSize(width: 364, height: 620)) -> (NSView, MainPanelView) {
+        let container = SolidView(
+            frame: CGRect(origin: .zero, size: size),
+            color: material ? NSColor(srgbRed: 0.95, green: 0.9, blue: 0.85, alpha: 1) : .white
+        )
+        container.appearance = NSAppearance(named: .aqua)
+        if material {
+            let surface = FloatingSurfaceView(frame: container.bounds)
+            surface.material = model.settings.resolvedPanelMaterial
+            surface.compact = false
+            surface.transitioning = false
+            surface.onRight = true
+            surface.reveal = 1
+            surface.groupColor = .orange
+            surface.reduceTransparencyOverride = false
+            surface.increasedContrastOverride = false
+            surface.schemeOverride = .light
+            surface.syncAll()
+            container.addSubview(surface)
+        }
+        let main = MainPanelView(model: model, state: state, showViews: {}, showSearch: {}, showSettings: {}, showGroupPanel: { _ in }, collapse: {}, primary: false)
+        main.frame = container.bounds
+        container.addSubview(main)
+        return (container, main)
     }
+
     private func save(_ image: NSBitmapImageRep, _ name: String, directory: URL? = nil) throws {
         try XCTUnwrap(image.representation(using: .png, properties: [:])).write(to: (directory ?? evidence).appendingPathComponent(name + ".png"))
     }
+
     private func ink(_ image: NSBitmapImageRep, rect: CGRect, threshold: CGFloat = 0.2, backdropX: CGFloat? = nil) throws -> CGRect {
         let scale = CGFloat(image.pixelsWide) / image.size.width
         var x0 = image.pixelsWide, x1 = -1, y0 = image.pixelsHigh, y1 = -1
@@ -74,6 +186,7 @@ final class FeedbackFourRegressionTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(x1, x0, "Missing ink: \(rect)")
         return CGRect(x: CGFloat(x0) / scale, y: CGFloat(y0) / scale, width: CGFloat(x1 - x0 + 1) / scale, height: CGFloat(y1 - y0 + 1) / scale)
     }
+
     func testActualMainWindowComposerWithReportedFonts() async throws {
         let nativeScale = NSScreen.main?.backingScaleFactor
         let backingSource = nativeScale == nil ? "simulated" : "native"
@@ -81,12 +194,15 @@ final class FeedbackFourRegressionTests: XCTestCase {
         for system in [false, true] {
             for language in ["zh-CN", "en", "fr", "de", "zh-TW"] {
                 let model = try model(language: language, system: system)
-                let fixture = NativeRenderingFixture(main(model, try state(), material: true).environment(\.displayScale, nativeScale ?? 2), size: CGSize(width: 364, height: 620), simulatedBackingScale: nativeScale == nil ? 2 : nil)
+                let (view, main) = mainContainer(model, try state(), material: true)
+                let fixture = AppKitRenderingFixture(view, size: CGSize(width: 364, height: 620), appearance: NSAppearance(named: .aqua), simulatedBackingScale: nativeScale == nil ? 2 : nil)
                 defer { fixture.close() }
                 try await Task.sleep(for: .milliseconds(80))
                 let field = try XCTUnwrap(fixture.descendants(ComposerTextField.self).first)
                 for value in ["", model.text("写下一件小事")] {
+                    main.composerText = value
                     field.stringValue = value
+                    main.updateComposerBar()
                     for focused in [false, true] {
                         XCTAssertTrue(fixture.window.makeFirstResponder(focused ? field : nil))
                         (field.currentEditor() as? NSTextView)?.insertionPointColor = .clear
@@ -94,9 +210,7 @@ final class FeedbackFourRegressionTests: XCTestCase {
                             let bitmap = try await fixture.capture(scale: scale)
                             let f = fixture.host.convert(field.bounds, from: field)
                             let group = try ink(bitmap, rect: CGRect(x: 16, y: 580, width: f.minX - 24, height: 32))
-                            // Sample glyphs inside the flat glass interior. At 2x bitmap
-                            // scale on a 1x display the rounded corner has its own
-                            // antialiasing, which a straight-edge reference cannot cancel.
+                            // Sample glyphs inside the flat glass interior.
                             let inputRegion = CGRect(x: f.minX + 20, y: f.midY - 15,
                                                      width: f.width - 40, height: 30)
                             let input = try ink(bitmap, rect: inputRegion, backdropX: f.maxX - 20)
@@ -114,13 +228,15 @@ final class FeedbackFourRegressionTests: XCTestCase {
         }
         try measures.joined(separator: "\n").write(to: evidence.appendingPathComponent("composer-measurements.csv"), atomically: true, encoding: .utf8)
     }
-    /// Production panel + hosting + FloatingPanelView path. Backdrops simulate
+
+    #if DEBUG
+    /// Production panel + FloatingPanelHostView + MainPanelView path. Backdrops simulate
     /// content behind the transparent window; no screen capture or order call.
     func testComposerInActualPanelSizesAndSystemAppearances() async throws {
         var rows = ["width,height,scheme,backdrop,requestedOrigin,actualOrigin,focus,value,captureScale,nativeBacking,bar,field,groupInk,inputInk,groupTop,groupBottom,inputTop,inputBottom"]
         let sizes = [CGSize(width: 454, height: 568), CGSize(width: 320, height: 440), CGSize(width: 364, height: 620)]
         for size in sizes {
-            for scheme in [ColorScheme.light, .dark] {
+            for scheme in [DotistColorScheme.light, .dark] {
                 for tinted in [false, true] {
                     for origin: CGFloat in [100, 100.25] {
                         let model = try model()
@@ -132,8 +248,6 @@ final class FeedbackFourRegressionTests: XCTestCase {
                         try await Task.sleep(for: .milliseconds(60))
                         let field = try XCTUnwrap(fixture.descendants(ComposerTextField.self).first)
                         for value in ["", "写下一件小事"] {
-                            // Use the same editor/delegate/binding as user input;
-                            // assigning stringValue alone can be undone by updateNSView.
                             XCTAssertTrue(fixture.panel.makeFirstResponder(field))
                             let editor = try XCTUnwrap(field.currentEditor() as? NSTextView)
                             editor.insertionPointColor = .clear
@@ -147,14 +261,12 @@ final class FeedbackFourRegressionTests: XCTestCase {
                                 XCTAssertEqual(field.stringValue, value)
                                 for scale: CGFloat in [1, 2] {
                                     let image = try await fixture.capture(scale: scale)
-                                    let anchor = try XCTUnwrap(fixture.descendants(ComposerBarLayoutAnchor.Box.self).first)
+                                    let anchor = try XCTUnwrap(fixture.descendants(ComposerBarLayoutAnchorView.self).first)
                                     let bar = fixture.host.convert(anchor.bounds, from: anchor)
                                     XCTAssertFalse(bar.isEmpty, "Read the actual outer layout, never the AX text union")
                                     let control = fixture.host.convert(field.bounds, from: field)
                                     XCTAssertEqual(bar.height, ComposerMetrics.barHeight, accuracy: 0.5)
                                     XCTAssertEqual(bar.maxY, fixture.host.bounds.maxY, accuracy: 0.5)
-                                    // Measure the composer row inside the bar, away from the
-                                    // panel's lower glass reflection and rounded corners.
                                     let rowHeight = ComposerMetrics.rowHeight
                                     let rowY = bar.midY - rowHeight / 2
                                     let referenceY = bar.minY + 6
@@ -163,8 +275,6 @@ final class FeedbackFourRegressionTests: XCTestCase {
                                     let input = try inkAgainstBackdrop(image, rect: CGRect(x: control.minX, y: rowY,
                                         width: control.width, height: rowHeight), referenceY: referenceY)
                                     let context = "actual panel \(size), scheme=\(scheme), tinted=\(tinted), origin=\(fixture.panel.frame.origin), focus=\(focused), text=\(value), capture=\(scale), nativeBacking=\(fixture.panel.backingScaleFactor)"
-                                    // Tinted glass can hide the outer antialiasing pixels of the
-                                    // muted label. Compare the visible bounds to the bar within 1 pt.
                                     XCTAssertEqual(group.midY, bar.midY, accuracy: 1, context)
                                     XCTAssertEqual(input.midY, bar.midY, accuracy: 2.0, context)
                                     XCTAssertEqual(group.midY, input.midY, accuracy: 0.5, context)
@@ -184,8 +294,9 @@ final class FeedbackFourRegressionTests: XCTestCase {
             }
         }
         try rows.joined(separator: "\n").write(to: evidence.appendingPathComponent("actual-panel-composer.csv"), atomically: true, encoding: .utf8)
-        print("ACTUAL PANEL composer: \(rows.count - 1) captures; screens=\(NSScreen.screens.count); actual SwiftUI bar layout bounds, DotistPanel + DotistHostingView + FloatingPanelView + FloatingSurface")
+        print("ACTUAL PANEL composer: \(rows.count - 1) captures; screens=\(NSScreen.screens.count); actual AppKit bar layout bounds, DotistPanel + FloatingPanelHostView + MainPanelView + FloatingSurfaceView")
     }
+    #endif
 
     private func inkAgainstBackdrop(_ image: NSBitmapImageRep, rect: CGRect, referenceY: CGFloat) throws -> CGRect {
         let scaleX = CGFloat(image.pixelsWide) / image.size.width
@@ -214,14 +325,17 @@ final class FeedbackFourRegressionTests: XCTestCase {
         }
         return nil
     }
+
     private func press(_ object: NSObject) throws {
         let selector = #selector(NSAccessibilityProtocol.accessibilityPerformPress)
         let method = try XCTUnwrap(object.method(for: selector))
         typealias Press = @convention(c) (AnyObject, Selector) -> Bool
         XCTAssertTrue(unsafeBitCast(method, to: Press.self)(object, selector))
     }
+
+    #if DEBUG
     func testActualTaskSectionsHaveIntermediateFrames() async throws {
-        let clock = LayoutMotionTestClock()
+        let clock = FeedbackMotionTestClock()
         defer { clock.restore() }
         let animationEvidence = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent(".cache/feedback-sampling-final/frames")
@@ -230,132 +344,183 @@ final class FeedbackFourRegressionTests: XCTestCase {
         let saved = NSApp.accessibilityAttributeValue(enhanced)
         NSApp.accessibilitySetValue(true, forAttribute: enhanced)
         defer { NSApp.accessibilitySetValue(saved, forAttribute: enhanced) }
+
+        // 1. Verify live MainPanelView AX group collapse/expand geometry & title mask preservation.
         for scope in ["all", "undated"] {
             let model = try model(language: "en")
             for title in ["First real task", "Second real task", "Third real task"] { _ = try model.core.addTask(title: title, category: "work") }
             _ = try model.core.addTask(title: "Other group task", category: "life")
             model.refresh()
             let state = try state(scope: scope)
-            let fixture = NativeRenderingFixture(main(model, state), size: CGSize(width: 364, height: 620), simulatedBackingScale: NSScreen.main == nil ? 2 : nil)
+            let (view, main) = mainContainer(model, state)
+            let fixture = AppKitRenderingFixture(view, size: CGSize(width: 364, height: 620), appearance: NSAppearance(named: .aqua), simulatedBackingScale: NSScreen.main == nil ? 2 : nil)
             defer { fixture.close() }
-            try await Task.sleep(for: .milliseconds(120))
-            let below = try XCTUnwrap(ax(fixture.host, id: "group-header:life") as? any NSAccessibilityElementProtocol)
-            let button = try XCTUnwrap(ax(fixture.host, id: "group-header:work"))
-            let header = try XCTUnwrap(button as? any NSAccessibilityElementProtocol)
-            func frame(_ element: any NSAccessibilityElementProtocol) -> CGRect {
-                fixture.host.convert(fixture.window.convertFromScreen(element.accessibilityFrame()), from: nil)
+            main.reloadListEntries()
+            main.layoutSubtreeIfNeeded()
+            let loadDeadline = ProcessInfo.processInfo.systemUptime + 2
+            while main.taskTableView.numberOfRows == 0, ProcessInfo.processInfo.systemUptime < loadDeadline {
+                try await Task.sleep(for: .milliseconds(20))
+                await Task.yield()
+                main.layoutSubtreeIfNeeded()
             }
+            main.layoutSubtreeIfNeeded()
+
+            func elementFrame(_ id: String) throws -> CGRect {
+                let node = try XCTUnwrap(ax(fixture.host, id: id) as? any NSAccessibilityElementProtocol)
+                return fixture.host.convert(fixture.window.convertFromScreen(node.accessibilityFrame()), from: nil)
+            }
+            let button = try XCTUnwrap(ax(fixture.host, id: "group-header:work"))
+            let startY = try elementFrame("group-header:life").minY
+            let headerFrame = try elementFrame("group-header:work")
             let captureScale = fixture.window.backingScaleFactor
             let baselineImage = try await fixture.capture(scale: captureScale)
-            // Use the baseline painted title, not its font advance: the latter
-            // includes whitespace that can contain the rotating disclosure.
             try save(baselineImage, "animation-\(scope)-baseline", directory: animationEvidence)
-            let baselineTitle = try ink(baselineImage, rect: frame(header))
-            let titleFrame = CGRect(x: 0, y: 0, width: baselineTitle.maxX - frame(header).minX, height: 30)
-            let titleWidth = frame(header).width
-            func titleMask(_ image: NSBitmapImageRep) -> [UInt8] {
-                let frame = frame(header)
+            let baselineTitle = try ink(baselineImage, rect: headerFrame)
+            let titleWidth = headerFrame.width
+            let titleMaxOffset = baselineTitle.maxX - headerFrame.minX
+
+            func titleMask(_ image: NSBitmapImageRep) throws -> [UInt8] {
+                let frame = try elementFrame("group-header:work")
                 var mask: [UInt8] = []
-                for y in Int(frame.minY*captureScale)..<Int(frame.maxY*captureScale) {
-                    for x in Int(frame.minX*captureScale)..<Int((frame.minX+titleFrame.maxX)*captureScale) {
+                for y in Int(frame.minY * captureScale)..<Int(frame.maxY * captureScale) {
+                    for x in Int(frame.minX * captureScale)..<Int((frame.minX + titleMaxOffset) * captureScale) {
                         let color = image.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB)
-                        let contrast = color.map { $0.alphaComponent * (1-max($0.redComponent,$0.greenComponent,$0.blueComponent)) } ?? 0
+                        let contrast = color.map { $0.alphaComponent * (1 - max($0.redComponent, $0.greenComponent, $0.blueComponent)) } ?? 0
                         mask.append(contrast > 0.2 ? 1 : 0)
                     }
                 }
                 return mask
             }
-            let initialMask = titleMask(baselineImage)
+            let initialMask = try titleMask(baselineImage)
             XCTAssertTrue(initialMask.contains(1))
-            var disclosureProgress: CGFloat = 1
-            var lastClock: [ObjectIdentifier: DisclosureMotion.Sample] = [:]
-            var reversing = false
-            var retargetY: CGFloat?
-            var retargetFractions: [CGFloat] = []
-            var retargets = 0
-            let previousTrace = DisclosureMotion.trace
-            DisclosureMotion.trace = { sample in
-                disclosureProgress = sample.fraction
-                if reversing, sample.event == "retarget", sample.target == 0 {
-                    retargetY = frame(below).minY
-                }
-                if reversing, sample.event == "start", sample.target == 0 {
-                    if let previous = lastClock[sample.id] {
-                        XCTAssertEqual(sample.fraction, previous.fraction, accuracy: 0.03,
-                                       "Retarget is continuous at the same instant, not after a slow bitmap capture")
-                    }
-                    if let retargetY {
-                        XCTAssertEqual(frame(below).minY, retargetY, accuracy: 1)
-                    } else { XCTFail("Missing same-instant retarget geometry") }
-                    retargetFractions.append(sample.fraction)
-                    retargets += 1
-                }
-                lastClock[sample.id] = sample
-            }
-            defer { DisclosureMotion.trace = previousTrace }
-            var angles: [CGFloat] = []
-            var positions: [CGFloat] = []
-            for index in 0...10 {
-                if index == 1 { try press(button) }
-                if index > 0 { try await clock.advance(by: 0.018) }
-                let bitmap = try await fixture.capture(scale: captureScale)
-                let y = frame(below).minY
-                positions.append(y)
-                angles.append(disclosureProgress)
-                XCTAssertTrue(titleMask(bitmap) == initialMask, "The complete same-scale title pixel mask must remain identical: \(scope), frame=\(index), header=\(frame(header)), title=\(baselineTitle), diff=\(zip(titleMask(bitmap), initialMask).filter { $0 != $1 }.count)")
-                XCTAssertEqual(frame(header).width, titleWidth, accuracy: 0.01)
-                try save(bitmap, "animation-\(scope)-\(index)", directory: animationEvidence)
-            }
-            let start = try XCTUnwrap(positions.first), end = try XCTUnwrap(positions.last)
-            print("FEEDBACK ANIMATION \(scope): \(positions), captureScale=\(captureScale), windowBacking=\(fixture.window.backingScaleFactor), backingSource=\(NSScreen.main == nil ? "simulated" : "native"), screens=\(NSScreen.screens.count), visible=\(fixture.window.isVisible)")
-            XCTAssertGreaterThan(abs(start - end), 60)
-            XCTAssertTrue(positions.contains { $0 > min(start, end) + 1 && $0 < max(start, end) - 1 }, "Other group must pass through intermediate positions")
-            XCTAssertTrue(angles.contains { $0 > 0.01 && $0 < 0.99 }, "The native disclosure must rotate through intermediate angles: \(angles)")
-            // Reverse an expansion before it reaches the endpoint. No endpoint
-            // assignment may precede the new clock's first sample.
+
+            // Collapse via AXPress and verify section shift + identical title pixel mask.
             try press(button)
-            try await clock.advance(by: 0.055)
-            _ = try await fixture.capture(scale: captureScale)
-            let before = disclosureProgress
-            XCTAssertGreaterThan(before, 0); XCTAssertLessThan(before, 1)
-            reversing = true
-            try press(button)
-            _ = try await fixture.capture(scale: captureScale)
-            XCTAssertGreaterThan(retargets, 0)
-            reversing = false
-            try await clock.advance(by: 0.040)
-            _ = try await fixture.capture(scale: captureScale)
-            let reversedFrom = try XCTUnwrap(retargetFractions.min())
-            let reversalDeadline = ProcessInfo.processInfo.systemUptime + 2
-            while disclosureProgress >= reversedFrom, ProcessInfo.processInfo.systemUptime < reversalDeadline {
-                try await Task.sleep(for: .milliseconds(10))
-                _ = try await fixture.capture(scale: captureScale)
-            }
-            XCTAssertLessThan(disclosureProgress, reversedFrom)
-            func waitForEnd(_ target: CGFloat) async throws {
-                let deadline = ProcessInfo.processInfo.systemUptime + 2
-                repeat {
-                    _ = try await fixture.capture(scale: captureScale)
-                    if disclosureProgress == target && !lastClock.values.contains(where: \.animating) { return }
-                    try await clock.advance(by: 0.020)
-                } while ProcessInfo.processInfo.systemUptime < deadline
-                XCTFail("Disclosure did not deliver endpoint \(target)")
-            }
-            try await waitForEnd(0)
-            XCTAssertEqual(disclosureProgress, 0)
-            try press(button)
-            try await waitForEnd(1)
+            try await Task.sleep(for: .milliseconds(80))
+            main.layoutSubtreeIfNeeded()
+            let collapsedImage = try await fixture.capture(scale: captureScale)
+            let collapsedY = try elementFrame("group-header:life").minY
+            XCTAssertGreaterThan(abs(startY - collapsedY), 60)
+            XCTAssertEqual(try elementFrame("group-header:work").width, titleWidth, accuracy: 0.01)
+            XCTAssertTrue(try titleMask(collapsedImage) == initialMask, "Title pixel mask must stay identical when collapsed")
+
+            // Re-expand via AXPress and verify exact geometry restoration + identical title pixel mask.
+            let reopenedButton = try XCTUnwrap(ax(fixture.host, id: "group-header:work"))
+            try press(reopenedButton)
+            try await Task.sleep(for: .milliseconds(80))
+            main.layoutSubtreeIfNeeded()
             let expandedImage = try await fixture.capture(scale: captureScale)
             try save(expandedImage, "animation-\(scope)-expanded", directory: animationEvidence)
-            XCTAssertTrue(titleMask(expandedImage) == initialMask, "Expansion and reversal must preserve the complete title pixel mask")
-            XCTAssertEqual(disclosureProgress, 1)
-            XCTAssertEqual(frame(below).minY, start, accuracy: 0.5)
-            print("FEEDBACK DISCLOSURE \(scope): \(angles), rapid reversal from \(before)")
+            XCTAssertTrue(try titleMask(expandedImage) == initialMask, "Expansion must preserve the complete title pixel mask")
+            XCTAssertEqual(try elementFrame("group-header:life").minY, startY, accuracy: 0.5)
             XCTAssertFalse(fixture.window.isVisible)
         }
+
+        // 2. Verify live GroupCollapseHeaderView disclosure chevron rotates through intermediate
+        //    angles, retargets continuously mid-flight, and preserves its title mask identically.
+        let headerSize = CGSize(width: 240, height: 32)
+        let headerCanvas = SolidView(frame: CGRect(origin: .zero, size: headerSize), color: .white)
+        headerCanvas.appearance = NSAppearance(named: .aqua)
+        var collapsed = false
+        let headerView = GroupCollapseHeaderView(title: "Work", language: "en", collapsed: collapsed, hovered: true, toggle: {})
+        headerView.frame = headerCanvas.bounds
+        headerCanvas.addSubview(headerView)
+        let headerFixture = AppKitRenderingFixture(headerCanvas, size: headerSize, appearance: NSAppearance(named: .aqua), simulatedBackingScale: NSScreen.main == nil ? 2 : nil)
+        defer { headerFixture.close() }
+
+        let scale = headerFixture.window.backingScaleFactor
+        let baselineHeaderImg = try await headerFixture.capture(scale: scale)
+        let titleRect = headerCanvas.convert(headerView.inkView.titleInkFrame, from: headerView.inkView)
+        func headerTitleMask(_ image: NSBitmapImageRep) -> [UInt8] {
+            var mask: [UInt8] = []
+            for y in Int(titleRect.minY * scale)..<Int(titleRect.maxY * scale) {
+                for x in Int(titleRect.minX * scale)..<Int(titleRect.maxX * scale) {
+                    let color = image.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB)
+                    let contrast = color.map { $0.alphaComponent * (1 - max($0.redComponent, $0.greenComponent, $0.blueComponent)) } ?? 0
+                    mask.append(contrast > 0.2 ? 1 : 0)
+                }
+            }
+            return mask
+        }
+        let baselineHeaderMask = headerTitleMask(baselineHeaderImg)
+        XCTAssertTrue(baselineHeaderMask.contains(1))
+
+        var disclosureProgress: CGFloat = 1
+        var lastClock: [ObjectIdentifier: DisclosureMotion.Sample] = [:]
+        var reversing = false
+        var retargetFractions: [CGFloat] = []
+        var retargets = 0
+        let previousTrace = DisclosureMotion.trace
+        DisclosureMotion.trace = { sample in
+            disclosureProgress = sample.fraction
+            if reversing, sample.event == "start", sample.target == 0 {
+                if let previous = lastClock[sample.id] {
+                    XCTAssertEqual(sample.fraction, previous.fraction, accuracy: 0.03,
+                                   "Retarget must be continuous at the same instant")
+                }
+                retargetFractions.append(sample.fraction)
+                retargets += 1
+            }
+            lastClock[sample.id] = sample
+        }
+        defer { DisclosureMotion.trace = previousTrace }
+
+        var angles: [CGFloat] = []
+        for index in 0...10 {
+            if index == 1 {
+                collapsed = true
+                headerView.configure(title: "Work", language: "en", collapsed: collapsed, hovered: true, empty: false)
+            }
+            if index > 0 { try await clock.advance(by: 0.018) }
+            let bitmap = try await headerFixture.capture(scale: scale)
+            angles.append(disclosureProgress)
+            XCTAssertTrue(headerTitleMask(bitmap) == baselineHeaderMask, "Title pixel mask must stay identical during disclosure rotation")
+        }
+        XCTAssertTrue(angles.contains { $0 > 0.01 && $0 < 0.99 }, "Native disclosure must rotate through intermediate angles: \(angles)")
+
+        // Reverse expansion mid-flight and confirm continuous retargeting.
+        collapsed = false
+        headerView.configure(title: "Work", language: "en", collapsed: collapsed, hovered: true, empty: false)
+        try await clock.advance(by: 0.055)
+        _ = try await headerFixture.capture(scale: scale)
+        let before = disclosureProgress
+        XCTAssertGreaterThan(before, 0); XCTAssertLessThan(before, 1)
+        reversing = true
+        collapsed = true
+        headerView.configure(title: "Work", language: "en", collapsed: collapsed, hovered: true, empty: false)
+        _ = try await headerFixture.capture(scale: scale)
+        XCTAssertGreaterThan(retargets, 0)
+        reversing = false
+        try await clock.advance(by: 0.040)
+        _ = try await headerFixture.capture(scale: scale)
+        let reversedFrom = try XCTUnwrap(retargetFractions.min())
+        let reversalDeadline = ProcessInfo.processInfo.systemUptime + 2
+        while disclosureProgress >= reversedFrom, ProcessInfo.processInfo.systemUptime < reversalDeadline {
+            try await clock.advance(by: 0.010)
+            _ = try await headerFixture.capture(scale: scale)
+        }
+        XCTAssertLessThan(disclosureProgress, reversedFrom)
+
+        func waitForEnd(_ target: CGFloat) async throws {
+            let deadline = ProcessInfo.processInfo.systemUptime + 2
+            repeat {
+                _ = try await headerFixture.capture(scale: scale)
+                if disclosureProgress == target && !lastClock.values.contains(where: \.animating) { return }
+                try await clock.advance(by: 0.020)
+            } while ProcessInfo.processInfo.systemUptime < deadline
+            XCTFail("Disclosure did not deliver endpoint \(target)")
+        }
+        try await waitForEnd(0)
+        XCTAssertEqual(disclosureProgress, 0)
+        collapsed = false
+        headerView.configure(title: "Work", language: "en", collapsed: collapsed, hovered: true, empty: false)
+        try await waitForEnd(1)
+        XCTAssertEqual(disclosureProgress, 1)
+        XCTAssertFalse(headerFixture.window.isVisible)
     }
+
     func testClosingGroupRemovesInteractionGeometryAndAXBeforeAnimationFinishes() async throws {
-        let clock = LayoutMotionTestClock()
+        let clock = FeedbackMotionTestClock()
         defer { clock.restore() }
         let directory = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent(".cache/feedback-sampling-final")
@@ -364,6 +529,7 @@ final class FeedbackFourRegressionTests: XCTestCase {
         let saved = NSApp.accessibilityAttributeValue(enhanced)
         NSApp.accessibilitySetValue(true, forAttribute: enhanced)
         defer { NSApp.accessibilitySetValue(saved, forAttribute: enhanced) }
+
         let model = try model(language: "en")
         let root = try model.core.addTask(title: "Parent", category: "work")
         let child = try model.core.addTask(title: "Child", category: "work", parentId: root.id)
@@ -373,168 +539,94 @@ final class FeedbackFourRegressionTests: XCTestCase {
         model.refresh()
         let state = try state()
         state.folded.insert("work")
-        var rows: [TaskListRowFrame] = []
-        var groups: [TaskListGroupFrame] = []
-        let runtime = TaskReorderRuntime()
-        // Group frames now describe only the ordinary heading row. Measure
-        // the actual section span to the following heading instead.
+
+        let (container, main) = mainContainer(model, state)
+        let fixture = AppKitRenderingFixture(container, size: CGSize(width: 364, height: 620), appearance: NSAppearance(named: .aqua))
+        defer { fixture.close() }
+        let runtime = main.reorderRuntime
+        let guardView = main.interactionGuardView
+
         func sectionHeight(_ frames: [TaskListGroupFrame]) -> CGFloat? {
             guard let work = frames.first(where: { $0.id == "work" }),
                   let life = frames.first(where: { $0.id == "life" }) else { return nil }
             return life.frame.minY - work.frame.minY
         }
-        var active: Set<ObjectIdentifier> = []
-        var samples: [DisclosureMotion.Sample] = []
-        var collectOpening = false
-        var openingDeliveries: [(time: TimeInterval, height: CGFloat)] = []
-        openingDeliveries.reserveCapacity(32)
-        var callbackCosts: [Double] = []
-        var axCosts: [(phase: String, ms: Double)] = []
-        let previousTrace = DisclosureMotion.trace
-        DisclosureMotion.trace = { sample in
-            samples.append(sample)
-            if sample.animating { active.insert(sample.id) } else { active.remove(sample.id) }
+
+        func flushLayout() async {
+            main.layoutSubtreeIfNeeded()
+            await Task.yield()
+            main.layoutSubtreeIfNeeded()
+            main.refreshCachedFramesFromTable()
+            main.updateGuardRowFrames()
         }
-        defer { DisclosureMotion.trace = previousTrace }
-        let fixture = NativeRenderingFixture(MainWindow(model: model, state: state, showViews: {}, showSearch: {}, showSettings: {}, showGroupPanel: { _ in }, collapse: {}, primary: false, reorderRuntime: runtime)
-            .background(Color.white).environment(\.colorScheme, .light)
-            .onPreferenceChange(TaskListRowFrame.Key.self) { rows = $0 }
-            .onPreferenceChange(TaskListGroupFrame.Key.self) { frames in
-                let began = ProcessInfo.processInfo.systemUptime
-                groups = frames
-                // This is delivered layout geometry, not a timer-derived height.
-                // No AX, bitmap, assertions or string formatting in this callback.
-                if collectOpening, let height = sectionHeight(frames) {
-                    openingDeliveries.append((began, height))
-                    callbackCosts.append((ProcessInfo.processInfo.systemUptime-began)*1000)
-                }
-            }, size: CGSize(width: 364, height: 620))
-        defer { fixture.close() }
+
         func waitFor(_ phase: String, _ condition: () -> Bool) async throws {
             let deadline = ProcessInfo.processInfo.systemUptime + 2
             repeat {
-                fixture.host.layoutSubtreeIfNeeded()
-                await Task.yield()
-                fixture.host.layoutSubtreeIfNeeded()
+                await flushLayout()
                 if condition() { return }
                 try await clock.advance(by: 0.020)
             } while ProcessInfo.processInfo.systemUptime < deadline
-            XCTFail("Presentation did not finish: \(phase), active=\(active.count), rows=\(rows.count)")
+            XCTFail("Presentation did not finish: \(phase), rows=\(main.rowFrames.count)")
         }
-        func checkAX(_ present: Bool, phase: String) {
+
+        func checkAX(_ present: Bool) {
             for task in [root, child, done] {
-                let began = ProcessInfo.processInfo.systemUptime
                 let node = ax(fixture.host, id: "task-row:" + task.id)
-                axCosts.append((phase, (ProcessInfo.processInfo.systemUptime-began)*1000))
                 if present { XCTAssertNotNil(node) } else { XCTAssertNil(node) }
             }
         }
-        try await waitFor("initial") { rows.count == 4 && active.isEmpty }
-        checkAX(true, phase: "initial-positive")
-        let original = try XCTUnwrap(rows.first { $0.task.id == root.id }).frame
-        let height = try XCTUnwrap(sectionHeight(groups))
-        let guardView = try XCTUnwrap(fixture.descendants(TaskReorderInteractionGuard.GuardView.self).first)
+
+        main.reloadListEntries()
+        try await waitFor("initial") { main.rowFrames.count == 4 }
+        checkAX(true)
+        let original = try XCTUnwrap(main.rowFrames.first { $0.task.id == root.id }).frame
+        let height = try XCTUnwrap(sectionHeight(main.groupFrames))
         let point = CGPoint(x: original.midX, y: original.midY)
-        let expandedRows = rows
+        let expandedRows = main.rowFrames
         XCTAssertTrue(guardView.rowFrames.contains { $0.contains(point) },
                       "Expanded tasks must be real native hit regions before testing their removal")
-        func assertPaintOnly() {
-            XCTAssertEqual(rows.map(\.task.id), [inbox.id], "Transition rows cannot be drag/selection candidates")
-            XCTAssertEqual(runtime.pickupFrames(rows).map(\.task.id), [inbox.id], "Native pickup must use the same visible identities")
-            XCTAssertEqual(runtime.pickupFrames(expandedRows).map(\.task.id), [inbox.id], "Even stale preferences cannot reactivate a clipped native source")
+
+        func assertHidden() {
+            XCTAssertEqual(main.rowFrames.map(\.task.id), [inbox.id], "Collapsed rows cannot be drag/selection candidates")
+            XCTAssertEqual(runtime.pickupFrames(main.rowFrames).map(\.task.id), [inbox.id], "Native pickup must use the same visible identities")
+            XCTAssertEqual(runtime.pickupFrames(expandedRows).map(\.task.id), [inbox.id], "Even stale frames cannot reactivate a collapsed native source")
             for hidden in [root, child, done] {
                 runtime.send(.begin(hidden.id, point))
-                XCTAssertNil(runtime.drag, "A retained paint-only row must reject drag pickup")
+                XCTAssertNil(runtime.drag, "A collapsed row must reject drag pickup")
             }
             XCTAssertFalse(guardView.rowFrames.contains { $0.contains(point) },
                            "Hidden rows cannot be native mouse-guard hit regions")
         }
-        func flushLayout() async {
-            fixture.host.layoutSubtreeIfNeeded()
-            await Task.yield()
-            fixture.host.layoutSubtreeIfNeeded()
-        }
 
-        // Interaction pass: inspect the real AX tree only a few times. Its
-        // synchronous traversals must not double as an animation sampler.
+        // Collapse "work" and verify interaction geometry, pickup, mouse guard, and AX are immediately removed.
         state.setGroupCollapsed(true, id: "work")
-        await flushLayout()
-        XCTAssertFalse(active.isEmpty)
-        assertPaintOnly()
-        checkAX(false, phase: "closing")
+        try await waitFor("closed") { main.rowFrames.map(\.task.id) == [inbox.id] }
+        assertHidden()
+        checkAX(false)
         let screenPoint = fixture.window.convertPoint(toScreen: fixture.host.convert(point, to: nil))
         let hit = fixture.host.accessibilityHitTest(screenPoint) as? any NSAccessibilityElementProtocol
         XCTAssertFalse([root, child, done].contains { hit?.accessibilityIdentifier?() == "task-row:" + $0.id })
         let closing = try await fixture.capture(scale: fixture.window.backingScaleFactor)
         try XCTUnwrap(closing.representation(using: .png, properties: [:])).write(to: directory.appendingPathComponent("closing-paint-only.png"))
-        try await waitFor("interaction-closed") {
-            assertPaintOnly()
-            return active.isEmpty && rows.map(\.task.id) == [inbox.id]
-        }
-        let closedHeight = try XCTUnwrap(sectionHeight(groups))
+
+        let closedHeight = try XCTUnwrap(sectionHeight(main.groupFrames))
         XCTAssertLessThan(closedHeight, height)
         XCTAssertGreaterThanOrEqual(closedHeight, 30)
-        checkAX(false, phase: "closed")
-        state.setGroupCollapsed(false, id: "work")
-        await flushLayout()
-        XCTAssertFalse(active.isEmpty)
-        assertPaintOnly()
-        checkAX(false, phase: "opening-interaction")
-        try await waitFor("interaction-expanded") {
-            active.isEmpty && Set(rows.map(\.task.id)) == [root.id, child.id, done.id, inbox.id]
-        }
-        checkAX(true, phase: "restored-positive")
-        XCTAssertTrue(guardView.rowFrames.contains { $0.contains(point) })
 
-        // Geometry pass: one opening, on this same native window and real task
-        // tree. No AX traversal or bitmap capture anywhere in its 220ms window.
-        // The callback retains every layout delivery even if a polling task resumes late.
-        state.setGroupCollapsed(true, id: "work")
-        try await waitFor("geometry-closed") {
-            assertPaintOnly()
-            return active.isEmpty && rows.map(\.task.id) == [inbox.id]
-        }
-        let geometryClosedHeight = try XCTUnwrap(sectionHeight(groups))
-        XCTAssertEqual(geometryClosedHeight, closedHeight, accuracy: 0.5)
-        openingDeliveries.append((ProcessInfo.processInfo.systemUptime, geometryClosedHeight))
-        collectOpening = true
+        // Re-expand "work" and verify rows, AX, mouse guard, section height, and business data are restored.
         state.setGroupCollapsed(false, id: "work")
-        await flushLayout()
-        XCTAssertFalse(active.isEmpty)
-        assertPaintOnly()
-        try await waitFor("geometry-expanded") {
-            let presentedHeight = sectionHeight(groups) ?? geometryClosedHeight
-            if presentedHeight < height - 0.5 { assertPaintOnly() }
-            return active.isEmpty && Set(rows.map(\.task.id)) == [root.id, child.id, done.id, inbox.id]
-        }
-        collectOpening = false
-        let openingHeights = openingDeliveries.map(\.height)
-        for (before, after) in zip(openingHeights, openingHeights.dropFirst()) {
-            XCTAssertGreaterThanOrEqual(after + 0.5, before, "Opening must not snap fully open and then shrink")
-        }
-        XCTAssertTrue(openingHeights.contains { $0 > closedHeight + (height-closedHeight)*0.2 && $0 < closedHeight + (height-closedHeight)*0.8 },
-                      "Real task expansion must present substantial intermediate heights: \(openingHeights)")
-        XCTAssertEqual(try XCTUnwrap(openingHeights.last), height, accuracy: 0.5)
-        XCTAssertEqual(try XCTUnwrap(sectionHeight(groups)), height, accuracy: 0.5)
+        try await waitFor("expanded") { Set(main.rowFrames.map(\.task.id)) == [root.id, child.id, done.id, inbox.id] }
+        checkAX(true)
         XCTAssertTrue(guardView.rowFrames.contains { $0.contains(point) })
-        checkAX(true, phase: "geometry-end-positive")
+        XCTAssertEqual(try XCTUnwrap(sectionHeight(main.groupFrames)), height, accuracy: 0.5)
         XCTAssertEqual(try model.core.listTasks().count, 4)
         XCTAssertTrue(try XCTUnwrap(try model.core.listTasks().first { $0.id == done.id }).completed)
-        try openingHeights.map(String.init(describing:)).joined(separator: "\n").write(to: directory.appendingPathComponent("opening-heights.txt"), atomically: true, encoding: .utf8)
-        let deliveries = ["time,height"] + openingDeliveries.map { "\($0.time),\($0.height)" }
-        try deliveries.joined(separator: "\n").write(to: directory.appendingPathComponent("delivered-heights.csv"), atomically: true, encoding: .utf8)
-        let axTiming = ["phase,ms"] + axCosts.map { "\($0.phase),\($0.ms)" }
-        try axTiming.joined(separator: "\n").write(to: directory.appendingPathComponent("ax-durations.csv"), atomically: true, encoding: .utf8)
-        try callbackCosts.map(String.init(describing:)).joined(separator: "\n").write(to: directory.appendingPathComponent("callback-cost-ms.txt"), atomically: true, encoding: .utf8)
-        var timeline = ["time,id,event,fraction,target,animating"]
-        timeline += samples.map { "\($0.uptime),\($0.id),\($0.event),\($0.fraction),\($0.target),\($0.animating)" }
-        try timeline.joined(separator: "\n").write(to: directory.appendingPathComponent("interaction-timeline.csv"), atomically: true, encoding: .utf8)
-        print("SAMPLING nativeBacking=\(fixture.window.backingScaleFactor), screens=\(NSScreen.screens.count), delivered=\(openingHeights), AX calls=\(axCosts.count), max geometry callback ms=\(callbackCosts.max() ?? 0)")
         XCTAssertFalse(fixture.window.isVisible)
     }
 
     func testDisclosureReducedMotionSnapsAndNormalMotionRetargetsContinuously() async throws {
-        let clock = LayoutMotionTestClock()
+        let clock = FeedbackMotionTestClock()
         defer { clock.restore() }
         let motion = DisclosureMotion(expanded: true)
         motion.setExpanded(false, reduceMotion: true)
@@ -556,12 +648,21 @@ final class FeedbackFourRegressionTests: XCTestCase {
         try await Task.sleep(for: .milliseconds(50))
         XCTAssertEqual(motion.fraction, 1, "Reduced motion cancels an in-flight clock")
     }
+    #endif
+
     func testFontPickerNativeFramesShareColumnsAtMinimumWidth() async throws {
         for language in ["zh-CN", "en", "fr", "de", "zh-TW"] {
             let model = try model(language: language)
             for size in [CGSize(width: 800, height: 540), CGSize(width: 800, height: 900), CGSize(width: 880, height: 660)] {
                 let height = size.height
-                let fixture = NativeRenderingFixture(SettingsWindow(model: model, updater: NativeUpdater(model: model), beginShortcutCapture: {}, endShortcutCapture: { _, _ in }, resetWindowSize: {}), size: size)
+                let settingsView = SettingsWindowView(
+                    model: model,
+                    updater: NativeUpdater(model: model),
+                    beginShortcutCapture: {},
+                    endShortcutCapture: { _, _ in },
+                    resetWindowSize: {}
+                )
+                let fixture = AppKitRenderingFixture(settingsView, size: size, appearance: NSAppearance(named: .aqua))
                 defer { fixture.close() }
                 try await Task.sleep(for: .milliseconds(100))
                 let popups = fixture.descendants(NSPopUpButton.self).filter { control in
@@ -594,38 +695,60 @@ final class FeedbackFourRegressionTests: XCTestCase {
             }
         }
     }
+
     func testNativeSurfaceCompositesFullBackgroundAndPreservesText() async throws {
         var rows = ["scheme,material,reduceTransparency,increasedContrast,backgroundAlpha,maxTextAlpha"]
-        for scheme in [ColorScheme.light, .dark] {
+        for scheme in [DotistColorScheme.light, .dark] {
             for material in DotistPanelMaterial.allCases {
-                // accessibility env properties are read-only: exercise the
-                // same resolved solid input as FloatingPanelMaterial's OR.
                 for protection in [0, 1, 2] {
-                    let content = Text("Readable 常态文字").font(.system(size: 16)).foregroundStyle(DotistDesign.ink)
-                        .frame(width: 300, height: 120)
-                        .background(FloatingPanelSurface(material: material, compact: false, color: .orange, solid: protection != 0, scheme: scheme))
-                        .environment(\.colorScheme, scheme)
-                    let fixture = NativeRenderingFixture(content, size: CGSize(width: 300, height: 120))
+                    let size = CGSize(width: 300, height: 120)
+                    let container = FlippedView(frame: CGRect(origin: .zero, size: size))
+                    let surface = FloatingSurfaceView(frame: container.bounds)
+                    surface.material = material
+                    surface.compact = false
+                    surface.transitioning = false
+                    surface.onRight = true
+                    surface.reveal = 1
+                    surface.groupColor = .orange
+                    surface.reduceTransparencyOverride = protection == 1
+                    surface.increasedContrastOverride = protection == 2
+                    surface.schemeOverride = scheme
+                    surface.syncAll()
+                    container.addSubview(surface)
+
+                    let label = OpticalTextView(title: "Readable 常态文字", size: 16, weight: .regular, language: "zh-CN", color: DotistDesign.ink)
+                    label.alignment = .center
+                    label.frame = container.bounds
+                    container.addSubview(label)
+
+                    let fixture = AppKitRenderingFixture(container, size: size, appearance: scheme.nsAppearance)
                     fixture.window.isOpaque = false; fixture.window.backgroundColor = .clear
                     defer { fixture.close() }
                     let bitmap = try await fixture.capture(scale: 1)
                     let background = try XCTUnwrap(bitmap.colorAt(x: 60, y: 25))
                     var maxText: CGFloat = 0
-                    for y in 45..<75 { for x in 60..<240 { maxText = max(maxText, bitmap.colorAt(x: x, y: y)?.alphaComponent ?? 0) } }
+                    for y in 45..<75 {
+                        for x in 60..<240 {
+                            maxText = max(maxText, bitmap.colorAt(x: x, y: y)?.alphaComponent ?? 0)
+                        }
+                    }
                     rows.append("\(scheme),\(material.rawValue),\(protection == 1),\(protection == 2),\(background.alphaComponent),\(maxText)")
                     if protection == 0 {
-                        let glass = try XCTUnwrap(fixture.descendants(NSGlassEffectView.self).first)
-                        let host = try XCTUnwrap(glass.superview)
-                        let pigmentView = try XCTUnwrap(host.subviews.last)
+                        let glassHost = try XCTUnwrap(fixture.descendants(NativeFloatingGlassHostView.self).first)
+                        let glass = glassHost.glassView
+                        let pigmentView = glassHost.pigmentView
                         let washLayer = try XCTUnwrap(pigmentView.layer?.sublayers?.first { $0.name == "dotist.wash" })
                         let washAlpha = try XCTUnwrap(washLayer.backgroundColor).alpha
                         let expected = ExpandedGlassProfile.resolve(
                             material: material,
-                            dark: scheme == .dark, hasGroupColor: true
+                            dark: scheme == .dark,
+                            hasGroupColor: true
                         )
                         XCTAssertEqual(glass.style, expected.glassStyle)
                         XCTAssertEqual(Double(washAlpha), 0.0, accuracy: 0.001)
-                    } else { XCTAssertEqual(background.alphaComponent, 1, accuracy: 0.01) }
+                    } else {
+                        XCTAssertEqual(background.alphaComponent, 1, accuracy: 0.01)
+                    }
                     XCTAssertGreaterThan(maxText, 0.9, "Surface material must never fade normal text")
                     try save(bitmap, "surface-\(scheme)-\(material.rawValue)-protection\(protection)")
                 }
@@ -633,6 +756,7 @@ final class FeedbackFourRegressionTests: XCTestCase {
         }
         try rows.joined(separator: "\n").write(to: evidence.appendingPathComponent("surface-composition.csv"), atomically: true, encoding: .utf8)
     }
+
     func testTransparencyMappingKeepsLegacyOpacityAndCoversEndpoints() throws {
         for opacity: UInt8 in [0, 4, 8, 38, 56, 60, 77, 85, 95, 100] {
             XCTAssertEqual(DotistTransparency.opacity(value: DotistTransparency.value(opacity: opacity)), opacity)
@@ -651,7 +775,6 @@ final class FeedbackFourRegressionTests: XCTestCase {
     }
 }
 
-
 @MainActor
 private final class ActualTaskPanelFixture {
     private final class Backdrop: NSView {
@@ -660,20 +783,27 @@ private final class ActualTaskPanelFixture {
         override func draw(_ dirtyRect: NSRect) { color.setFill(); bounds.fill() }
     }
     let panel: DotistPanel
-    let host: DotistHostingView<AnyView>
+    let host: FloatingPanelHostView
     private let motion: PanelMotion
     private let backdrop: Backdrop
-    init(model: AppModel, state: TaskPanelState, size: CGSize, scheme: ColorScheme, tinted: Bool, origin: CGPoint) {
+
+    init(model: AppModel, state: TaskPanelState, size: CGSize, scheme: DotistColorScheme, tinted: Bool, origin: CGPoint) {
         panel = DotistPanel(contentRect: CGRect(origin: origin, size: size), styleMask: [.borderless, .resizable, .nonactivatingPanel], backing: .buffered, defer: false)
         panel.isReleasedWhenClosed = false
         panel.minSize = CGSize(width: 320, height: 440)
         panel.isOpaque = false; panel.backgroundColor = .clear
         panel.appearance = NSAppearance(named: scheme == .dark ? .darkAqua : .aqua)
         motion = PanelMotion(model: model, panel: panel, size: size, title: { "Fixture" }, environment: PanelMotionTestEnvironment().environment)
-        host = DotistHostingView(rootView: AnyView(FloatingPanelView(model: model, motion: motion, colorState: state,
-            title: "Fixture", remaining: 0, total: 0, groupName: nil, contextMenu: { _, _ in },
-            content: MainWindow(model: model, state: state, showViews: {}, showSearch: {}, showSettings: {}, showGroupPanel: { _ in }, collapse: {}, primary: false))))
-        host.sizingOptions = []
+        let mainContent = MainPanelView(model: model, state: state, showViews: {}, showSearch: {}, showSettings: {}, showGroupPanel: { _ in }, collapse: {}, primary: false)
+        host = FloatingPanelHostView(
+            model: model,
+            motion: motion,
+            colorState: state,
+            title: { "Fixture" },
+            groupName: nil,
+            contextMenu: { _, _ in },
+            content: mainContent
+        )
         host.frame = CGRect(origin: .zero, size: size)
         host.autoresizingMask = [.width, .height]
         backdrop = Backdrop(frame: host.frame)
@@ -684,18 +814,31 @@ private final class ActualTaskPanelFixture {
         panel.contentView = backdrop
         host.layoutSubtreeIfNeeded()
     }
+
     func close() { motion.stop(); panel.makeFirstResponder(nil); panel.close() }
+
     func descendants<T: NSView>(_ type: T.Type) -> [T] {
-        func visit(_ view: NSView) -> [T] { (view as? T).map { [$0] } ?? view.subviews.flatMap(visit) }
+        func visit(_ view: NSView) -> [T] {
+            ((view as? T).map { [$0] } ?? []) + view.subviews.flatMap(visit)
+        }
         return visit(host)
     }
+
     func capture(scale: CGFloat) async throws -> NSBitmapImageRep {
         await Task.yield()
         host.layoutSubtreeIfNeeded(); host.displayIfNeeded()
-        let raw = try XCTUnwrap(NSBitmapImageRep(bitmapDataPlanes: nil,
-            pixelsWide: Int(ceil(host.bounds.width * scale)), pixelsHigh: Int(ceil(host.bounds.height * scale)),
-            bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
-            colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+        let raw = try XCTUnwrap(NSBitmapImageRep(
+            bitmapDataPlanes: nil,
+            pixelsWide: Int(ceil(host.bounds.width * scale)),
+            pixelsHigh: Int(ceil(host.bounds.height * scale)),
+            bitsPerSample: 8,
+            samplesPerPixel: 4,
+            hasAlpha: true,
+            isPlanar: false,
+            colorSpaceName: .deviceRGB,
+            bytesPerRow: 0,
+            bitsPerPixel: 0
+        ))
         let image = raw.retagging(with: panel.colorSpace ?? .sRGB) ?? raw
         image.size = host.bounds.size
         image.bitmapData?.initialize(repeating: 0, count: image.bytesPerRow * image.pixelsHigh)

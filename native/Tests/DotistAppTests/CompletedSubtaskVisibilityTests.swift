@@ -1,31 +1,36 @@
 import AppKit
 import DotistCore
-import SwiftUI
 import XCTest
 @testable import DotistApp
 
 @MainActor
 final class CompletedSubtaskVisibilityTests: XCTestCase {
-    /// Keep toolbar/group fixture state entirely in memory.
-    private final class Defaults: UserDefaults {
-        override func data(forKey defaultName: String) -> Data? { nil }
-        override func stringArray(forKey defaultName: String) -> [String]? { nil }
-        override func set(_ value: Any?, forKey defaultName: String) {}
+    private func allSubviews(in root: NSView) -> [NSView] {
+        [root] + root.subviews.flatMap(allSubviews(in:))
     }
 
-    private func elements(_ node: NSObject) -> [NSObject] {
-        let selector = #selector(NSAccessibilityProtocol.accessibilityChildren)
-        let children = node.responds(to: selector)
-            ? node.perform(selector)?.takeUnretainedValue() as? [NSObject] ?? [] : []
-        return [node] + children.flatMap(elements)
+    private func render(_ view: NSView, scale: CGFloat) throws -> NSBitmapImageRep {
+        view.layoutSubtreeIfNeeded()
+        view.displayIfNeeded()
+        let rep = try XCTUnwrap(NSBitmapImageRep(
+            bitmapDataPlanes: nil,
+            pixelsWide: max(1, Int(ceil(view.bounds.width * scale))),
+            pixelsHigh: max(1, Int(ceil(view.bounds.height * scale))),
+            bitsPerSample: 8,
+            samplesPerPixel: 4,
+            hasAlpha: true,
+            isPlanar: false,
+            colorSpaceName: .deviceRGB,
+            bytesPerRow: 0,
+            bitsPerPixel: 0
+        ))
+        rep.size = view.bounds.size
+        view.cacheDisplay(in: view.bounds, to: rep)
+        return rep
     }
 
     func testHidingCompletedChildrenPreservesParentProgressAndRestoresRows() async throws {
         _ = NSApplication.shared
-        let enhanced = NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface")
-        let saved = NSApp.accessibilityAttributeValue(enhanced)
-        NSApp.accessibilitySetValue(true, forAttribute: enhanced)
-        defer { NSApp.accessibilitySetValue(saved, forAttribute: enhanced) }
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("dotist-completed-child-\(UUID())")
         defer { try? FileManager.default.removeItem(at: directory) }
         let store = try TaskStore(databasePath: directory.appendingPathComponent("tasks.sqlite").path)
@@ -36,39 +41,62 @@ final class CompletedSubtaskVisibilityTests: XCTestCase {
         var settings = DotistSettingsPatch(); settings.language = "en"
         _ = try store.updateSettings(settings)
         let model = try AppModel(store: store)
-        let defaults = Defaults()
-        let toolbar = ToolbarConfig(defaults: defaults)
-        toolbar.setVisibility(.always, for: .completion)
+        let defaults = try makeTestDefaults(prefix: "completed-subtask")
         let state = TaskPanelState(scope: "all", collapseStore: TaskGroupCollapseStore(defaults: defaults))
-        var rows: [TaskListRowFrame] = []
-        let view = MainWindow(model: model, state: state, showViews: {}, showSearch: {}, showSettings: {},
-                              showGroupPanel: { _ in }, collapse: {}, toolbarConfig: toolbar)
-            .onPreferenceChange(TaskListRowFrame.Key.self) { rows = $0 }
-        let fixture = NativeRenderingFixture(view, size: CGSize(width: 364, height: 620))
-        defer { fixture.close() }
+
+        let savedCompletionVisibility = ToolbarConfig.shared.visibility(of: .completion)
+        if savedCompletionVisibility == .hidden {
+            ToolbarConfig.shared.setVisibility(.always, for: .completion)
+        }
+        defer {
+            if savedCompletionVisibility == .hidden {
+                ToolbarConfig.shared.setVisibility(.hidden, for: .completion)
+            }
+        }
+
+        let panel = MainPanelView(
+            model: model,
+            state: state,
+            showViews: {},
+            showSearch: {},
+            showSettings: {},
+            showGroupPanel: { _ in },
+            collapse: {}
+        )
+        panel.frame = CGRect(x: 0, y: 0, width: 364, height: 620)
+        panel.panelHovered = true
+        let window = NSWindow(
+            contentRect: panel.frame,
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        window.contentView = panel
+        defer { window.close() }
+
         for (index, hidden) in [false, true, false].enumerated() {
             if index > 0 {
-                let toggle = try XCTUnwrap(elements(fixture.host).first {
-                    ($0 as? any NSAccessibilityElementProtocol)?.accessibilityIdentifier?() == "completion-filter"
-                })
-                let selector = #selector(NSAccessibilityProtocol.accessibilityPerformPress)
-                let method = try XCTUnwrap(toggle.method(for: selector))
-                typealias Press = @convention(c) (AnyObject, Selector) -> Bool
-                XCTAssertTrue(unsafeBitCast(method, to: Press.self)(toggle, selector))
+                let toggle = try XCTUnwrap(allSubviews(in: panel).first {
+                    $0.accessibilityIdentifier() == "completion-filter"
+                } as? NSButton)
+                XCTAssertTrue(toggle.accessibilityPerformPress())
             }
-            try await Task.sleep(for: .milliseconds(250))
-            _ = try await fixture.capture(scale: 2)
-            let ids = Set(rows.map(\.task.id))
+            try await Task.sleep(for: .milliseconds(80))
+            _ = try render(panel, scale: 2)
+            panel.refreshCachedFramesFromTable()
+            let ids = Set(panel.rowFrames.map(\.task.id))
             XCTAssertEqual(ids, hidden ? [parent.id, open.id] : [parent.id, done.id, open.id])
-            let progress = try XCTUnwrap(elements(fixture.host).first {
-                ($0 as? any NSAccessibilityElementProtocol)?.accessibilityIdentifier?() == "task-progress:\(parent.id)"
+            let progress = try XCTUnwrap(allSubviews(in: panel).first {
+                $0.accessibilityIdentifier() == "task-progress:\(parent.id)"
             })
-            let value = #selector(NSAccessibilityProtocol.accessibilityValue)
             let expected = model.text("子任务 {done}/{total}")
-                .replacingOccurrences(of: "{done}", with: "1").replacingOccurrences(of: "{total}", with: "2")
-            XCTAssertEqual(progress.perform(value)?.takeUnretainedValue() as? String, expected,
-                "The real parent badge must stay 1/2, including while its completed child is hidden")
-            XCTAssertFalse(fixture.window.isVisible)
+                .replacingOccurrences(of: "{done}", with: "1")
+                .replacingOccurrences(of: "{total}", with: "2")
+            XCTAssertEqual(progress.accessibilityLabel(), expected,
+                           "The real parent badge must stay 1/2, including while its completed child is hidden")
+            XCTAssertEqual(progress.accessibilityValue() as? String, "1/2")
+            XCTAssertFalse(window.isVisible)
         }
     }
 }

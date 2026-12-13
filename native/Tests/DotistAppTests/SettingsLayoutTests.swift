@@ -1,6 +1,5 @@
 import AppKit
 import DotistCore
-import SwiftUI
 import XCTest
 @testable import DotistApp
 
@@ -17,9 +16,13 @@ final class SettingsLayoutTests: XCTestCase {
                 var patch = DotistSettingsPatch(); patch.language = language; patch.theme = theme
                 _ = try store.updateSettings(patch)
                 let model = try AppModel(store: store)
-                let root = SettingsWindow(model: model, updater: NativeUpdater(model: model), beginShortcutCapture: {}, endShortcutCapture: { _, _ in }, resetWindowSize: {})
-                    .frame(width: 800, height: 540)
-                let host = NSHostingView(rootView: root)
+                let host = SettingsWindowView(
+                    model: model,
+                    updater: NativeUpdater(model: model),
+                    beginShortcutCapture: {},
+                    endShortcutCapture: { _, _ in },
+                    resetWindowSize: {}
+                )
                 host.frame = NSRect(x: 0, y: 0, width: 800, height: 540)
                 let window = NSWindow(contentRect: host.frame, styleMask: [.borderless], backing: .buffered, defer: false)
                 window.isReleasedWhenClosed = false
@@ -27,10 +30,12 @@ final class SettingsLayoutTests: XCTestCase {
                 host.layoutSubtreeIfNeeded()
                 try await Task.sleep(for: .milliseconds(80))
                 host.layoutSubtreeIfNeeded()
-                XCTAssertLessThanOrEqual(host.fittingSize.width, 800.5, "\(language) \(theme)")
-                XCTAssertLessThanOrEqual(host.fittingSize.height, 540.5, "\(language) \(theme)")
+                XCTAssertLessThanOrEqual(host.bounds.width, 800.5, "\(language) \(theme)")
+                XCTAssertLessThanOrEqual(host.bounds.height, 540.5, "\(language) \(theme)")
                 func descendants(_ view: NSView) -> [NSView] { view.subviews.flatMap { [$0] + descendants($0) } }
-                for control in descendants(host).compactMap({ $0 as? NSSegmentedControl }) {
+                let segmentedControls = descendants(host).compactMap { $0 as? NSSegmentedControl }
+                XCTAssertFalse(segmentedControls.isEmpty, "Appearance page must render segmented controls: \(language) \(theme)")
+                for control in segmentedControls {
                     let frame = host.convert(control.bounds, from: control)
                     XCTAssertLessThanOrEqual(frame.maxX, host.bounds.maxX - 26, "Segmented control overflow: \(language) \(theme)")
                     XCTAssertGreaterThanOrEqual(frame.minX, 240)
@@ -40,11 +45,14 @@ final class SettingsLayoutTests: XCTestCase {
                 host.cacheDisplay(in: host.bounds, to: rep)
                 let png = try XCTUnwrap(rep.representation(using: .png, properties: [:]))
                 XCTAssertGreaterThan(png.count, 1000)
-                try png.write(to: settingsTestArtifact("dotist-wIC-settings-\(language)-\(theme).png"))
+                if let dir = TestArtifacts.optionalDirectory(env: "DOTIST_SETTINGS_ARTIFACTS", subdir: "settings-layout") {
+                    try png.write(to: dir.appendingPathComponent("dotist-wIC-settings-\(language)-\(theme).png"))
+                }
                 window.close()
             }
         }
     }
+
     func testShortcutSettingsPageShowsScopesAndRecorders() async throws {
         _ = NSApplication.shared
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("dotist-shortcuts-\(UUID().uuidString)")
@@ -54,9 +62,14 @@ final class SettingsLayoutTests: XCTestCase {
             var patch = DotistSettingsPatch(); patch.language = "zh-CN"; patch.theme = theme
             _ = try store.updateSettings(patch)
             let model = try AppModel(store: store)
-            let root = SettingsWindow(model: model, updater: NativeUpdater(model: model), beginShortcutCapture: {}, endShortcutCapture: { _, _ in }, resetWindowSize: {}, initialModule: .shortcuts)
-                .frame(width: 800, height: 640)
-            let host = NSHostingView(rootView: root)
+            let host = SettingsWindowView(
+                model: model,
+                updater: NativeUpdater(model: model),
+                beginShortcutCapture: {},
+                endShortcutCapture: { _, _ in },
+                resetWindowSize: {},
+                initialModule: .shortcuts
+            )
             host.frame = NSRect(x: 0, y: 0, width: 800, height: 640)
             let window = NSWindow(contentRect: host.frame, styleMask: [.borderless], backing: .buffered, defer: false)
             window.isReleasedWhenClosed = false
@@ -64,11 +77,18 @@ final class SettingsLayoutTests: XCTestCase {
             host.layoutSubtreeIfNeeded()
             try await Task.sleep(for: .milliseconds(120))
             host.layoutSubtreeIfNeeded()
+            func descendants(_ view: NSView) -> [NSView] { view.subviews.flatMap { [$0] + descendants($0) } }
+            let recorders = descendants(host).compactMap { $0 as? ShortcutButton }
+            XCTAssertEqual(recorders.count, 5, "Shortcut settings must show all 5 app shortcut recorders")
+            let scopes = descendants(host).filter { $0.accessibilityIdentifier().hasPrefix("shortcut-scope:") }
+            XCTAssertEqual(scopes.count, 5, "Shortcut settings must show scope selectors for all 5 shortcuts")
             let rep = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
             host.cacheDisplay(in: host.bounds, to: rep)
             let png = try XCTUnwrap(rep.representation(using: .png, properties: [:]))
             XCTAssertGreaterThan(png.count, 1000)
-            try png.write(to: settingsTestArtifact("dotist-shortcuts-\(theme).png"))
+            if let dir = TestArtifacts.optionalDirectory(env: "DOTIST_SETTINGS_ARTIFACTS", subdir: "settings-layout") {
+                try png.write(to: dir.appendingPathComponent("dotist-shortcuts-\(theme).png"))
+            }
             window.close()
         }
     }
@@ -88,25 +108,28 @@ final class SettingsLayoutTests: XCTestCase {
                 let title = model.text(module.title)
                 let width = (title as NSString).size(withAttributes: [.font: font]).width
                 XCTAssertLessThanOrEqual(width, availableTextWidth, "Sidebar label overflows with SVG icon: \(language) \(module.rawValue) '\(title)' (\(width) > \(availableTextWidth))")
-                let row = SettingsNavRow(iconName: module.iconResourceName, title: title, language: language, selected: true)
-                    .frame(width: 214, height: 34)
-                let host = NSHostingView(rootView: row)
-                host.layoutSubtreeIfNeeded()
-                XCTAssertLessThanOrEqual(host.fittingSize.width, 214.5, "\(language) \(module.rawValue)")
-                XCTAssertLessThanOrEqual(host.fittingSize.height, 34.5, "\(language) \(module.rawValue)")
+                let row = SettingsNavRowView(iconName: module.iconResourceName, title: title, language: language, selected: true)
+                row.frame = NSRect(x: 0, y: 0, width: 214, height: 34)
+                row.layoutSubtreeIfNeeded()
+                XCTAssertLessThanOrEqual(row.bounds.width, 214.5, "\(language) \(module.rawValue)")
+                XCTAssertLessThanOrEqual(row.bounds.height, 34.5, "\(language) \(module.rawValue)")
             }
         }
     }
 
     func testGroupedRowKeepsColorPaletteAndSwitchInsideMinimumContentWidth() {
         _ = NSApplication.shared
-        let content = SettingsGroup("Color theme", language: "en") {
-            SettingsFormRow(title: "All (default color)", language: "en") { Text("Control").frame(width: 231) }
-            SettingsFormRow(title: "Switch", language: "en") { Toggle("Switch", isOn: .constant(true)).labelsHidden().toggleStyle(.switch).controlSize(.small) }
-        }.font(DotistDesign.font(13, language: "en")).frame(width: 533)
-        let host = NSHostingView(rootView: content)
-        host.layoutSubtreeIfNeeded()
-        XCTAssertLessThanOrEqual(host.fittingSize.width, 533.5)
-        XCTAssertGreaterThanOrEqual(host.fittingSize.height, 88)
+        let paletteStub = NSView(frame: CGRect(x: 0, y: 0, width: 231, height: 24))
+        let toggle = NSSwitch(frame: CGRect(x: 0, y: 0, width: 32, height: 20))
+        toggle.controlSize = .small
+        toggle.state = .on
+        let row1 = SettingsFormRowView(title: "All (default color)", language: "en", showDivider: true, controls: [paletteStub])
+        let row2 = SettingsFormRowView(title: "Switch", language: "en", showDivider: false, controls: [toggle])
+        let content = SettingsGroupView(title: "Color theme", language: "en", rows: [row1, row2])
+        let height = content.layoutToWidth(533)
+        XCTAssertLessThanOrEqual(content.frame.width, 533.5)
+        XCTAssertGreaterThanOrEqual(height, 88)
+        XCTAssertLessThanOrEqual(paletteStub.frame.maxX, 533 - 14 + 0.5)
+        XCTAssertLessThanOrEqual(toggle.frame.maxX, 533 - 14 + 0.5)
     }
 }

@@ -1,11 +1,7 @@
 import AppKit
-import Combine
-import CoreText
 import DotistCore
-import SwiftUI
 
-/// Display copy and creation defaults share the exact filter semantics. No UI or
-/// clock dependency: tests supply a date/calendar, including the system week start.
+/// Display copy and creation defaults share the exact filter semantics.
 struct TaskEmptyState: Equatable {
     let title: String
     let hint: String?
@@ -43,25 +39,9 @@ struct TaskEmptyState: Equatable {
     }
 }
 
-/// Position the complete empty-state block at 38% of the list viewport. Layout
-/// owns placement; text and native editors retain the optical centering wrappers.
-struct TaskEmptyStateLayout: Layout {
-    var viewportHeight: CGFloat? = nil
-    var minimumTop: CGFloat = 0
+/// Pure CoreGraphics vertical placement helper: positions the empty-state block at 38% of the list viewport.
+enum TaskEmptyStateLayout {
     static func top(height: CGFloat, contentHeight: CGFloat, minimumTop: CGFloat = 0) -> CGFloat {
         max(minimumTop, min(height - contentHeight, height * 0.38 - contentHeight / 2))
     }
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        let width = proposal.width ?? 332
-        let content = subviews[0].sizeThatFits(.init(width: width, height: nil))
-        // Only an explicit empty-state viewport can reserve height. An incidental
-        // proposal from a stack must not turn this into a vertically flexible row.
-        return CGSize(width: width, height: max(content.height + minimumTop, viewportHeight ?? 0))
-    }
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        let content = subviews[0].sizeThatFits(.init(width: bounds.width, height: nil))
-        subviews[0].place(at: CGPoint(x: bounds.minX, y: bounds.minY + Self.top(height: bounds.height, contentHeight: content.height, minimumTop: minimumTop)),
-                          proposal: .init(width: bounds.width, height: content.height))
-    }
 }
-

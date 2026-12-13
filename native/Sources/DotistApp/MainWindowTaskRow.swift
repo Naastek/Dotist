@@ -1,226 +1,858 @@
 import AppKit
-import Combine
 import DotistCore
-import SwiftUI
+import QuartzCore
 
-extension MainWindow {
-    func interactiveTaskRow(_ task: DotistTask, children: [DotistTask], sub: Bool, allTasks: Bool, previous: String?, next: String?, hideDue: Bool, titleParts: DotistTaskTags?, actionsVisible: Bool, region: String, date: String?) -> some View {
-        let carried = drag?.carries(task.id, region: region) == true
-        return TaskSelectableContent(selection: selection.row(task.id)) { selected, focused in
-            rowContent(task, children: children, sub: sub, allTasks: allTasks, previous: previous, hideDue: hideDue, titleParts: titleParts, actionsVisible: (actionsVisible || focused) && drag == nil && model.dragId == nil, selected: selected, focused: focused)
-                .background {
-                    let background = TaskRowBackgroundState(hovered: hoveredTask == task.id, selected: selected, editing: editing == task.id, dragging: drag != nil || model.dragId != nil, carried: carried)
-                    RoundedRectangle(cornerRadius: 6).fill(DotistDesign.rule.opacity(background.opacity)).padding(.horizontal, -6)
-                        .allowsHitTesting(false)
-                        .animation(NSWorkspace.shared.accessibilityDisplayShouldReduceMotion || drag != nil || model.dragId != nil ? nil : .easeInOut(duration: 0.1), value: background)
-                }
-        }
-        .contentShape(Rectangle())
-        .onKeyPress(keys: [.return, .space, .tab, .escape, .upArrow, .downArrow], phases: .down) { press in
-            handleRowKey(press, task: task, previous: previous, allTasks: allTasks)
-        }
-        .onTapGesture { if !hold.suppressesClick { clickRow(task) } }
-        .gesture(reorderGesture(task), including: .all)
-        .simultaneousGesture(holdGesture(task), including: .all)
-        .onContinuousHover(coordinateSpace: .named(Self.listSpace)) { phase in
-            if case .active(let point) = phase { hold.pointer = point }
-        }
-        .onHover { over in if over { hoveredTask = task.id } else if hoveredTask == task.id { hoveredTask = nil } }
-        .popover(isPresented: Binding(get: { pickingTask == task.id }, set: { if !$0 && pickingTask == task.id { pickingTask = nil } })) {
-            RangeCalendar(model: model, start: task.dueDate ?? "", end: task.dueDate ?? "", choose: { date, _ in
-                if task.dueDate == date { pickingTask = nil; return }
-                model.change(completed: { pickingTask = nil }) { _ = try $0.setDueDate(task.id, date: date) }
-            }, close: { pickingTask = nil }, single: true, clear: {
-                model.change(completed: { pickingTask = nil }) { _ = try $0.setDueDate(task.id, date: nil) }
-            })
-        }
-        .contextMenu { rowMenu(task, sub: sub, allTasks: allTasks, previous: previous, next: next) }
-        .accessibilityElement(children: .contain)
-        // The mounted mouse-down owner is the single one-line placeholder.
-        .opacity(carried ? 0 : 1)
-        .frame(height: carried ? 32 : nil, alignment: .top).clipped()
-        .overlay {
-            if carried {
-                RoundedRectangle(cornerRadius: 6).fill(DotistDesign.rule.opacity(0.12))
-                    .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(DotistDesign.rule, style: StrokeStyle(lineWidth: 1, dash: [3, 2])))
-                    .padding(.leading, CGFloat(drag?.target?.level ?? 0) * TaskRowMetrics.indent)
-                    .allowsHitTesting(false)
-            }
-        }
-        .background(TaskPickupFrameProbe(runtime: reorderRuntime, role: .row(.before(task.id, region: region)),
-            row: .init(task: task, frame: .zero, sub: sub, allTasks: allTasks, hideDue: hideDue, region: region, date: date, depth: model.depth(of: task))))
-        .background(rowGeometry(task, sub: sub, allTasks: allTasks, hideDue: hideDue, region: region, date: date))
-        .accessibilityIdentifier("task-row:\(task.id)")
+/// Reusable NSTableCellView rendering a single task row with 5-level geometry,
+/// segmented progress checkmark, inline editor, hover actions with trailing fade,
+/// metadata, keyboard navigation, context menu, and native drag-reorder initiation.
+@MainActor
+final class TaskRowCellView: NSTableCellView {
+    private weak var panel: MainPanelView?
+    private var rowInfo: TaskListRowFrame?
+
+    let contentArea = FlippedView()
+    private let bgLayer = CALayer()
+    private let placeholderFillLayer = CALayer()
+    private let placeholderBorderLayer = CAShapeLayer()
+
+    private let checkmark = TaskCheckmarkView()
+    private let titleClipView = FlippedView()
+    private let titleFadeMask = CAGradientLayer()
+    private let titleLabel = OpticalTextView(title: "", size: 13, weight: .regular, language: "en", color: DotistDesign.ink)
+    private var tagButtons: [DotistPlainButton] = []
+
+    private let metadataContainer = FlippedView()
+    private let dueButton = DotistPlainButton()
+    private let dueLabel = OpticalTextView(title: "", size: 12, language: "en", color: DotistDesign.muted)
+    private let groupLabel = OpticalTextView(title: "", size: 12, weight: .semibold, serif: true, language: "en", color: DotistDesign.faint)
+    private let progressLabel = OpticalTextView(title: "", size: 12, language: "en", color: DotistDesign.faint)
+
+    private let actionsContainer = FlippedView()
+    private let addSubtaskBtn = DotistPlainButton()
+    private let pickDueBtn = DotistPlainButton()
+    private let deleteBtn = DotistPlainButton()
+
+    private var inlineEditor: TaskEditorView?
+    var hasActiveInlineEditor: Bool { inlineEditor != nil }
+    private var trackingArea: NSTrackingArea?
+    private var isHovered = false
+    private var pointerDownInPanel: CGPoint?
+    private var pointerDownWindowPoint: CGPoint?
+    private var holdTimer: Timer?
+    private var dragStarted = false
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layer?.masksToBounds = false
+        setAccessibilityElement(true)
+        setAccessibilityRole(.group)
+
+        contentArea.wantsLayer = true
+        contentArea.layer?.masksToBounds = false
+        addSubview(contentArea)
+
+        bgLayer.cornerRadius = 6
+        bgLayer.cornerCurve = .continuous
+        contentArea.layer?.addSublayer(bgLayer)
+
+        placeholderFillLayer.cornerRadius = 6
+        placeholderFillLayer.cornerCurve = .continuous
+        placeholderFillLayer.isHidden = true
+        contentArea.layer?.addSublayer(placeholderFillLayer)
+
+        placeholderBorderLayer.fillColor = NSColor.clear.cgColor
+        placeholderBorderLayer.lineWidth = 1
+        placeholderBorderLayer.lineDashPattern = [3, 2]
+        placeholderBorderLayer.isHidden = true
+        contentArea.layer?.addSublayer(placeholderBorderLayer)
+
+        contentArea.addSubview(checkmark)
+
+        titleClipView.wantsLayer = true
+        titleClipView.layer?.masksToBounds = true
+        titleClipView.addSubview(titleLabel)
+        contentArea.addSubview(titleClipView)
+
+        dueButton.title = ""
+        dueLabel.autoresizingMask = [.width, .height]
+        dueButton.addSubview(dueLabel)
+        metadataContainer.addSubview(dueButton)
+        metadataContainer.addSubview(groupLabel)
+        metadataContainer.addSubview(progressLabel)
+        contentArea.addSubview(metadataContainer)
+
+        setupActionButton(addSubtaskBtn, symbol: "plus")
+        setupActionButton(pickDueBtn, symbol: "calendar")
+        setupActionButton(deleteBtn, symbol: "xmark")
+        actionsContainer.wantsLayer = true
+        actionsContainer.alphaValue = 0
+        actionsContainer.isHidden = true
+        actionsContainer.addSubview(addSubtaskBtn)
+        actionsContainer.addSubview(pickDueBtn)
+        actionsContainer.addSubview(deleteBtn)
+        contentArea.addSubview(actionsContainer)
     }
 
-    @ViewBuilder private func rowMenu(_ task: DotistTask, sub: Bool, allTasks: Bool, previous: String?, next: String?) -> some View {
-            Button(model.text("编辑 {title}").replacingOccurrences(of: "{title}", with: task.title)) { beginEditing(task) }
-            let isPreviewTask = model.settings.hoverPreviewTaskId == task.id
-            if isPreviewTask || (task.parentId == nil && !task.completed) {
-                Button(model.text(isPreviewTask ? "恢复自动预览" : "悬停时显示此任务")) {
-                    var patch = DotistSettingsPatch()
-                    patch.hoverPreviewTaskId = isPreviewTask ? "" : task.id
-                    model.updateSettings(patch)
-                }
-            }
-            if model.depth(of: task) < 4 { Button(model.text("添加子任务")) { startDraft(after: task, asChild: true) } }
-            if task.parentId != nil { Button(model.text("取消缩进")) { changeIndent(ids: [task.id], reverse: true) } }
-            if previous != nil {
-                Button(model.text("缩进为上一条的子任务")) {
-                    changeIndent(ids: [task.id], reverse: false)
-                }
-            }
-            if let previous { Button(model.text("上移")) { selection.keepFocus(on: task.id, scroll: true); model.reorder(task.id, relativeTo: previous, after: false, allTasks: allTasks) } }
-            if let next { Button(model.text("下移")) { selection.keepFocus(on: task.id, scroll: true); model.reorder(task.id, relativeTo: next, after: true, allTasks: allTasks) } }
-            if !task.completed { planMenu(task) }
-            Menu(model.text("到期日")) {
-                Button(model.text("今天")) { selection.keepFocus(on: task.id, scroll: true); let date = Date().dotistDay; model.change { _ = try $0.setDueDate(task.id, date: date) } }
-                Button(model.text("明天")) { selection.keepFocus(on: task.id, scroll: true); let date = Calendar.current.date(byAdding: .day, value: 1, to: Date())!.dotistDay; model.change { _ = try $0.setDueDate(task.id, date: date) } }
-                Button(model.text(task.dueDate == nil ? "设置到期日…" : "修改到期日…")) { pickingTask = task.id }
-                if task.dueDate != nil { Button(model.text("清除到期日")) { selection.keepFocus(on: task.id, scroll: true); model.change { _ = try $0.setDueDate(task.id, date: nil) } } }
-            }
-            if !sub {
-                Menu(model.text("分组")) {
-                    ForEach(dropGroupIDs, id: \.self) { id in Button(model.groupDisplayName(id)) { selection.keepFocus(on: task.id, scroll: true); model.change { _ = try $0.patchTask(id: task.id, category: id) } }.font(font(13, serif: true)) }
-                }
-            }
-            Button(model.text(task.completed ? "恢复" : "完成")) {
-                if editing == task.id || draftAfter == task.id { flushInputsOptimistically() }
-                model.complete(task)
-            }
-            Button(model.text("删除")) {
-                if editing == task.id { clearEditing() }
-                if draftAfter == task.id { clearInputs() }
-                model.delete(task)
-            }
-    }
+    required init?(coder: NSCoder) { nil }
+    deinit { holdTimer?.invalidate() }
 
-    private func planMenu(_ task: DotistTask) -> some View {
-        let active = TaskFiltering([]).planScope(for: task)
-        return Menu(model.text("计划")) {
-            ForEach(TaskPlanScope.allCases, id: \.self) { scope in
-                Button {
-                    model.change { _ = try $0.setPlan(task.id, scope: scope) }
-                } label: {
-                    if active == scope { Label(model.text(scope.title), systemImage: "checkmark") }
-                    else { Text(model.text(scope.title)) }
-                }
-            }
-            if active != nil {
-                Button(model.text("移出计划")) { model.change { _ = try $0.setPlan(task.id, scope: nil) } }
-            }
+    override var isFlipped: Bool { true }
+    override var acceptsFirstResponder: Bool { true }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override var mouseDownCanMoveWindow: Bool { false }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        guard let result = super.hitTest(point) else { return nil }
+        if result === contentArea || result === titleClipView || result === metadataContainer {
+            return self
         }
+        return result
     }
 
-    func rowContent(_ task: DotistTask, children: [DotistTask], sub: Bool, allTasks: Bool, previous: String?, hideDue: Bool, titleParts: DotistTaskTags?, actionsVisible: Bool, selected: Bool = false, focused: Bool = false, depthOverride: Int? = nil) -> some View {
-        let depth = depthOverride ?? model.depth(of: task)
-        let isEditing = editing == task.id
-        let minRowHeight = TaskRowMetrics.height(depth, titleHeight: 20)
-        let actionCount = (depth < 4 ? 1 : 0) + (task.dueDate == nil ? 1 : 0) + 1
-        let fadeWidth = actionsVisible ? TaskRowActionMetrics.width(count: actionCount) : 0
-        return TaskRowLayout(depth: depth, editing: isEditing) {
-            Button {
-                if isEditing || draftAfter == task.id { flushInputsOptimistically() }
-                selection.update { $0.clear() }
-                model.complete(task)
-            } label: {
-                TaskCheckmark(depth: depth, completed: task.completed, children: children.map(\.completed), emphasized: selected || focused || drag?.target?.parentID == task.id)
-            }.buttonStyle(.plain).focusEffectDisabled()
-                .accessibilityLabel(Text(model.text(task.completed ? "恢复 {title}" : "完成 {title}").replacingOccurrences(of: "{title}", with: task.title)))
-            if isEditing {
-                TaskEditor(text: $editedTitle, height: $editHeight, font: DotistDesign.nativeFont(13, language: model.language), label: model.text("任务内容"), minRowHeight: minRowHeight, initialClickWindowPoint: editClickWindowPoint, restrictHitTestToText: true, onCaretMove: {
-                    checkpointEditingForCaretMove(for: task.id)
-                }, commit: {
-                    _ = settleEditing(for: task.id, sealHistory: true)
-                    startDraft(after: task)
-                }, cancel: { clearEditing() }, indent: { reverse in
-                    _ = settleEditing(for: task.id, sealHistory: true)
-                    changeIndent(ids: [task.id], reverse: reverse)
-                    selection.row(task.id).focusRequest.send()
-                }, blur: { _ = settleEditing(for: task.id, sealHistory: true) }).id("edit:\(task.id)").frame(height: max(editHeight, minRowHeight))
-            } else {
-                HStack(alignment: .opticalCenter, spacing: 4) {
-                    OpticalText(title: titleParts?.tags.isEmpty == false ? (titleParts?.text ?? task.title) : task.title, size: 13, weight: selected ? .medium : .regular, language: model.language).lineLimit(1).truncationMode(.tail)
-                        .foregroundColor(task.completed ? DotistDesign.faint : focused ? DotistDesign.accent : DotistDesign.ink)
-                        .strikethrough(task.completed, color: DotistDesign.faint)
-                        .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: task.completed)
-                        .fixedSize(horizontal: false, vertical: true)
-                    ForEach(titleParts?.tags ?? [], id: \.self) { tag in
-                        Button {
-                            if NSEvent.modifierFlags.intersection([.shift, .command]).isEmpty { state.activeTag = state.activeTag == tag ? nil : tag }
-                            else { clickRow(task, edit: false) }
-                        } label: {
-                            OpticalText(title: "#" + tag, size: 12, weight: state.activeTag == tag ? .medium : .regular, language: model.language)
-                        }.buttonStyle(.plain).modifier(DotistFocusRing()).foregroundColor(state.activeTag == tag ? DotistDesign.ink : DotistDesign.faint).lineLimit(1)
+    private func setupActionButton(_ btn: DotistPlainButton, symbol: String) {
+        btn.title = ""
+        let sym = OpticalSymbolView(name: symbol, size: 11, color: DotistDesign.muted)
+        sym.autoresizingMask = [.width, .height]
+        btn.addSubview(sym)
+    }
+
+    override func prepareForReuse() {
+        super.prepareForReuse()
+        holdTimer?.invalidate(); holdTimer = nil
+        pointerDownInPanel = nil
+        dragStarted = false
+        isHovered = false
+        inlineEditor?.detachCallbacks()
+        inlineEditor?.removeFromSuperview()
+        inlineEditor = nil
+    }
+
+    func configure(panel: MainPanelView, row: TaskListRowFrame) {
+        self.panel = panel
+        self.rowInfo = row
+        let task = row.task
+        let model = panel.model
+        let depth = row.depth
+        let children = model.children(of: task)
+        let isEditing = panel.editingTaskID == task.id
+        let isCarried = panel.drag?.carries(task.id, region: row.region) == true
+        let selected = panel.selection.value.ids.contains(task.id)
+        let focused = window?.firstResponder === self
+
+        setAccessibilityIdentifier("task-row:\(task.id)")
+        alphaValue = row.context ? 0.5 : 1.0
+
+        // Checkmark
+        checkmark.depth = depth
+        checkmark.completed = task.completed
+        checkmark.childrenCompleted = children.map(\.completed)
+        checkmark.emphasized = selected || focused || panel.drag?.target?.parentID == task.id
+        checkmark.setAccessibilityLabel(model.text(task.completed ? "恢复 {title}" : "完成 {title}").replacingOccurrences(of: "{title}", with: task.title))
+        checkmark.onToggle = { [weak panel] in
+            guard let panel else { return }
+            if panel.editingTaskID == task.id || panel.draftAfterTaskID == task.id { panel.flushInputsOptimistically() }
+            panel.selection.update { $0.clear() }
+            panel.model.complete(task)
+        }
+
+        // Inline editor vs static title + tags
+        if isEditing {
+            titleClipView.isHidden = true
+            metadataContainer.isHidden = true
+            actionsContainer.isHidden = true
+            if inlineEditor == nil {
+                let minH = TaskRowMetrics.height(depth, titleHeight: 20)
+                let ed = TaskEditorView(
+                    text: panel.editedTitle,
+                    font: DotistDesign.nativeFont(13, language: model.language),
+                    label: model.text("任务内容"),
+                    minRowHeight: minH,
+                    restrictHitTestToText: true
+                )
+                ed.onTextChange = { [weak panel] text in panel?.editedTitle = text }
+                ed.onHeightChange = { [weak panel] h in
+                    guard let panel else { return }
+                    panel.editHeight = h
+                    panel.taskTableView.noteHeightOfRows(withIndexesChanged: IndexSet(0..<panel.presentedEntries.count))
+                }
+                ed.onCaretMove = { [weak panel] in panel?.checkpointEditingForCaretMove(for: task.id) }
+                ed.onCommit = { [weak panel] in
+                    guard let panel else { return }
+                    _ = panel.settleEditing(for: task.id, sealHistory: true)
+                    panel.startDraft(after: task)
+                }
+                ed.onCancel = { [weak panel] in
+                    panel?.clearEditing()
+                    panel?.reloadListEntries()
+                }
+                ed.onIndent = { [weak panel] reverse in
+                    guard let panel else { return }
+                    _ = panel.settleEditing(for: task.id, sealHistory: true)
+                    panel.changeIndent(ids: [task.id], reverse: reverse)
+                }
+                ed.onBlur = { [weak panel] in
+                    _ = panel?.settleEditing(for: task.id, sealHistory: true)
+                }
+                contentArea.addSubview(ed)
+                inlineEditor = ed
+                ed.focus(atWindowPoint: panel.editClickWindowPoint)
+            }
+        } else {
+            inlineEditor?.detachCallbacks()
+            inlineEditor?.removeFromSuperview()
+            inlineEditor = nil
+            titleClipView.isHidden = isCarried
+            metadataContainer.isHidden = isCarried
+
+            let titleParts = model.tags(for: task)
+            titleLabel.title = (titleParts?.tags.isEmpty ?? true) ? task.title : (titleParts?.text ?? task.title)
+            titleLabel.language = model.language
+            titleLabel.weight = selected ? .medium : .regular
+            titleLabel.textColor = task.completed ? DotistDesign.faint : focused ? DotistDesign.accent : DotistDesign.ink
+            titleLabel.strikethrough = task.completed
+
+            tagButtons.forEach { $0.removeFromSuperview() }
+            tagButtons.removeAll()
+            for tag in titleParts?.tags ?? [] {
+                let active = panel.state.activeTag == tag
+                let btn = DotistPlainButton()
+                btn.title = ""
+                let lbl = OpticalTextView(
+                    title: "#" + tag,
+                    size: 12,
+                    weight: active ? .medium : .regular,
+                    language: model.language,
+                    color: active ? DotistDesign.ink : DotistDesign.faint
+                )
+                lbl.autoresizingMask = NSView.AutoresizingMask([.width, .height])
+                btn.addSubview(lbl)
+                btn.onAction = { [weak panel] in
+                    guard let panel else { return }
+                    if NSEvent.modifierFlags.intersection([.shift, .command]).isEmpty {
+                        panel.state.activeTag = panel.state.activeTag == tag ? nil : tag
+                    } else {
+                        panel.clickRow(task, edit: false)
                     }
-                    Spacer(minLength: 0)
-                }.frame(maxWidth: .infinity, minHeight: 20, alignment: .leading)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .mask { if fadeWidth > 0 { TaskTitleFade(trailing: fadeWidth, rowRight: listViewport.maxX - 16) } else { Rectangle() } }
-                    .contentShape(Rectangle())
-                    .onTapGesture { clickRow(task) }
-
+                }
+                btn.frame = CGRect(x: 0, y: 0, width: ceil(lbl.intrinsicContentSize.width), height: 20)
+                titleClipView.addSubview(btn)
+                tagButtons.append(btn)
             }
-            rowMetadata(task, children: children, allTasks: allTasks)
-                .opacity(editing == task.id ? 0 : 1)
-                .allowsHitTesting(editing != task.id)
-            rowActions(task, allTasks: allTasks, visible: actionsVisible)
+
+            // Metadata
+            if let due = task.dueDate, !row.hideDue {
+                dueButton.isHidden = false
+                let dueStr = model.dueLabel(due)
+                dueLabel.title = dueStr
+                dueLabel.language = model.language
+                dueLabel.textColor = (due < Date().dotistDay && !task.completed) ? DotistDesign.danger
+                    : due == Date().dotistDay ? DotistDesign.accent : DotistDesign.muted
+                dueButton.setAccessibilityLabel(model.text("到期日 {date}，点击修改").replacingOccurrences(of: "{date}", with: dueStr))
+                dueButton.setAccessibilityIdentifier("task-due:\(task.id)")
+                dueButton.onAction = { [weak panel, weak dueButton] in
+                    guard let panel, let dueButton else { return }
+                    panel.openDuePopover(for: task, anchor: dueButton)
+                }
+            } else {
+                dueButton.isHidden = true
+            }
+
+            if row.allTasks, panel.state.groupID == nil, let grp = model.group(for: task) {
+                groupLabel.isHidden = false
+                groupLabel.title = grp.name
+                groupLabel.language = model.language
+            } else {
+                groupLabel.isHidden = true
+            }
+
+            if !children.isEmpty {
+                progressLabel.isHidden = false
+                let done = children.filter(\.completed).count
+                progressLabel.title = "\(done)/\(children.count)"
+                progressLabel.language = model.language
+                progressLabel.setAccessibilityIdentifier("task-progress:\(task.id)")
+                progressLabel.setAccessibilityLabel(
+                    model.text("子任务 {done}/{total}")
+                        .replacingOccurrences(of: "{done}", with: "\(done)")
+                        .replacingOccurrences(of: "{total}", with: "\(children.count)")
+                )
+            } else {
+                progressLabel.isHidden = true
+            }
+
+            // Hover actions
+            addSubtaskBtn.isHidden = depth >= 4
+            addSubtaskBtn.toolTip = model.text("添加子任务")
+            addSubtaskBtn.setAccessibilityLabel(model.text("添加子任务 {title}").replacingOccurrences(of: "{title}", with: task.title))
+            addSubtaskBtn.onAction = { [weak panel] in panel?.startDraft(after: task, asChild: true) }
+
+            pickDueBtn.isHidden = task.dueDate != nil
+            pickDueBtn.toolTip = model.text("设置到期日")
+            pickDueBtn.setAccessibilityLabel(model.text("设置到期日 {title}").replacingOccurrences(of: "{title}", with: task.title))
+            pickDueBtn.onAction = { [weak panel, weak pickDueBtn] in
+                guard let panel, let pickDueBtn else { return }
+                panel.openDuePopover(for: task, anchor: pickDueBtn)
+            }
+
+            deleteBtn.toolTip = model.text("删除")
+            deleteBtn.setAccessibilityLabel(model.text("删除 {title}").replacingOccurrences(of: "{title}", with: task.title))
+            deleteBtn.onAction = { [weak panel] in
+                guard let panel else { return }
+                if panel.editingTaskID == task.id { panel.clearEditing() }
+                if panel.draftAfterTaskID == task.id { panel.clearInputs() }
+                panel.model.delete(task)
+            }
+        }
+
+        checkmark.isHidden = isCarried
+        refreshVisualState()
+        needsLayout = true
+        layout()
+    }
+
+    func refreshVisualState(focusedOverride: Bool? = nil) {
+        guard let panel, let rowInfo else { return }
+        let task = rowInfo.task
+        let carried = panel.drag?.carries(task.id, region: rowInfo.region) == true
+        let selected = panel.selection.value.ids.contains(task.id)
+        let focused = focusedOverride ?? (window?.firstResponder === self)
+        let isEditing = panel.editingTaskID == task.id
+        let isDragging = panel.drag != nil || panel.model.dragId != nil
+        let showActions = !isEditing && !carried && !isDragging && (isHovered || focused || panel.activePopoverKind == .taskDue(task.id))
+
+        let bgState = TaskRowBackgroundState(hovered: isHovered, selected: selected, editing: isEditing, dragging: isDragging, carried: carried)
+        let bgColor = DotistDesign.resolve(DotistDesign.rule.withAlphaComponent(bgState.opacity), in: effectiveAppearance)
+
+        if DotistMotion.shouldReduceMotion || isDragging {
+            DotistMotion.disableActions {
+                bgLayer.backgroundColor = bgColor
+            }
+        } else {
+            DotistMotion.animate(duration: 0.1, timing: .easeInEaseOut) {
+                self.bgLayer.backgroundColor = bgColor
+            }
+        }
+
+        if carried {
+            placeholderFillLayer.isHidden = false
+            placeholderBorderLayer.isHidden = false
+            let lead = CGFloat(panel.drag?.target?.level ?? 0) * TaskRowMetrics.indent
+            let rect = CGRect(x: lead, y: 0, width: max(0, contentArea.bounds.width - lead), height: contentArea.bounds.height)
+            DotistMotion.disableActions {
+                placeholderFillLayer.frame = rect
+                placeholderFillLayer.backgroundColor = DotistDesign.resolve(DotistDesign.rule.withAlphaComponent(0.12), in: effectiveAppearance)
+                placeholderBorderLayer.frame = rect
+                placeholderBorderLayer.strokeColor = DotistDesign.resolve(DotistDesign.rule, in: effectiveAppearance)
+                placeholderBorderLayer.path = DotistContinuousPath.roundedRect(in: CGRect(origin: .zero, size: rect.size).insetBy(dx: 0.5, dy: 0.5), cornerRadius: 5.5)
+            }
+        } else {
+            placeholderFillLayer.isHidden = true
+            placeholderBorderLayer.isHidden = true
+        }
+
+        if showActions {
+            actionsContainer.isHidden = false
+            DotistMotion.animate(duration: 0.15, timing: .easeOut) {
+                self.actionsContainer.animator().alphaValue = 1
+            }
+        } else {
+            if DotistMotion.shouldReduceMotion || window?.isVisible != true {
+                DotistMotion.disableActions {
+                    actionsContainer.alphaValue = 0
+                    actionsContainer.isHidden = true
+                }
+            } else {
+                DotistMotion.animate(duration: 0.15, timing: .easeOut, changes: {
+                    self.actionsContainer.animator().alphaValue = 0
+                }, completion: { [weak self] in
+                    guard let self, self.actionsContainer.alphaValue < 0.01 else { return }
+                    self.actionsContainer.isHidden = true
+                })
+            }
+        }
+
+        titleLabel.textColor = task.completed ? DotistDesign.faint : focused ? DotistDesign.accent : DotistDesign.ink
+        titleLabel.weight = selected ? .medium : .regular
+        checkmark.emphasized = selected || focused || panel.drag?.target?.parentID == task.id
+        updateTitleFadeMask(actionsVisible: showActions)
+    }
+
+    private func updateTitleFadeMask(actionsVisible: Bool) {
+        if actionsVisible && !actionsContainer.isHidden {
+            let metaW = metadataContainer.frame.width
+            let actionW = actionsContainer.frame.width
+            TaskTitleFade.updateMask(titleFadeMask, in: titleClipView.bounds, trailingActionWidth: actionW, metadataWidth: metaW)
+            titleClipView.layer?.mask = titleFadeMask
+        } else {
+            titleClipView.layer?.mask = nil
         }
     }
 
-    private func rowMetadata(_ task: DotistTask, children: [DotistTask], allTasks: Bool) -> some View {
-            HStack(alignment: .opticalCenter, spacing: 8) {
-            if let due = task.dueDate {
-                Button { pickingTask = task.id } label: { OpticalText(title: model.dueLabel(due), size: 12, language: model.language) }.buttonStyle(.plain).modifier(DotistFocusRing())
-                    .lineLimit(1).fixedSize(horizontal: true, vertical: false)
-                    .foregroundColor(due < Date().dotistDay && !task.completed ? DotistDesign.danger : due == Date().dotistDay ? DotistDesign.accent : DotistDesign.muted)
-                    .accessibilityLabel(Text(model.text("到期日 {date}，点击修改").replacingOccurrences(of: "{date}", with: model.dueLabel(due))))
-                    .accessibilityIdentifier("task-due:\(task.id)")
+    override func layout() {
+        super.layout()
+        guard let rowInfo else { return }
+        let contentRect = CGRect(x: 16, y: 0, width: max(0, bounds.width - 32), height: bounds.height)
+        contentArea.frame = contentRect
+        let cb = contentArea.bounds
+
+        DotistMotion.disableActions {
+            bgLayer.frame = cb.insetBy(dx: -6, dy: 0)
+        }
+
+        let depth = rowInfo.depth
+        checkmark.frame = TaskRowLayout.circleFrame(in: cb, depth: depth)
+
+        // Layout metadata on the right
+        var mx: CGFloat = 0
+        if !dueButton.isHidden {
+            let dw = ceil(dueLabel.intrinsicContentSize.width)
+            dueButton.frame = CGRect(x: mx, y: 0, width: dw, height: 20)
+            mx += dw
+        }
+        if !groupLabel.isHidden {
+            if mx > 0 { mx += 8 }
+            let gw = ceil(groupLabel.intrinsicContentSize.width)
+            groupLabel.frame = CGRect(x: mx, y: 0, width: gw, height: 20)
+            mx += gw
+        }
+        if !progressLabel.isHidden {
+            if mx > 0 { mx += 8 }
+            let pw = ceil(progressLabel.intrinsicContentSize.width)
+            progressLabel.frame = CGRect(x: mx, y: 0, width: pw, height: 20)
+            mx += pw
+        }
+        metadataContainer.frame = TaskRowLayout.metadataFrame(in: cb, metadataSize: CGSize(width: mx, height: 20))
+
+        // Layout hover action buttons aligned to fixed column against metadata
+        var ax: CGFloat = 0
+        for btn in [addSubtaskBtn, pickDueBtn, deleteBtn] where !btn.isHidden {
+            btn.frame = CGRect(x: ax, y: 0, width: 22, height: 22)
+            ax += 23
+        }
+        let actionW = max(0, ax - 1)
+        actionsContainer.frame = TaskRowActionMetrics.frame(row: cb, metadataWidth: mx, actionWidth: actionW)
+
+        let isEditing = inlineEditor != nil
+        let tWidth = TaskRowLayout.titleWidth(rowWidth: cb.width, depth: depth, editing: isEditing, metadataWidth: mx)
+        if let ed = inlineEditor {
+            let lead = TaskRowMetrics.textX(depth) - TaskRowMetrics.inset
+            ed.frame = CGRect(x: lead, y: 0, width: max(40, cb.width - lead), height: cb.height)
+        } else {
+            let tFrame = TaskRowLayout.titleFrame(in: cb, depth: depth, titleWidth: tWidth, titleHeight: 20)
+            titleClipView.frame = tFrame
+            let tagsTotalW = tagButtons.reduce(CGFloat(0)) { $0 + $1.frame.width + 4 }
+            let mainTitleW = max(0, min(ceil(titleLabel.intrinsicContentSize.width), tWidth - tagsTotalW))
+            titleLabel.frame = CGRect(x: 0, y: 0, width: mainTitleW, height: 20)
+            var tx = mainTitleW + 4
+            for btn in tagButtons {
+                btn.frame = CGRect(x: tx, y: 0, width: btn.frame.width, height: 20)
+                tx += btn.frame.width + 4
             }
-            if allTasks, state.groupID == nil, let group = model.group(for: task) { OpticalText(title: group.name, size: 12, weight: .semibold, serif: true, language: model.language).foregroundColor(DotistDesign.faint).lineLimit(1).fixedSize(horizontal: true, vertical: false) }
-            if !children.isEmpty {
-                OpticalText(title: "\(children.filter(\.completed).count)/\(children.count)", size: 12, language: model.language).foregroundColor(DotistDesign.faint)
-                    .lineLimit(1).fixedSize(horizontal: true, vertical: false)
-                    .accessibilityIdentifier("task-progress:\(task.id)")
-                    .accessibilityLabel(Text(model.text("子任务 {done}/{total}").replacingOccurrences(of: "{done}", with: "\(children.filter(\.completed).count)").replacingOccurrences(of: "{total}", with: "\(children.count)")))
-            }
-            }.lineLimit(1).fixedSize(horizontal: true, vertical: false).layoutPriority(1)
-                .contentShape(Rectangle()).onTapGesture { }
+            updateTitleFadeMask(actionsVisible: !actionsContainer.isHidden && actionsContainer.alphaValue > 0.01)
+        }
     }
 
-    @ViewBuilder private func rowActions(_ task: DotistTask, allTasks: Bool, visible: Bool) -> some View {
-            if editing != task.id {
-                OnDemandRowActions(visible: visible, reduceMotion: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion) {
-                    HStack(spacing: 1) {
-                        if model.depth(of: task) < 4 {
-                            Button { startDraft(after: task, asChild: true) } label: { OpticalSymbol(name: "plus", size: 11).frame(width: 22, height: 22) }
-                                .help(model.text("添加子任务"))
-                                .accessibilityLabel(Text(model.text("添加子任务 {title}").replacingOccurrences(of: "{title}", with: task.title)))
-                        }
-                        if task.dueDate == nil {
-                            Button { pickingTask = task.id } label: { OpticalSymbol(name: "calendar", size: 11).frame(width: 22, height: 22) }
-                                .help(model.text("设置到期日"))
-                                .accessibilityLabel(Text(model.text("设置到期日 {title}").replacingOccurrences(of: "{title}", with: task.title)))
-                        }
-                        Button {
-                            if editing == task.id { clearEditing() }
-                            if draftAfter == task.id { clearInputs() }
-                            model.delete(task)
-                        } label: { OpticalSymbol(name: "xmark", size: 11).frame(width: 22, height: 22) }
-                            .help(model.text("删除"))
-                            .accessibilityLabel(Text(model.text("删除 {title}").replacingOccurrences(of: "{title}", with: task.title)))
-                    }.buttonStyle(.plain).font(font(11, .regular)).foregroundColor(DotistDesign.muted)
-                        .fixedSize()
-                }
-            }
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let trackingArea { removeTrackingArea(trackingArea) }
+        let area = NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect], owner: self, userInfo: nil)
+        addTrackingArea(area)
+        trackingArea = area
     }
 
+    override func mouseEntered(with event: NSEvent) {
+        isHovered = true
+        if let rowInfo { panel?.hoveredTaskID = rowInfo.task.id }
+        refreshVisualState()
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        isHovered = false
+        if let rowInfo, panel?.hoveredTaskID == rowInfo.task.id { panel?.hoveredTaskID = nil }
+        refreshVisualState()
+    }
+
+    // MARK: - Native Click & Drag-Reorder
+
+    override func mouseDown(with event: NSEvent) {
+        guard let panel, rowInfo != nil else { return }
+        if event.modifierFlags.contains(.control) {
+            rightMouseDown(with: event)
+            return
+        }
+        guard !panel.hold.pointerInsideEditor else { return }
+        let ptInPanel = panel.convert(event.locationInWindow, from: nil)
+        pointerDownInPanel = ptInPanel
+        pointerDownWindowPoint = event.locationInWindow
+        dragStarted = false
+        panel.hold.pointer = ptInPanel
+
+        holdTimer?.invalidate()
+        holdTimer = Timer.scheduledTimer(withTimeInterval: TaskHoldTracker.duration, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, let panel = self.panel, let info = self.rowInfo,
+                      let start = self.pointerDownInPanel, !self.dragStarted,
+                      !panel.hold.pointerInsideEditor else { return }
+                self.dragStarted = true
+                panel.hold.lifted = true
+                panel.reorderRuntime.send(.begin(info.task.id, start))
+            }
+        }
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard let panel, let rowInfo, let start = pointerDownInPanel else { return }
+        guard !panel.hold.pointerInsideEditor else { return }
+        let current = panel.convert(event.locationInWindow, from: nil)
+        panel.hold.pointer = current
+        if !dragStarted {
+            guard hypot(current.x - start.x, current.y - start.y) >= 6 else { return }
+            holdTimer?.invalidate(); holdTimer = nil
+            dragStarted = true
+            panel.reorderRuntime.send(.begin(rowInfo.task.id, start))
+        }
+        panel.reorderRuntime.send(.move(rowInfo.task.id, current))
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        holdTimer?.invalidate(); holdTimer = nil
+        guard let panel, let rowInfo else { return }
+        defer {
+            pointerDownInPanel = nil
+            pointerDownWindowPoint = nil
+            dragStarted = false
+            panel.hold.finish()
+        }
+        if dragStarted {
+            let current = panel.convert(event.locationInWindow, from: nil)
+            panel.reorderRuntime.send(.end(rowInfo.task.id, current))
+            return
+        }
+        guard !panel.hold.suppressesClick,
+              bounds.contains(convert(event.locationInWindow, from: nil)) else { return }
+        panel.clickRow(rowInfo.task, edit: true, clickWindowPoint: pointerDownWindowPoint)
+    }
+
+    override func rightMouseDown(with event: NSEvent) {
+        guard let panel, let rowInfo else { return }
+        panel.showTaskContextMenu(rowInfo: rowInfo, event: event, in: self)
+    }
+
+    override func becomeFirstResponder() -> Bool {
+        let ok = super.becomeFirstResponder()
+        if let id = rowInfo?.task.id { panel?.selection.row(id).notifyFocusChanged(true) }
+        refreshVisualState(focusedOverride: true)
+        return ok
+    }
+
+    override func resignFirstResponder() -> Bool {
+        let ok = super.resignFirstResponder()
+        if let id = rowInfo?.task.id { panel?.selection.row(id).notifyFocusChanged(false) }
+        refreshVisualState(focusedOverride: false)
+        return ok
+    }
+
+    override func keyDown(with event: NSEvent) {
+        guard let panel, let rowInfo, panel.editingTaskID == nil else {
+            super.keyDown(with: event)
+            return
+        }
+        if panel.handleRowKeyDown(event, row: rowInfo) { return }
+        super.keyDown(with: event)
+    }
+}
+
+/// Group header table cell.
+@MainActor
+final class GroupHeaderCellView: NSTableCellView {
+    private weak var panel: MainPanelView?
+    private var group: DotistGroup?
+    private var region = ""
+    private var afterTaskID: String?
+    private var topInset: CGFloat = 0
+    private var isVisibleHeader = true
+
+    private var headerView: GroupCollapseHeaderView?
+    private let addButton = DotistPlainButton()
+    private var trackingArea: NSTrackingArea?
+    private var hovered = false
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        addButton.title = ""
+        let plus = OpticalSymbolView(name: "plus", size: 11, color: DotistDesign.faint)
+        plus.autoresizingMask = [.width, .height]
+        addButton.addSubview(plus)
+        addButton.alphaValue = 0
+        addSubview(addButton)
+    }
+
+    required init?(coder: NSCoder) { nil }
+    override var isFlipped: Bool { true }
+
+    func configure(panel: MainPanelView, group: DotistGroup, region: String, empty: Bool, afterTaskID: String?, topInset: CGFloat, visible: Bool) {
+        self.panel = panel
+        self.group = group
+        self.region = region
+        self.afterTaskID = afterTaskID
+        self.topInset = topInset
+        self.isVisibleHeader = visible
+
+        guard visible else {
+            headerView?.isHidden = true
+            addButton.isHidden = true
+            return
+        }
+
+        let collapsed = panel.state.collapsedGroups.contains(group.id)
+        if headerView == nil {
+            let hv = GroupCollapseHeaderView(title: group.name, language: panel.model.language, collapsed: collapsed, hovered: hovered, empty: empty) { [weak panel] in
+                panel?.toggleGroupCollapsed(group.id)
+            }
+            addSubview(hv, positioned: .below, relativeTo: addButton)
+            headerView = hv
+        }
+        if let hv = headerView {
+            hv.isHidden = false
+            hv.onToggle = { [weak panel] in panel?.toggleGroupCollapsed(group.id) }
+            hv.onContextMenu = { [weak self, weak panel] event, view in
+                guard let self, let panel, let group = self.group else { return }
+                let after = self.afterTaskID.flatMap { id in panel.model.tasks.first { $0.id == id } }
+                panel.showGroupHeaderContextMenu(group: group, after: after, event: event, in: view)
+            }
+            hv.configure(title: group.name, language: panel.model.language, collapsed: collapsed, hovered: hovered, empty: empty)
+            hv.setAccessibilityLabel(panel.model.text(collapsed ? "展开 {name}" : "折叠 {name}").replacingOccurrences(of: "{name}", with: group.name))
+            hv.setAccessibilityIdentifier("group-header:\(group.id)")
+        }
+
+        addButton.isHidden = false
+        addButton.setAccessibilityLabel(panel.model.text("添加任务（{name}）").replacingOccurrences(of: "{name}", with: group.name))
+        addButton.setAccessibilityIdentifier("group-add:\(group.id)")
+        addButton.onAction = { [weak self, weak panel] in
+            guard let self, let panel, let group = self.group else { return }
+            let after = self.afterTaskID.flatMap { id in panel.model.tasks.first { $0.id == id } }
+            panel.beginGroupDraft(group, after: after)
+        }
+        updateHoverAlpha()
+        needsLayout = true
+    }
+
+    private func updateHoverAlpha() {
+        let visible = hovered || (panel?.addingToGroup == group?.id && group != nil)
+        addButton.alphaValue = visible ? 1 : 0
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let trackingArea { removeTrackingArea(trackingArea) }
+        let area = NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect], owner: self, userInfo: nil)
+        addTrackingArea(area)
+        trackingArea = area
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        hovered = true
+        if let panel, let group {
+            panel.hoveredGroupID = region
+            let collapsed = panel.state.collapsedGroups.contains(group.id)
+            headerView?.configure(title: group.name, language: panel.model.language, collapsed: collapsed, hovered: true, empty: false)
+        }
+        updateHoverAlpha()
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        hovered = false
+        if let panel, let group {
+            if panel.hoveredGroupID == region { panel.hoveredGroupID = nil }
+            let collapsed = panel.state.collapsedGroups.contains(group.id)
+            headerView?.configure(title: group.name, language: panel.model.language, collapsed: collapsed, hovered: false, empty: false)
+        }
+        updateHoverAlpha()
+    }
+
+    override func layout() {
+        super.layout()
+        guard isVisibleHeader else { return }
+        headerView?.frame = CGRect(x: 16, y: topInset, width: max(0, bounds.width - 32), height: 32)
+        addButton.frame = CGRect(x: bounds.width - 16 - 22, y: topInset + 5, width: 22, height: 22)
+    }
+}
+
+/// Section heading cell (e.g., "Overdue", date headings, today-drop target).
+@MainActor
+final class SectionHeaderCellView: NSTableCellView {
+    private let label = OpticalTextView(title: "", size: 15, weight: .semibold, language: "en", color: DotistDesign.ink)
+    private var topGap: CGFloat = 0
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        addSubview(label)
+    }
+
+    required init?(coder: NSCoder) { nil }
+    override var isFlipped: Bool { true }
+
+    func configure(title: String, language: String, danger: Bool, topGap: CGFloat, identifier: String) {
+        self.topGap = topGap
+        label.title = title
+        label.language = language
+        label.textColor = danger ? DotistDesign.danger : DotistDesign.ink
+        setAccessibilityIdentifier(identifier)
+        needsLayout = true
+    }
+
+    override func layout() {
+        super.layout()
+        label.frame = CGRect(x: 16, y: 4 + topGap, width: max(0, bounds.width - 32), height: 30)
+    }
+}
+
+/// Disclosure toggle cell ("Upcoming 7 days", "Completed").
+@MainActor
+final class DisclosureCellView: NSTableCellView {
+    private let rowView = DisclosureRowView(title: "", expanded: false, language: "en")
+    private var topGap: CGFloat = 0
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        addSubview(rowView)
+    }
+
+    required init?(coder: NSCoder) { nil }
+    override var isFlipped: Bool { true }
+
+    func configure(title: String, expanded: Bool, language: String, topGap: CGFloat, onToggle: @escaping () -> Void) {
+        self.topGap = topGap
+        rowView.configure(title: title, expanded: expanded, language: language)
+        rowView.onAction = onToggle
+        needsLayout = true
+    }
+
+    override func layout() {
+        super.layout()
+        rowView.frame = CGRect(x: 16, y: topGap, width: max(0, bounds.width - 32), height: 28)
+    }
+}
+
+/// Inline draft row cell (sibling/subtask draft or empty-group draft).
+@MainActor
+final class DraftRowCellView: NSTableCellView {
+    private let bgLayer = CALayer()
+    private let checkmark = TaskCheckmarkView()
+    private var editor: TaskEditorView?
+    private var depth: Int = 0
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        bgLayer.cornerRadius = 6
+        bgLayer.cornerCurve = .continuous
+        layer?.addSublayer(bgLayer)
+        addSubview(checkmark)
+    }
+
+    required init?(coder: NSCoder) { nil }
+    override var isFlipped: Bool { true }
+
+    override func prepareForReuse() {
+        super.prepareForReuse()
+        editor?.detachCallbacks()
+        editor?.removeFromSuperview()
+        editor = nil
+    }
+
+    func configureTaskDraft(panel: MainPanelView, afterTask: DotistTask, depth: Int) {
+        self.depth = depth
+        bgLayer.backgroundColor = DotistDesign.resolve(DotistDesign.rule.withAlphaComponent(0.18), in: effectiveAppearance)
+        checkmark.depth = depth
+        checkmark.completed = false
+        checkmark.childrenCompleted = []
+
+        editor?.detachCallbacks()
+        editor?.removeFromSuperview()
+        let minH = TaskRowMetrics.height(depth, titleHeight: 20)
+        let ed = TaskEditorView(
+            text: panel.draftTitle,
+            font: DotistDesign.nativeFont(13, language: panel.model.language),
+            label: panel.model.text("任务内容"),
+            minRowHeight: minH
+        )
+        ed.onTextChange = { [weak panel] text in panel?.draftTitle = text }
+        ed.onHeightChange = { [weak panel] h in
+            guard let panel else { return }
+            panel.draftHeight = h
+            panel.taskTableView.noteHeightOfRows(withIndexesChanged: IndexSet(0..<panel.presentedEntries.count))
+        }
+        ed.onCommit = { [weak panel] in panel?.saveDraft(after: afterTask, continueEditing: true) }
+        ed.onCancel = { [weak panel] in panel?.clearDraft(); panel?.reloadListEntries() }
+        ed.onIndent = { [weak panel] reverse in
+            guard let panel else { return }
+            panel.draftParentID = TaskDraftFlow.parent(reverse: reverse, current: panel.draftParentID, after: afterTask, tasks: panel.model.tasks)
+            panel.reloadListEntries()
+        }
+        ed.onBlur = { [weak panel] in _ = panel?.settleDraftRow(after: afterTask.id, sealHistory: true) }
+        addSubview(ed)
+        editor = ed
+        ed.focus()
+        needsLayout = true
+    }
+
+    func configureGroupDraft(panel: MainPanelView, group: DotistGroup) {
+        self.depth = 0
+        bgLayer.backgroundColor = NSColor.clear.cgColor
+        checkmark.depth = 0
+        checkmark.completed = false
+        checkmark.childrenCompleted = []
+
+        editor?.detachCallbacks()
+        editor?.removeFromSuperview()
+        let ed = TaskEditorView(
+            text: panel.groupTitles[group.id] ?? "",
+            font: DotistDesign.nativeFont(13, language: panel.model.language),
+            label: panel.model.text("新任务（{name}）").replacingOccurrences(of: "{name}", with: group.name),
+            minRowHeight: 32
+        )
+        ed.onTextChange = { [weak panel] text in panel?.groupTitles[group.id] = text }
+        ed.onHeightChange = { [weak panel] h in
+            guard let panel else { return }
+            panel.draftHeight = h
+            panel.taskTableView.noteHeightOfRows(withIndexesChanged: IndexSet(0..<panel.presentedEntries.count))
+        }
+        ed.onCommit = { [weak panel] in panel?.saveGroupDraft(group, continuing: true) }
+        ed.onCancel = { [weak panel] in panel?.clearInputs(); panel?.reloadListEntries() }
+        ed.onBlur = { [weak panel] in _ = panel?.settleGroupDraft(for: group.id, sealHistory: true) }
+        addSubview(ed)
+        editor = ed
+        ed.focus()
+        needsLayout = true
+    }
+
+    override func layout() {
+        super.layout()
+        let contentRect = CGRect(x: 16, y: 0, width: max(0, bounds.width - 32), height: bounds.height)
+        DotistMotion.disableActions {
+            bgLayer.frame = contentRect.insetBy(dx: -6, dy: 0)
+        }
+        let d = TaskRowMetrics.diameter(depth)
+        checkmark.frame = CGRect(x: TaskRowMetrics.circleX(depth), y: (bounds.height - d) / 2, width: d, height: d)
+        let lead = TaskRowMetrics.textX(depth)
+        editor?.frame = CGRect(x: lead, y: 0, width: max(40, bounds.width - lead - 16), height: bounds.height)
+    }
+}
+
+// MARK: - Row Interactions, Keyboard & Context Menus
+
+extension MainPanelView {
     var displayOrder: [String] {
         var seen: Set<String> = []
-        return rowFrames.filter { $0.frame.height > 0 }.sorted { $0.frame.minY < $1.frame.minY }.compactMap { seen.insert($0.task.id).inserted ? $0.task.id : nil }
+        return presentedEntries.compactMap { entry in
+            guard let id = entry.row?.task.id, seen.insert(id).inserted else { return nil }
+            return id
+        }
     }
 
-    func clickRow(_ task: DotistTask, edit: Bool = true) {
+    func clickRow(_ task: DotistTask, edit: Bool = true, clickWindowPoint: CGPoint? = nil) {
         if hold.dismissedEditingTaskID == task.id {
             hold.dismissedEditingTaskID = nil
             return
@@ -228,36 +860,38 @@ extension MainWindow {
         hold.dismissedEditingTaskID = nil
         traceReorder("row.click", taskID: task.id, fields: ["edit": "\(edit)"])
         let flags = NSEvent.modifierFlags
-        let clickPoint: CGPoint? = {
-            guard let event = NSApp.currentEvent, event.type == .leftMouseUp || event.type == .leftMouseDown else { return nil }
-            return event.locationInWindow
-        }()
         selection.update { $0.click(task.id, order: displayOrder, shift: flags.contains(.shift), command: flags.contains(.command)) }
         if flags.intersection([.shift, .command]).isEmpty && edit {
             selection.setFocusTarget(task.id)
-            beginEditing(task, at: clickPoint)
+            beginEditing(task, at: clickWindowPoint)
         } else {
-            selection.row(task.id).focusRequest.send()
+            focusTaskRow(task.id)
         }
     }
 
-    private func changeIndent(ids: [String], reverse: Bool) {
+    func focusTaskRow(_ id: String) {
+        selection.row(id).focusRequest.send()
+        if let idx = presentedEntries.firstIndex(where: { $0.row?.task.id == id }),
+           let cell = taskTableView.view(atColumn: 0, row: idx, makeIfNecessary: false) {
+            window?.makeFirstResponder(cell)
+        }
+    }
+
+    func changeIndent(ids: [String], reverse: Bool) {
         if let primaryID = ids.first {
             selection.keepFocus(on: primaryID, assertKeyboardFocus: true, scroll: true)
         }
-        let complete = { }
-        let failed = { showNotice(model.error ?? model.text("无法更改任务层级")); model.error = nil }
-        if reverse { model.outdent(ids: ids, completed: complete, failed: failed) }
-        else { model.indent(ids: ids, completed: complete, failed: failed) }
-    }
-
-    func showNotice(_ message: String) {
-        noticeLifetime.restart(at: ProcessInfo.processInfo.systemUptime)
-        notice = message
+        let failed = { [weak self] in
+            guard let self else { return }
+            self.showNotice(self.model.error ?? self.model.text("无法更改任务层级"))
+            self.model.error = nil
+        }
+        if reverse { model.outdent(ids: ids, completed: {}, failed: failed) }
+        else { model.indent(ids: ids, completed: {}, failed: failed) }
     }
 
     func handleUndoShortcut(redo: Bool) -> Bool {
-        guard !isCompactOrAnimating(), !composerFocused, editing == nil, draftAfter == nil, addingToGroup == nil else { return false }
+        guard !isCompactOrAnimating(), !composerFocused, editingTaskID == nil, draftAfterTaskID == nil, addingToGroup == nil else { return false }
         if redo {
             guard model.canRedoAction else { return false }
             model.redoLast()
@@ -270,13 +904,20 @@ extension MainWindow {
         return true
     }
 
-    private func handleRowKey(_ press: KeyPress, task: DotistTask, previous: String?, allTasks: Bool) -> KeyPress.Result {
-        guard editing == nil else { return .ignored }
+    func handleRowKeyDown(_ event: NSEvent, row: TaskListRowFrame) -> Bool {
+        let task = row.task
         let order = displayOrder
-        if press.key == .escape { selection.update { $0.clear() }; clearInputs(); return .handled }
-        if press.key == .upArrow || press.key == .downArrow {
-            let direction = press.key == .upArrow ? -1 : 1
-            if press.modifiers.contains(.option) {
+        let mods = event.modifierFlags
+
+        switch event.keyCode {
+        case 53: // Escape
+            selection.update { $0.clear() }
+            clearInputs()
+            reloadListEntries()
+            return true
+        case 126, 125: // Up / Down
+            let direction = event.keyCode == 126 ? -1 : 1
+            if mods.contains(.option) {
                 let siblings = model.ordered(model.tasks.filter { $0.parentId == task.parentId && $0.category == task.category && $0.completed == task.completed })
                 if let i = siblings.firstIndex(where: { $0.id == task.id }), siblings.indices.contains(i + direction) {
                     selection.keepFocus(on: task.id, assertKeyboardFocus: true, scroll: true)
@@ -285,96 +926,207 @@ extension MainWindow {
             } else if let i = order.firstIndex(of: task.id), order.indices.contains(i + direction) {
                 let id = order[i + direction]
                 selection.update {
-                    if press.modifiers.contains(.shift) {
+                    if mods.contains(.shift) {
                         if $0.anchor == nil { $0.anchor = task.id }
                         $0.click(id, order: order, shift: true, command: false)
                     } else { $0.clear() }
                 }
-                selection.row(id).focusRequest.send(); selection.navigation.send(id)
+                focusTaskRow(id)
+                scrollToTaskID(id)
             }
-            return .handled
-        }
-        if press.key == .return {
-            if press.modifiers.contains(.command) { model.complete(task) }
-            else {
+            return true
+        case 36, 76: // Return
+            if mods.contains(.command) {
+                model.complete(task)
+            } else {
                 let last = selection.value.last(in: order).flatMap { id in model.tasks.first { $0.id == id } } ?? task
-                selection.update { $0.clear() }; startDraft(after: last)
+                selection.update { $0.clear() }
+                startDraft(after: last)
             }
-            return .handled
-        }
-        if press.key == .space { model.complete(task); return .handled }
-        if press.key == .tab {
+            return true
+        case 49: // Space
+            model.complete(task)
+            return true
+        case 48: // Tab
             let ids = selection.value.ids.isEmpty ? [task.id] : order.filter { selection.value.ids.contains($0) }
             clearInputs()
-            changeIndent(ids: ids, reverse: press.modifiers.contains(.shift))
-            return .handled
+            changeIndent(ids: ids, reverse: mods.contains(.shift))
+            return true
+        default:
+            return false
         }
-        return .ignored
     }
 
+    func openDuePopover(for task: DotistTask, anchor: NSView) {
+        togglePopover(.taskDue(task.id), anchor: anchor) { [weak self] pop in
+            guard let self else { return nil }
+            return RangeCalendarViewController(
+                model: self.model,
+                start: task.dueDate ?? "",
+                end: task.dueDate ?? "",
+                single: true,
+                choose: { [weak self, weak pop] date, _ in
+                    guard let self else { return }
+                    if task.dueDate == date { pop?.close(); return }
+                    self.model.change(completed: { pop?.close() }) { _ = try $0.setDueDate(task.id, date: date) }
+                },
+                close: { [weak pop] in pop?.close() },
+                clear: { [weak self, weak pop] in
+                    self?.model.change(completed: { pop?.close() }) { _ = try $0.setDueDate(task.id, date: nil) }
+                }
+            )
+        }
+    }
+
+    func showGroupHeaderContextMenu(group: DotistGroup, after task: DotistTask?, event: NSEvent, in view: NSView) {
+        let menu = NSMenu()
+        let addItem = ContextMenuActionItem(title: model.text("添加任务")) { [weak self] in
+            self?.beginGroupDraft(group, after: task)
+        }
+        menu.addItem(addItem)
+        let openPanel = ContextMenuActionItem(title: model.text("在独立面板中打开")) { [weak self] in
+            self?.showGroupPanel(group.id)
+        }
+        menu.addItem(openPanel)
+        let colorItem = NSMenuItem(title: model.text("颜色"), action: nil, keyEquivalent: "")
+        colorItem.submenu = buildGroupColorSubmenu(groupID: group.id)
+        menu.addItem(colorItem)
+        NSMenu.popUpContextMenu(menu, with: event, for: view)
+    }
+
+    func showTaskContextMenu(rowInfo: TaskListRowFrame, event: NSEvent, in view: NSView) {
+        let task = rowInfo.task
+        let menu = NSMenu()
+
+        menu.addItem(ContextMenuActionItem(title: model.text("编辑 {title}").replacingOccurrences(of: "{title}", with: task.title)) { [weak self] in
+            self?.beginEditing(task)
+        })
+
+        let isPreview = model.settings.hoverPreviewTaskId == task.id
+        if isPreview || (task.parentId == nil && !task.completed) {
+            menu.addItem(ContextMenuActionItem(title: model.text(isPreview ? "恢复自动预览" : "悬停时显示此任务")) { [weak self] in
+                var patch = DotistSettingsPatch()
+                patch.hoverPreviewTaskId = isPreview ? "" : task.id
+                self?.model.updateSettings(patch)
+            })
+        }
+
+        if model.depth(of: task) < 4 {
+            menu.addItem(ContextMenuActionItem(title: model.text("添加子任务")) { [weak self] in
+                self?.startDraft(after: task, asChild: true)
+            })
+        }
+        if task.parentId != nil {
+            menu.addItem(ContextMenuActionItem(title: model.text("取消缩进")) { [weak self] in
+                self?.changeIndent(ids: [task.id], reverse: true)
+            })
+        }
+        if rowInfo.previous != nil {
+            menu.addItem(ContextMenuActionItem(title: model.text("缩进为上一条的子任务")) { [weak self] in
+                self?.changeIndent(ids: [task.id], reverse: false)
+            })
+        }
+        if let prev = rowInfo.previous {
+            menu.addItem(ContextMenuActionItem(title: model.text("上移")) { [weak self] in
+                self?.selection.keepFocus(on: task.id, scroll: true)
+                self?.model.reorder(task.id, relativeTo: prev, after: false, allTasks: rowInfo.allTasks)
+            })
+        }
+        if let next = rowInfo.next {
+            menu.addItem(ContextMenuActionItem(title: model.text("下移")) { [weak self] in
+                self?.selection.keepFocus(on: task.id, scroll: true)
+                self?.model.reorder(task.id, relativeTo: next, after: true, allTasks: rowInfo.allTasks)
+            })
+        }
+
+        if !task.completed {
+            let planItem = NSMenuItem(title: model.text("计划"), action: nil, keyEquivalent: "")
+            let planMenu = NSMenu()
+            let active = TaskFiltering([]).planScope(for: task)
+            for scope in TaskPlanScope.allCases {
+                let item = ContextMenuActionItem(title: model.text(scope.title)) { [weak self] in
+                    self?.model.change { _ = try $0.setPlan(task.id, scope: scope) }
+                }
+                item.state = active == scope ? .on : .off
+                planMenu.addItem(item)
+            }
+            if active != nil {
+                planMenu.addItem(ContextMenuActionItem(title: model.text("移出计划")) { [weak self] in
+                    self?.model.change { _ = try $0.setPlan(task.id, scope: nil) }
+                })
+            }
+            planItem.submenu = planMenu
+            menu.addItem(planItem)
+        }
+
+        let dueItem = NSMenuItem(title: model.text("到期日"), action: nil, keyEquivalent: "")
+        let dueMenu = NSMenu()
+        dueMenu.addItem(ContextMenuActionItem(title: model.text("今天")) { [weak self] in
+            self?.selection.keepFocus(on: task.id, scroll: true)
+            let day = Date().dotistDay
+            self?.model.change { _ = try $0.setDueDate(task.id, date: day) }
+        })
+        dueMenu.addItem(ContextMenuActionItem(title: model.text("明天")) { [weak self] in
+            self?.selection.keepFocus(on: task.id, scroll: true)
+            let day = Calendar.current.date(byAdding: .day, value: 1, to: Date())!.dotistDay
+            self?.model.change { _ = try $0.setDueDate(task.id, date: day) }
+        })
+        dueMenu.addItem(ContextMenuActionItem(title: model.text(task.dueDate == nil ? "设置到期日…" : "修改到期日…")) { [weak self, weak view] in
+            guard let self, let view else { return }
+            self.openDuePopover(for: task, anchor: view)
+        })
+        if task.dueDate != nil {
+            dueMenu.addItem(ContextMenuActionItem(title: model.text("清除到期日")) { [weak self] in
+                self?.selection.keepFocus(on: task.id, scroll: true)
+                self?.model.change { _ = try $0.setDueDate(task.id, date: nil) }
+            })
+        }
+        dueItem.submenu = dueMenu
+        menu.addItem(dueItem)
+
+        if !rowInfo.sub {
+            let groupItem = NSMenuItem(title: model.text("分组"), action: nil, keyEquivalent: "")
+            let groupMenu = NSMenu()
+            for id in dropGroupIDs {
+                groupMenu.addItem(ContextMenuActionItem(title: model.groupDisplayName(id)) { [weak self] in
+                    self?.selection.keepFocus(on: task.id, scroll: true)
+                    self?.model.change { _ = try $0.patchTask(id: task.id, category: id) }
+                })
+            }
+            groupItem.submenu = groupMenu
+            menu.addItem(groupItem)
+        }
+
+        menu.addItem(ContextMenuActionItem(title: model.text(task.completed ? "恢复" : "完成")) { [weak self] in
+            guard let self else { return }
+            if self.editingTaskID == task.id || self.draftAfterTaskID == task.id { self.flushInputsOptimistically() }
+            self.model.complete(task)
+        })
+        menu.addItem(ContextMenuActionItem(title: model.text("删除")) { [weak self] in
+            guard let self else { return }
+            if self.editingTaskID == task.id { self.clearEditing() }
+            if self.draftAfterTaskID == task.id { self.clearInputs() }
+            self.model.delete(task)
+        })
+
+        NSMenu.popUpContextMenu(menu, with: event, for: view)
+    }
 }
 
-/// Mounts row action buttons only while hovered/focused, keeping them alive
-/// just long enough for the fade-out animation before unmounting.
-struct OnDemandRowActions<Content: View>: View {
-    let visible: Bool
-    let reduceMotion: Bool
-    let fadeDuration: TimeInterval
-    @ViewBuilder let content: () -> Content
+/// Closure-backed NSMenuItem helper for concise pure AppKit context menus.
+@MainActor
+final class ContextMenuActionItem: NSMenuItem {
+    private let handler: () -> Void
 
-    @State private var keepingMounted: Bool
-    @State private var shown: Bool
-    @State private var unmountTask: Task<Void, Never>?
-
-    init(visible: Bool, reduceMotion: Bool, fadeDuration: TimeInterval = 0.15, @ViewBuilder content: @escaping () -> Content) {
-        self.visible = visible
-        self.reduceMotion = reduceMotion
-        self.fadeDuration = fadeDuration
-        self.content = content
-        _keepingMounted = State(initialValue: visible)
-        _shown = State(initialValue: visible)
+    init(title: String, handler: @escaping () -> Void) {
+        self.handler = handler
+        super.init(title: title, action: #selector(invoke), keyEquivalent: "")
+        self.target = self
     }
 
-    var body: some View {
-        Group {
-            if visible || keepingMounted {
-                content()
-                    .opacity(shown ? 1 : 0)
-                    .allowsHitTesting(visible)
-                    .accessibilityHidden(!visible)
-            }
-        }
-        .onChange(of: visible) { _, nowVisible in
-            unmountTask?.cancel()
-            unmountTask = nil
-            if nowVisible {
-                keepingMounted = true
-                if reduceMotion {
-                    shown = true
-                } else {
-                    withAnimation(.easeOut(duration: fadeDuration)) {
-                        shown = true
-                    }
-                }
-            } else if reduceMotion {
-                shown = false
-                keepingMounted = false
-            } else {
-                withAnimation(.easeOut(duration: fadeDuration)) {
-                    shown = false
-                }
-                let delay = Duration.milliseconds(Int((fadeDuration * 1000).rounded(.up)) + 15)
-                unmountTask = Task { @MainActor in
-                    try? await Task.sleep(for: delay)
-                    guard !Task.isCancelled else { return }
-                    keepingMounted = false
-                    unmountTask = nil
-                }
-            }
-        }
-        .onDisappear {
-            unmountTask?.cancel()
-            unmountTask = nil
-        }
+    required init(coder: NSCoder) { fatalError() }
+
+    @objc private func invoke() {
+        handler()
     }
 }

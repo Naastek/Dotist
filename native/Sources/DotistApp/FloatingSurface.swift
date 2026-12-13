@@ -1,29 +1,43 @@
 import AppKit
 import CoreText
 import DotistCore
-import SwiftUI
+import QuartzCore
 
-struct FloatingSurface: View, Animatable {
+/// Geometry and optical inset formulas shared by compact bubbles, hover strips, and expanded panels.
+enum FloatingSurface {
     static let compactOpticalInset: CGFloat = 2
     static let expandedOpticalClearance: CGFloat = 2
-    static func opticalInsets(compact: Bool, reduceTransparency: Bool, increasedContrast: Bool,
-                              frameInsets: EdgeInsets? = nil) -> EdgeInsets {
+
+    static func opticalInsets(
+        compact: Bool,
+        reduceTransparency: Bool,
+        increasedContrast: Bool,
+        frameInsets: DotistEdgeInsets? = nil
+    ) -> DotistEdgeInsets {
         let inset = compact && !reduceTransparency && !increasedContrast ? compactOpticalInset : 0
-        let normal = EdgeInsets(top: inset, leading: inset, bottom: inset, trailing: inset)
+        let normal = DotistEdgeInsets(top: inset, leading: inset, bottom: inset, trailing: inset)
         return !reduceTransparency && !increasedContrast ? frameInsets ?? normal : normal
     }
 
-    /// Total visible glass inset inside the window frame, combining `opticalInsets`
-    /// with `FloatingPanelSurface`'s expanded optical clearance. Both compact and
-    /// expanded surfaces occupy the same 2pt-inset visible silhouette in normal mode
-    /// and 0pt in accessibility solid mode.
-    static func visibleGlassInsets(compact: Bool, reduceTransparency: Bool, increasedContrast: Bool,
-                                   frameInsets: EdgeInsets? = nil) -> EdgeInsets {
-        let outer = opticalInsets(compact: compact, reduceTransparency: reduceTransparency,
-                                  increasedContrast: increasedContrast, frameInsets: frameInsets)
+    static func visibleGlassInsets(
+        compact: Bool,
+        reduceTransparency: Bool,
+        increasedContrast: Bool,
+        frameInsets: DotistEdgeInsets? = nil
+    ) -> DotistEdgeInsets {
+        let outer = opticalInsets(
+            compact: compact,
+            reduceTransparency: reduceTransparency,
+            increasedContrast: increasedContrast,
+            frameInsets: frameInsets
+        )
         let inner = (!compact && !reduceTransparency && !increasedContrast) ? expandedOpticalClearance : 0
-        return EdgeInsets(top: outer.top + inner, leading: outer.leading + inner,
-                          bottom: outer.bottom + inner, trailing: outer.trailing + inner)
+        return DotistEdgeInsets(
+            top: outer.top + inner,
+            leading: outer.leading + inner,
+            bottom: outer.bottom + inner,
+            trailing: outer.trailing + inner
+        )
     }
 
     static func outerCornerRadius(for size: CGSize, compact: Bool, transitioning: Bool) -> CGFloat {
@@ -32,21 +46,6 @@ struct FloatingSurface: View, Animatable {
             return 24 + (DotistDesign.windowCornerRadius - 24) * t
         }
         return compact ? 24 : DotistDesign.windowCornerRadius
-    }
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-    @Environment(\.colorSchemeContrast) private var contrast
-    var material: DotistPanelMaterial = .regular
-    let compact: Bool
-    let transitioning: Bool
-    let onRight: Bool
-    let size: CGSize
-    var reveal: CGFloat
-    let color: DotistGroupColor
-    var base: CGFloat = 48
-    var frameInsets: EdgeInsets? = nil
-    var animatableData: CGFloat {
-        get { reveal }
-        set { reveal = newValue }
     }
 
     static func glassCornerRadius(for size: CGSize, compact: Bool, transitioning: Bool, solid: Bool) -> CGFloat {
@@ -63,119 +62,9 @@ struct FloatingSurface: View, Animatable {
         let innerMinSide = max(0, min(size.width, size.height) - inset * 2)
         return min(raw, innerMinSide * 0.5)
     }
-
-    var body: some View {
-        let opticalInset = Self.opticalInsets(compact: compact, reduceTransparency: reduceTransparency,
-            increasedContrast: contrast == .increased, frameInsets: frameInsets)
-        let solid = reduceTransparency || contrast == .increased
-        let radius = Self.glassCornerRadius(for: size, compact: compact, transitioning: transitioning, solid: solid)
-        let width = compact && !transitioning ? base + (size.width - base) * min(1, max(0, reveal)) : size.width
-        let surfaceMaterial = FloatingPanelMaterial(material: material, compact: compact, color: color,
-                                                    cornerRadius: radius, transitioning: transitioning)
-            .padding(opticalInset)
-            .frame(width: width, height: size.height)
-            .frame(width: size.width, height: size.height, alignment: onRight ? .topTrailing : .topLeading)
-        surfaceMaterial.modifier(FloatingSurfaceClipping(
-            shape: FloatingPanelShape(compact: compact, transitioning: transitioning,
-                onRight: onRight, reveal: reveal, base: base),
-            clipsSilhouette: true))
-    }
-}
-
-/// Keep the material's lifetime independent of the transition's clipping policy.
-struct FloatingSurfaceClipping: ViewModifier {
-    let shape: FloatingPanelShape
-    let clipsSilhouette: Bool
-    func body(content: Content) -> some View {
-        content.clipShape(FloatingSurfaceClipShape(silhouette: shape, clipsSilhouette: clipsSilhouette))
-    }
-}
-
-struct FloatingSurfaceClipShape: Shape {
-    var silhouette: FloatingPanelShape
-    let clipsSilhouette: Bool
-    var animatableData: CGFloat {
-        get { silhouette.animatableData }
-        set { silhouette.animatableData = newValue }
-    }
-    func path(in rect: CGRect) -> Path {
-        // Settled compact optics already own their rounded edge and sit 2pt
-        // inside these bounds. A rectangular path preserves that edge without
-        // moving the native material into a different SwiftUI branch.
-        clipsSilhouette ? silhouette.path(in: rect) : Path(rect)
-    }
-}
-
-/// Floating task surfaces take their tint and native glass style from the model.
-struct FloatingPanelMaterial: View {
-    var material: DotistPanelMaterial = .regular
-    let compact: Bool
-    let color: DotistGroupColor
-    var cornerRadius: CGFloat? = nil
-    var transitioning: Bool = false
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-    @Environment(\.colorSchemeContrast) private var contrast
-    @Environment(\.colorScheme) private var scheme
-
-    var body: some View {
-        FloatingPanelSurface(material: material, compact: compact, color: color,
-                             solid: reduceTransparency || contrast == .increased, scheme: scheme,
-                             cornerRadius: cornerRadius, transitioning: transitioning)
-            .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: color)
-    }
-}
-
-/// Resolved material inputs also let previews inspect the opaque accessibility surface.
-struct FloatingPanelSurface: View {
-    #if DEBUG
-    @Environment(\.glassDebugParameters) private var glassDebug
-    #endif
-    var material: DotistPanelMaterial = .regular
-    let compact: Bool
-    let color: DotistGroupColor
-    let solid: Bool
-    let scheme: ColorScheme
-    var cornerRadius: CGFloat? = nil
-    var transitioning: Bool = false
-
-    var body: some View {
-        if solid {
-            let radius = cornerRadius ?? (compact ? 24 : DotistDesign.windowCornerRadius)
-            let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
-            shape.fill(DotistDesign.paper)
-                .overlay(shape.fill(DotistTheme.swatch(color).opacity(GlassTintMaterial.accessibilityTint)))
-        } else {
-            #if DEBUG
-            if compact, let glassDebug {
-                GlassDebugOpticalSurface(parameters: glassDebug, color: color, scheme: scheme)
-            } else {
-                productionSurface
-            }
-            #else
-            productionSurface
-            #endif
-        }
-    }
-
-    private var productionSurface: some View {
-        let inset: CGFloat = compact ? 0 : FloatingSurface.expandedOpticalClearance
-        let radius = cornerRadius ?? (compact ? 24 - FloatingSurface.compactOpticalInset : DotistDesign.windowCornerRadius - inset)
-        return NativeFloatingGlass(cornerRadius: radius, compact: compact, material: material, color: color, scheme: scheme)
-            .overlay {
-                PhysicalLiquidGlassRim(cornerRadius: radius, compact: compact, scheme: scheme,
-                                       transitioning: transitioning)
-            }
-            .padding(inset)
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
-    }
 }
 
 /// Native two-tier glass profile for the expanded floating panel.
-/// - `.clear`: crystal-clear Liquid Glass droplet (`NSGlassEffectView.Style.clear`).
-/// - `.regular`: macOS native adaptive frosted glass (`NSGlassEffectView.Style.regular`),
-///   automatically adjusting blur and contrast against the content behind the window.
 struct ExpandedGlassProfile: Equatable {
     let glassStyle: NSGlassEffectView.Style
     let tintAlpha: Double
@@ -202,24 +91,13 @@ struct ExpandedGlassProfile: Equatable {
     }
 }
 
-/// One system `NSGlassEffectView` persists through the panel's three geometries.
-/// All three forms (compact bubble, hover strip, and expanded panel) follow the
-/// selected native glass material (`.clear` or `.regular`) without stacking a
-/// separate `NSVisualEffectView` or manual wash plane.
-private struct NativeFloatingGlass: NSViewRepresentable {
-    let cornerRadius: CGFloat
-    let compact: Bool
-    let material: DotistPanelMaterial
-    let color: DotistGroupColor
-    let scheme: ColorScheme
-
+/// Persistent `NSGlassEffectView` host with interior feathered group tint and physical specular rim.
+final class NativeFloatingGlassHostView: NSView {
     final class GlassView: NSGlassEffectView {
         override init(frame: NSRect) {
             super.init(frame: frame)
             style = .clear
             if #available(macOS 27.0, *) {
-                // Guard with dynamic selector check so macOS 26 SDK (CI runner) compiles cleanly
-                // while macOS 27+ runtimes still enable interactive Liquid Glass response.
                 let selector = NSSelectorFromString("setEffectIsInteractive:")
                 if responds(to: selector) {
                     setValue(true, forKey: "effectIsInteractive")
@@ -228,7 +106,6 @@ private struct NativeFloatingGlass: NSViewRepresentable {
         }
 
         required init?(coder: NSCoder) { nil }
-
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
     }
 
@@ -250,151 +127,137 @@ private struct NativeFloatingGlass: NSViewRepresentable {
         }
 
         required init?(coder: NSCoder) { nil }
-
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
         override func layout() {
             super.layout()
-            CATransaction.begin()
-            CATransaction.setDisableActions(true)
-            washLayer.frame = bounds
-            tintLayer.frame = bounds
-            washMaskLayer.frame = bounds
-            tintMaskLayer.frame = bounds
-            CATransaction.commit()
+            DotistMotion.disableActions {
+                washLayer.frame = bounds
+                tintLayer.frame = bounds
+                washMaskLayer.frame = bounds
+                tintMaskLayer.frame = bounds
+            }
         }
     }
 
-    // Layered host inside NativeFloatingGlass (bottom -> top):
-    // 1. `glassView` (`NSGlassEffectView`): `.clear` or `.regular` live WindowServer Liquid Glass
-    // 2. `pigmentView` (`washLayer` + `tintLayer`): hover-strip readability veil and optional group tint
-    final class HostView: NSView {
-        let glassView = GlassView()
-        let pigmentView = PigmentView()
+    let glassView = GlassView()
+    let pigmentView = PigmentView()
+    let rimView = PhysicalLiquidGlassRimView()
 
-        var radius: CGFloat = 0 {
-            didSet { if radius != oldValue { needsLayout = true } }
-        }
-        var compact: Bool = false {
-            didSet { if compact != oldValue { needsLayout = true } }
-        }
-        var isDark: Bool = false {
-            didSet { if isDark != oldValue { needsLayout = true } }
-        }
-        var material: DotistPanelMaterial = .regular {
-            didSet { if material != oldValue { updateAppearance() } }
-        }
-        var groupColor: DotistGroupColor = .none {
-            didSet { if groupColor != oldValue { updateAppearance() } }
-        }
+    var radius: CGFloat = 0 { didSet { if radius != oldValue { needsLayout = true } } }
+    var compact: Bool = false { didSet { if compact != oldValue { needsLayout = true } } }
+    var isDark: Bool = false { didSet { if isDark != oldValue { needsLayout = true } } }
+    var transitioning: Bool = false { didSet { if transitioning != oldValue { updateAppearance() } } }
+    var material: DotistPanelMaterial = .regular { didSet { if material != oldValue { updateAppearance() } } }
+    var groupColor: DotistGroupColor = .none { didSet { if groupColor != oldValue { updateAppearance() } } }
 
-        private var lastMaskSize: CGSize = .zero
-        private var lastMaskRadius: CGFloat = -1
-        private var lastMaskCompact: Bool = false
-        private var lastMaskInset: CGFloat = -1
-        private var lastMaskFeather: CGFloat = -1
-        private var lastMaskScale: CGFloat = -1
+    private var lastMaskSize: CGSize = .zero
+    private var lastMaskRadius: CGFloat = -1
+    private var lastMaskCompact: Bool = false
+    private var lastMaskInset: CGFloat = -1
+    private var lastMaskFeather: CGFloat = -1
+    private var lastMaskScale: CGFloat = -1
 
-        private var effectiveRadius: CGFloat {
-            guard bounds.width > 0, bounds.height > 0 else { return max(0, radius) }
-            return min(max(0, radius), min(bounds.width, bounds.height) * 0.5)
-        }
+    private var effectiveRadius: CGFloat {
+        guard bounds.width > 0, bounds.height > 0 else { return max(0, radius) }
+        return min(max(0, radius), min(bounds.width, bounds.height) * 0.5)
+    }
 
-        private var currentBackingScale: CGFloat {
-            LiquidGlassOpticsRenderer.effectiveScale(
-                for: window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0
-            )
-        }
+    private var currentBackingScale: CGFloat {
+        LiquidGlassOpticsRenderer.effectiveScale(
+            for: window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0
+        )
+    }
 
-        override init(frame: NSRect) {
-            super.init(frame: frame)
-            wantsLayer = true
-            layer?.masksToBounds = false
-            pigmentView.layer?.masksToBounds = true
-            pigmentView.layer?.cornerCurve = .continuous
-            addSubview(glassView)
-            addSubview(pigmentView)
-        }
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+        layer?.masksToBounds = false
+        pigmentView.layer?.masksToBounds = true
+        pigmentView.layer?.cornerCurve = .continuous
+        addSubview(glassView)
+        addSubview(pigmentView)
+        addSubview(rimView)
+    }
 
-        required init?(coder: NSCoder) { nil }
+    required init?(coder: NSCoder) { nil }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    override func isAccessibilityElement() -> Bool { false }
 
-        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        lastMaskScale = -1
+        updateAppearance()
+    }
 
-        override func viewDidChangeBackingProperties() {
-            super.viewDidChangeBackingProperties()
-            lastMaskScale = -1
-            updateAppearance()
-        }
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        lastMaskScale = -1
+        needsLayout = true
+    }
 
-        override func viewDidMoveToWindow() {
-            super.viewDidMoveToWindow()
-            lastMaskScale = -1
-            needsLayout = true
-        }
+    private func syncCornerContainment() {
+        let r = effectiveRadius
+        if glassView.cornerRadius != r { glassView.cornerRadius = r }
+        if layer?.masksToBounds != false { layer?.masksToBounds = false }
+        if pigmentView.layer?.cornerRadius != r { pigmentView.layer?.cornerRadius = r }
+        if pigmentView.layer?.cornerCurve != .continuous { pigmentView.layer?.cornerCurve = .continuous }
+        if pigmentView.layer?.masksToBounds != true { pigmentView.layer?.masksToBounds = true }
+    }
 
-        private func syncCornerContainment() {
-            let r = effectiveRadius
-            if glassView.cornerRadius != r { glassView.cornerRadius = r }
-            // Leave HostView unclipped so WindowServer can render NSGlassEffectView's
-            // native 3D refractive rim inside the outer 2pt optical clearance, while
-            // pigmentView stays strictly clipped to the inner continuous silhouette.
-            if layer?.masksToBounds != false { layer?.masksToBounds = false }
-            if pigmentView.layer?.cornerRadius != r { pigmentView.layer?.cornerRadius = r }
-            if pigmentView.layer?.cornerCurve != .continuous { pigmentView.layer?.cornerCurve = .continuous }
-            if pigmentView.layer?.masksToBounds != true { pigmentView.layer?.masksToBounds = true }
-        }
+    private func updateInteriorMask(insetPt: CGFloat, featherPt: CGFloat) {
+        let size = bounds.size
+        guard size.width > 1, size.height > 1 else { return }
+        let scale = currentBackingScale
+        let r = effectiveRadius
+        let sizeChanged = abs(size.width - lastMaskSize.width) > 0.5 || abs(size.height - lastMaskSize.height) > 0.5
+        let geometryChanged = sizeChanged
+            || abs(r - lastMaskRadius) > 0.5
+            || compact != lastMaskCompact
+            || abs(insetPt - lastMaskInset) > 0.01
+            || abs(featherPt - lastMaskFeather) > 0.01
+            || abs(scale - lastMaskScale) > 0.01
+        guard geometryChanged else { return }
+        let mask = LiquidGlassOpticsRenderer.featheredInteriorMask(
+            size: size, cornerRadius: r, insetPt: insetPt, featherPt: featherPt, scale: scale
+        )
+        pigmentView.washLayer.contentsScale = scale
+        pigmentView.tintLayer.contentsScale = scale
+        pigmentView.washMaskLayer.contentsScale = scale
+        pigmentView.tintMaskLayer.contentsScale = scale
+        pigmentView.washMaskLayer.contents = mask
+        pigmentView.tintMaskLayer.contents = mask
+        lastMaskSize = size
+        lastMaskRadius = r
+        lastMaskCompact = compact
+        lastMaskInset = insetPt
+        lastMaskFeather = featherPt
+        lastMaskScale = scale
+    }
 
-        private func updateInteriorMask(insetPt: CGFloat, featherPt: CGFloat) {
-            let size = bounds.size
-            guard size.width > 1, size.height > 1 else { return }
-            let scale = currentBackingScale
-            let r = effectiveRadius
-            let sizeChanged = abs(size.width - lastMaskSize.width) > 0.5 || abs(size.height - lastMaskSize.height) > 0.5
-            let geometryChanged = sizeChanged
-                || abs(r - lastMaskRadius) > 0.5
-                || compact != lastMaskCompact
-                || abs(insetPt - lastMaskInset) > 0.01
-                || abs(featherPt - lastMaskFeather) > 0.01
-                || abs(scale - lastMaskScale) > 0.01
-            guard geometryChanged else { return }
-            let mask = LiquidGlassOpticsRenderer.featheredInteriorMask(
-                size: size, cornerRadius: r, insetPt: insetPt, featherPt: featherPt, scale: scale
-            )
-            pigmentView.washLayer.contentsScale = scale
-            pigmentView.tintLayer.contentsScale = scale
-            pigmentView.washMaskLayer.contentsScale = scale
-            pigmentView.tintMaskLayer.contentsScale = scale
-            pigmentView.washMaskLayer.contents = mask
-            pigmentView.tintMaskLayer.contents = mask
-            lastMaskSize = size
-            lastMaskRadius = r
-            lastMaskCompact = compact
-            lastMaskInset = insetPt
-            lastMaskFeather = featherPt
-            lastMaskScale = scale
-        }
-
-        override func layout() {
-            super.layout()
-            let size = bounds.size
-            guard size.width > 1, size.height > 1 else { return }
-
-            CATransaction.begin()
-            CATransaction.setDisableActions(true)
+    override func layout() {
+        super.layout()
+        let size = bounds.size
+        guard size.width > 1, size.height > 1 else { return }
+        DotistMotion.disableActions {
             glassView.frame = bounds
             pigmentView.frame = bounds
+            rimView.frame = bounds
             syncCornerContainment()
-            CATransaction.commit()
-            updateAppearance()
         }
+        updateAppearance()
+    }
 
-        func updateAppearance() {
-            CATransaction.begin()
-            CATransaction.setDisableActions(true)
+    func updateAppearance() {
+        let scheme: DotistColorScheme = isDark ? .dark : .light
+        let targetStyle: NSGlassEffectView.Style = material == .clear ? .clear : .regular
+        let materialTint = groupColor == .none ? nil : DotistTheme.tint(groupColor, scheme)
+
+        DotistMotion.disableActions {
             syncCornerContainment()
+            if glassView.style != targetStyle { glassView.style = targetStyle }
+            if glassView.tintColor != materialTint { glassView.tintColor = materialTint }
 
-            // Unified native `.clear` or `.regular` Liquid Glass across bubble,
-            // hover strip, and expanded panel without any manual wash veil.
             let profile = ExpandedGlassProfile.resolve(
                 material: material,
                 dark: isDark,
@@ -405,34 +268,218 @@ private struct NativeFloatingGlass: NSViewRepresentable {
             if profile.tintAlpha > 0 {
                 let featherPt: CGFloat = compact ? min(profile.maskFeatherPt, 6.0) : profile.maskFeatherPt
                 updateInteriorMask(insetPt: profile.maskInsetPt, featherPt: featherPt)
-                pigmentView.tintLayer.backgroundColor = NSColor(DotistTheme.swatch(groupColor)).withAlphaComponent(profile.tintAlpha).cgColor
+                pigmentView.tintLayer.backgroundColor = DotistTheme.swatch(groupColor)
+                    .withAlphaComponent(profile.tintAlpha).cgColor
             } else {
                 pigmentView.tintLayer.backgroundColor = NSColor.clear.cgColor
             }
-
-            CATransaction.commit()
         }
-    }
 
-    func makeNSView(context: Context) -> HostView {
-        let view = HostView(frame: .zero)
-        updateNSView(view, context: context)
-        return view
-    }
-
-    func updateNSView(_ view: HostView, context: Context) {
-        let targetStyle: NSGlassEffectView.Style = material == .clear ? .clear : .regular
-        if view.glassView.cornerRadius != cornerRadius { view.glassView.cornerRadius = cornerRadius }
-        if view.glassView.style != targetStyle { view.glassView.style = targetStyle }
-        let materialTint = color == .none ? nil : NSColor(DotistTheme.tint(color, scheme))
-        if view.glassView.tintColor != materialTint { view.glassView.tintColor = materialTint }
-
-        view.radius = cornerRadius
-        view.compact = compact
-        view.isDark = scheme == .dark
-        view.material = material
-        view.groupColor = color
-        view.updateAppearance()
+        rimView.cornerRadius = effectiveRadius
+        rimView.compact = compact
+        rimView.isDark = isDark
+        rimView.transitioning = transitioning
+        rimView.updateRim()
     }
 }
 
+/// Pure AppKit floating surface combining native Liquid Glass, accessibility solid fallback,
+/// optical insets, reveal clipping, and continuous-corner containment.
+final class FloatingSurfaceView: FlippedView {
+    var material: DotistPanelMaterial = .regular { didSet { if material != oldValue { syncAll() } } }
+    var compact: Bool = false { didSet { if compact != oldValue { syncAll() } } }
+    var transitioning: Bool = false { didSet { if transitioning != oldValue { syncAll() } } }
+    var onRight: Bool = true { didSet { if onRight != oldValue { syncAll() } } }
+    var reveal: CGFloat = 0 { didSet { if abs(reveal - oldValue) > 0.0001 { needsLayout = true; updateLayoutAndClip() } } }
+    var groupColor: DotistGroupColor = .none { didSet { if groupColor != oldValue { syncAll() } } }
+    var baseWidth: CGFloat = 48 { didSet { if baseWidth != oldValue { needsLayout = true; updateLayoutAndClip() } } }
+    var frameInsets: DotistEdgeInsets? = nil { didSet { if frameInsets != oldValue { needsLayout = true; updateLayoutAndClip() } } }
+    var reduceTransparencyOverride: Bool? = nil { didSet { syncAll() } }
+    var increasedContrastOverride: Bool? = nil { didSet { syncAll() } }
+    var schemeOverride: DotistColorScheme? = nil { didSet { syncAll() } }
+    #if DEBUG
+    var debugParameters: GlassDebugParameters? = nil { didSet { syncAll() } }
+    #endif
+
+    let glassHost = NativeFloatingGlassHostView()
+    #if DEBUG
+    private var debugView: GlassDebugOpticalSurfaceView?
+    #endif
+    private let solidLayer = CALayer()
+    private let solidTintLayer = CALayer()
+    private let silhouetteMaskLayer = CAShapeLayer()
+    private var workspaceObserver: NSObjectProtocol?
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layer?.masksToBounds = true
+        layer?.mask = silhouetteMaskLayer
+
+        solidLayer.cornerCurve = .continuous
+        solidTintLayer.cornerCurve = .continuous
+        layer?.addSublayer(solidLayer)
+        layer?.addSublayer(solidTintLayer)
+        addSubview(glassHost)
+
+        workspaceObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.syncAll() }
+        }
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    deinit {
+        if let workspaceObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(workspaceObserver)
+        }
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    override func isAccessibilityElement() -> Bool { false }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        syncAll()
+    }
+
+    override func layout() {
+        super.layout()
+        updateLayoutAndClip()
+    }
+
+    func syncAll() {
+        updateLayoutAndClip()
+    }
+
+    private func updateLayoutAndClip() {
+        let size = bounds.size
+        guard size.width > 0, size.height > 0 else { return }
+
+        let reduceTransparency = reduceTransparencyOverride ?? NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
+        let increasedContrast = increasedContrastOverride ?? DotistDesign.increasedContrast(effectiveAppearance)
+        let solid = reduceTransparency || increasedContrast
+        let scheme = schemeOverride ?? DotistColorScheme.from(effectiveAppearance)
+        let appearance = schemeOverride?.nsAppearance ?? effectiveAppearance
+
+        let outerInsets = FloatingSurface.opticalInsets(
+            compact: compact,
+            reduceTransparency: reduceTransparency,
+            increasedContrast: increasedContrast,
+            frameInsets: frameInsets
+        )
+        let innerClearance: CGFloat = (!solid && !compact) ? FloatingSurface.expandedOpticalClearance : 0
+        let totalTop = outerInsets.top + innerClearance
+        let totalLeading = outerInsets.leading + innerClearance
+        let totalBottom = outerInsets.bottom + innerClearance
+        let totalTrailing = outerInsets.trailing + innerClearance
+
+        let surfaceWidth = compact && !transitioning
+            ? baseWidth + (size.width - baseWidth) * min(1, max(0, reveal))
+            : size.width
+        let surfaceRect = CGRect(
+            x: onRight ? size.width - surfaceWidth : 0,
+            y: 0,
+            width: surfaceWidth,
+            height: size.height
+        )
+        let glassRect = CGRect(
+            x: surfaceRect.minX + totalLeading,
+            y: surfaceRect.minY + totalTop,
+            width: max(0, surfaceRect.width - totalLeading - totalTrailing),
+            height: max(0, surfaceRect.height - totalTop - totalBottom)
+        )
+        let radius = FloatingSurface.glassCornerRadius(
+            for: surfaceRect.size,
+            compact: compact,
+            transitioning: transitioning,
+            solid: solid
+        )
+
+        #if DEBUG
+        let shape = FloatingPanelShape(
+            compact: compact,
+            transitioning: transitioning,
+            onRight: onRight,
+            reveal: reveal,
+            base: baseWidth,
+            debug: !solid ? debugParameters : nil
+        )
+        #else
+        let shape = FloatingPanelShape(
+            compact: compact,
+            transitioning: transitioning,
+            onRight: onRight,
+            reveal: reveal,
+            base: baseWidth
+        )
+        #endif
+
+        DotistMotion.disableActions {
+            silhouetteMaskLayer.frame = bounds
+            silhouetteMaskLayer.path = shape.cgPath(in: bounds)
+
+            if solid {
+                glassHost.isHidden = true
+                #if DEBUG
+                debugView?.isHidden = true
+                #endif
+                solidLayer.isHidden = false
+                solidTintLayer.isHidden = false
+                solidLayer.frame = surfaceRect
+                solidTintLayer.frame = surfaceRect
+                solidLayer.cornerRadius = radius
+                solidTintLayer.cornerRadius = radius
+                solidLayer.backgroundColor = DotistDesign.resolve(DotistDesign.paper, in: appearance)
+                solidTintLayer.backgroundColor = groupColor == .none
+                    ? NSColor.clear.cgColor
+                    : DotistDesign.resolve(DotistTheme.swatch(groupColor).withAlphaComponent(GlassTintMaterial.accessibilityTint), in: appearance)
+            } else {
+                solidLayer.isHidden = true
+                solidTintLayer.isHidden = true
+                #if DEBUG
+                if compact, let debugParameters {
+                    glassHost.isHidden = true
+                    let dbg = debugView ?? {
+                        let v = GlassDebugOpticalSurfaceView(frame: glassRect)
+                        addSubview(v)
+                        debugView = v
+                        return v
+                    }()
+                    dbg.isHidden = false
+                    dbg.frame = glassRect
+                    dbg.parameters = debugParameters
+                    dbg.groupColor = groupColor
+                    dbg.scheme = scheme
+                    dbg.updateAppearance()
+                } else {
+                    debugView?.isHidden = true
+                    glassHost.isHidden = false
+                    glassHost.frame = glassRect
+                    glassHost.radius = radius
+                    glassHost.compact = compact
+                    glassHost.isDark = scheme == .dark
+                    glassHost.transitioning = transitioning
+                    glassHost.material = material
+                    glassHost.groupColor = groupColor
+                    glassHost.updateAppearance()
+                }
+                #else
+                glassHost.isHidden = false
+                glassHost.frame = glassRect
+                glassHost.radius = radius
+                glassHost.compact = compact
+                glassHost.isDark = scheme == .dark
+                glassHost.transitioning = transitioning
+                glassHost.material = material
+                glassHost.groupColor = groupColor
+                glassHost.updateAppearance()
+                #endif
+            }
+        }
+    }
+}

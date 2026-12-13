@@ -1,7 +1,6 @@
 import AppKit
 import CoreText
 import DotistCore
-import SwiftUI
 
 /// One source for the strip's task, metadata, count and measured width. Group identity
 /// is an ID, never a display name (names can be empty, duplicated or renamed).

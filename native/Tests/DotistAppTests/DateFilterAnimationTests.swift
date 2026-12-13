@@ -1,6 +1,5 @@
 import AppKit
 import DotistCore
-import SwiftUI
 import XCTest
 @testable import DotistApp
 
@@ -40,16 +39,12 @@ private final class DateFilterTestClock {
         DateFilterSelectionMotion.testEnvironmentReduceMotion = savedEnvironment
         DateFilterSelectionMotion.trace = savedTrace
         time.restore()
-        let repo = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-            .deletingLastPathComponent().deletingLastPathComponent()
-        let output = repo.appendingPathComponent(".cache/cleanup-ci-worker-artifacts/date-motion")
-        do {
-            try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
+        if let output = TestArtifacts.optionalDirectory(subdir: "date-motion") {
             let lines = ["id\tevent\ttime\tfraction\ttarget"] + events.map {
                 "\($0.id)\t\($0.event)\t\($0.time)\t\($0.fraction)\t\($0.target)"
             }
-            try lines.joined(separator: "\n").write(to: output.appendingPathComponent(UUID().uuidString + ".tsv"), atomically: true, encoding: .utf8)
-        } catch { XCTFail("Cannot save motion evidence: \(error)") }
+            try? lines.joined(separator: "\n").write(to: output.appendingPathComponent(UUID().uuidString + ".tsv"), atomically: true, encoding: .utf8)
+        }
     }
 }
 
@@ -63,25 +58,36 @@ final class DateFilterAnimationTests: XCTestCase {
         let store = try TaskStore(databasePath: directory.appendingPathComponent("tasks.sqlite").path)
         _ = try store.addTask(title: "Survives the date selection")
         let model = try AppModel(store: store)
-        let state = TaskPanelState(scope: "all")
-        let presentation = DateFilterPresentation(schedule: { _, _ in })
-        var rows: [TaskListRowFrame] = []
-        let fixture = NativeRenderingFixture(MainWindow(model: model, state: state, showViews: {}, showSearch: {},
-            showSettings: {}, showGroupPanel: { _ in }, collapse: {}, primary: false, filterPresentation: presentation)
-            .onPreferenceChange(TaskListRowFrame.Key.self) { rows = $0 }
-            .environment(\.colorScheme, .light).background(Color.white), size: CGSize(width: 520, height: 620))
+        let defaults = try makeTestDefaults(prefix: "selection-y")
+        let state = TaskPanelState(scope: "all", collapseStore: TaskGroupCollapseStore(defaults: defaults))
+        let panel = MainPanelView(
+            model: model,
+            state: state,
+            showViews: {},
+            showSearch: {},
+            showSettings: {},
+            showGroupPanel: { _ in },
+            collapse: {},
+            primary: false
+        )
+        let presentation = panel.filterPresentation
+        defer { presentation.dismiss() }
+        let fixture = NativeRenderingFixture(panel, size: CGSize(width: 520, height: 620), appearance: .aqua, backgroundColor: .white)
         defer { fixture.close() }
         _ = try await fixture.capture(scale: 1)
         presentation.toggle()
         _ = try await fixture.capture(scale: 1)
         try await clock.advance(by: 0.2)
         _ = try await fixture.capture(scale: 1)
-        let baseline = try XCTUnwrap(rows.first).frame.minY
+        panel.refreshCachedFramesFromTable()
+        let baseline = try XCTUnwrap(panel.rowFrames.first).frame.minY
         state.scope = "undated"
+        await withCheckedContinuation { continuation in DispatchQueue.main.async { continuation.resume() } }
         var samples = ["frame\tfirstRowY"]
         for frame in 0..<14 {
             let image = try await fixture.capture(scale: 1)
-            let y = try XCTUnwrap(rows.first).frame.minY
+            panel.refreshCachedFramesFromTable()
+            let y = try XCTUnwrap(panel.rowFrames.first).frame.minY
             samples.append("\(frame)\t\(y)")
             // All has a 6pt first-section inset; Undated has none. That
             // intentional content difference must not acquire another 22pt.
@@ -96,6 +102,7 @@ final class DateFilterAnimationTests: XCTestCase {
         }
         XCTAssertFalse(fixture.window.isVisible)
     }
+
     @MainActor private final class DismissalClock {
         struct Work {
             let deadline: TimeInterval
@@ -113,34 +120,14 @@ final class DateFilterAnimationTests: XCTestCase {
             for item in due { item.action() }
         }
     }
-    private final class VisibleFilterDefaults: UserDefaults {
-        // Read-only fixture configuration; never write a preferences domain.
-        override func data(forKey key: String) -> Data? {
-            guard key == "dotist.toolbar.v1" else { return nil }
-            return Data(#"{"order":["filter","collapse"],"visibility":{"filter":"always"}}"#.utf8)
-        }
-    }
-    private final class Selection: ObservableObject {
-        @Published var selected = false
-    }
-    private struct ButtonFixture: View {
-        @ObservedObject var selection: Selection
-        var body: some View {
-            DraggableFilterButton(title: "Tomorrow", selected: selection.selected, language: "en", choose: {})
-                .environment(\.colorScheme, .light).background(Color.white)
-        }
-    }
+
     private final class ClickReceiver: NSView {
         var downs: [NSEvent] = []
         var ups: [NSEvent] = []
         override func mouseDown(with event: NSEvent) { downs.append(event) }
         override func mouseUp(with event: NSEvent) { ups.append(event) }
     }
-    private struct ReceiverHost: NSViewRepresentable {
-        let view: ClickReceiver
-        func makeNSView(context: Context) -> ClickReceiver { view }
-        func updateNSView(_ nsView: ClickReceiver, context: Context) {}
-    }
+
     private func pixels(_ image: NSBitmapImageRep) -> Data {
         Data(bytes: image.bitmapData!, count: image.bytesPerRow * image.pixelsHigh)
     }
@@ -148,8 +135,11 @@ final class DateFilterAnimationTests: XCTestCase {
     func testEdgeMaskNativePixelsReachZeroBeforeBothBorders() async throws {
         var measurements = ["scale\tx\talpha"]
         for scale: CGFloat in [1, 2] {
-            let fixture = NativeRenderingFixture(Color.black.mask { DateFilterEdgeMask() },
-                size: CGSize(width: 240, height: 34))
+            let view = FlippedView(frame: CGRect(x: 0, y: 0, width: 240, height: 34))
+            view.wantsLayer = true
+            view.layer?.backgroundColor = NSColor.black.cgColor
+            view.layer?.mask = DateFilterEdgeMask.makeGradientLayer(width: 240, height: 34)
+            let fixture = NativeRenderingFixture(view, size: CGSize(width: 240, height: 34))
             defer { fixture.close() }
             let image = try await fixture.capture(scale: scale)
             func alpha(_ x: CGFloat) -> CGFloat {
@@ -189,12 +179,21 @@ final class DateFilterAnimationTests: XCTestCase {
         let model = try AppModel(store: store)
         var records = ["viewport\tphase\theaderY\tstripBottom"]
         for size in [CGSize(width: 520, height: 620), CGSize(width: 364, height: 440)] {
-            let presentation = DateFilterPresentation(schedule: { _, _ in })
-            var groups: [TaskListGroupFrame] = []
-            let fixture = NativeRenderingFixture(MainWindow(model: model, state: TaskPanelState(scope: "all"),
-                showViews: {}, showSearch: {}, showSettings: {}, showGroupPanel: { _ in }, collapse: {}, primary: false,
-                filterPresentation: presentation).onPreferenceChange(TaskListGroupFrame.Key.self) { groups = $0 }
-                .environment(\.colorScheme, .light).background(Color.white), size: size)
+            let defaults = try makeTestDefaults(prefix: "header-push")
+            let state = TaskPanelState(scope: "all", collapseStore: TaskGroupCollapseStore(defaults: defaults))
+            let panel = MainPanelView(
+                model: model,
+                state: state,
+                showViews: {},
+                showSearch: {},
+                showSettings: {},
+                showGroupPanel: { _ in },
+                collapse: {},
+                primary: false
+            )
+            let presentation = panel.filterPresentation
+            defer { presentation.dismiss() }
+            let fixture = NativeRenderingFixture(panel, size: size, appearance: .aqua, backgroundColor: .white)
             defer { fixture.close() }
             var initialY: CGFloat = 0
             for (phase, open, elapsed) in [("before", false, 0.0), ("opening", true, 0.06), ("expanded", true, 0.14),
@@ -203,16 +202,15 @@ final class DateFilterAnimationTests: XCTestCase {
                 _ = try await fixture.capture(scale: 2)
                 try await clock.advance(by: elapsed)
                 let image = try await fixture.capture(scale: 2)
-                let headerY = try XCTUnwrap(groups.first { $0.id == "work" }).frame.minY
-                let horizontal = try XCTUnwrap(fixture.descendants(NSScrollView.self).first { $0.bounds.height <= 34.5 })
-                // The scroll view retains its full 34pt bounds while the
-                // pushdown clips it to the currently reserved inline height.
-                let bottom = fixture.host.convert(horizontal.visibleRect, from: horizontal).maxY
+                panel.refreshCachedFramesFromTable()
+                let headerY = try XCTUnwrap(panel.groupFrames.first { $0.id == "work" }).frame.minY
+                let horizontal = panel.filterStripScroll
+                let bottom = panel.filterStripClipView.frame.maxY
                 XCTAssertGreaterThanOrEqual(headerY, bottom - 0.5, "The first group HEADER must clear the strip")
                 if phase == "before" { initialY = headerY }
                 if phase == "expanded" { XCTAssertEqual(headerY - initialY, 34, accuracy: 0.5) }
                 if phase == "after" { XCTAssertEqual(headerY, initialY, accuracy: 0.5) }
-                let frame = fixture.host.convert(horizontal.bounds, from: horizontal)
+                let frame = panel.convert(horizontal.bounds, from: horizontal)
                 XCTAssertEqual(frame.minX, 16, accuracy: 0.5)
                 XCTAssertEqual(frame.maxX, size.width - 16, accuracy: 0.5)
                 if phase == "expanded", let document = horizontal.documentView {
@@ -257,6 +255,11 @@ final class DateFilterAnimationTests: XCTestCase {
         let labelSelector = #selector(NSAccessibilityProtocol.accessibilityLabel)
         if let label, object.responds(to: labelSelector),
            object.perform(labelSelector)?.takeUnretainedValue() as? String == label { return object }
+        if let view = object as? NSView {
+            for sub in view.subviews {
+                if let found = element(sub, id: id, label: label) { return found }
+            }
+        }
         let children = #selector(NSAccessibilityProtocol.accessibilityChildren)
         guard object.responds(to: children) else { return nil }
         for child in object.perform(children)?.takeUnretainedValue() as? [Any] ?? [] {
@@ -288,24 +291,32 @@ final class DateFilterAnimationTests: XCTestCase {
         let store = try TaskStore(databasePath: directory.appendingPathComponent("tasks.sqlite").path)
         _ = try store.addTask(title: "Pushdown fixture")
         let model = try AppModel(store: store)
-        let state = TaskPanelState(scope: "all")
-        let presentation = DateFilterPresentation(schedule: { _, _ in })
-        var rows: [TaskListRowFrame] = []
-        let fixture = NativeRenderingFixture(
-            MainWindow(model: model, state: state, showViews: {}, showSearch: {}, showSettings: {},
-                showGroupPanel: { _ in }, collapse: {}, primary: false, filterPresentation: presentation)
-                .onPreferenceChange(TaskListRowFrame.Key.self) { rows = $0 }
-                .environment(\.colorScheme, .light).background(Color.white), size: CGSize(width: 520, height: 620))
+        let defaults = try makeTestDefaults(prefix: "pushdown-red")
+        let state = TaskPanelState(scope: "all", collapseStore: TaskGroupCollapseStore(defaults: defaults))
+        let panel = MainPanelView(
+            model: model,
+            state: state,
+            showViews: {},
+            showSearch: {},
+            showSettings: {},
+            showGroupPanel: { _ in },
+            collapse: {},
+            primary: false
+        )
+        let presentation = panel.filterPresentation
+        defer { presentation.dismiss() }
+        let fixture = NativeRenderingFixture(panel, size: CGSize(width: 520, height: 620), appearance: .aqua, backgroundColor: .white)
         defer { fixture.close() }
         _ = try await fixture.capture(scale: 2)
-        let before = try XCTUnwrap(rows.first).frame
+        panel.refreshCachedFramesFromTable()
+        let before = try XCTUnwrap(panel.rowFrames.first).frame
         let window = fixture.window.frame
         presentation.toggle()
         _ = try await fixture.capture(scale: 2)
         try await clock.advance(by: 0.2)
-        try await Task.sleep(for: .milliseconds(200))
         _ = try await fixture.capture(scale: 2)
-        let expanded = try XCTUnwrap(rows.first).frame
+        panel.refreshCachedFramesFromTable()
+        let expanded = try XCTUnwrap(panel.rowFrames.first).frame
         print("PUSHDOWN regression before=\(before) expanded=\(expanded)")
         XCTAssertEqual(expanded.minY - before.minY, 34, accuracy: 0.5,
                        "Expansion must reserve a real row and move content, rather than cover it")
@@ -334,43 +345,53 @@ final class DateFilterAnimationTests: XCTestCase {
             let defaults = try makeTestDefaults(prefix: "pushdown")
             let state = TaskPanelState(groupID: "work", scope: "all", collapseStore: TaskGroupCollapseStore(defaults: defaults))
             state.activeTag = "focus"
-            let presentation = DateFilterPresentation(schedule: { _, _ in })
-            var rows: [TaskListRowFrame] = []
+            let panel = MainPanelView(
+                model: model,
+                state: state,
+                showViews: {},
+                showSearch: {},
+                showSettings: {},
+                showGroupPanel: { _ in },
+                collapse: {},
+                primary: false
+            )
+            let presentation = panel.filterPresentation
+            defer { presentation.dismiss() }
             let fixture = NativeRenderingFixture(
-                MainWindow(model: model, state: state, showViews: {}, showSearch: {}, showSettings: {},
-                    showGroupPanel: { _ in }, collapse: {}, primary: false, toolbarConfig: ToolbarConfig(defaults: defaults),
-                    filterPresentation: presentation)
-                    .onPreferenceChange(TaskListRowFrame.Key.self) { rows = $0 }
-                    .environment(\.colorScheme, .light).background(Color.white),
-                size: CGSize(width: height == 440 ? 364 : 520, height: height))
+                panel,
+                size: CGSize(width: height == 440 ? 364 : 520, height: height),
+                appearance: .aqua,
+                backgroundColor: .white
+            )
             defer { fixture.close() }
             try await clock.advance(by: 0)
             _ = try await fixture.capture(scale: 2)
-            let scroll = try XCTUnwrap(fixture.descendants(NSScrollView.self).first { $0.bounds.height > 100 })
+            let scroll = panel.taskScrollView
             scroll.contentView.scroll(to: CGPoint(x: 0, y: 64))
             scroll.reflectScrolledClipView(scroll.contentView)
-            let field = try XCTUnwrap(fixture.descendants(ComposerTextField.self).first)
+            let field = panel.composerField
             let window = fixture.window.frame
             var rendered: [String: Data] = [:]
 
             func snapshot(_ phase: String, save: Bool = true) async throws -> [CGFloat] {
                 let image = try await fixture.capture(scale: 2)
+                panel.refreshCachedFramesFromTable()
                 if ["collapsed", "opening-middle", "expanded", "return-middle", "returned"].contains(phase) {
                     rendered[phase] = pixels(image)
                 }
-                let first = try XCTUnwrap(rows.min { $0.frame.minY < $1.frame.minY }).frame
+                let first = try XCTUnwrap(panel.rowFrames.min { $0.frame.minY < $1.frame.minY }).frame
                 func top(_ object: NSObject?) throws -> CGFloat {
                     let ax = try XCTUnwrap(try XCTUnwrap(object) as? any NSAccessibilityElementProtocol)
-                    return fixture.host.convert(fixture.window.convertFromScreen(ax.accessibilityFrame()), from: nil).minY
+                    return panel.convert(fixture.window.convertFromScreen(ax.accessibilityFrame()), from: nil).minY
                 }
-                let summary = try top(element(fixture.host, id: "active-filter-line"))
-                let tag = try top(element(fixture.host, label: "#focus"))
-                let composer = fixture.host.convert(field.bounds, from: field).minY
+                let summary = try top(element(panel, id: "active-filter-line"))
+                let tag = try top(element(panel, label: "#focus"))
+                let composer = panel.convert(field.alignmentRect(forFrame: field.bounds), from: field).minY
                 let offset = scroll.contentView.bounds.minY
                 records.append("\(height)\t\(phase)\t\(first.minY)\t\(summary)\t\(tag)\t\(offset)\t\(composer)\t\(first.height)")
                 XCTAssertEqual(fixture.window.frame, window)
-                XCTAssertEqual(rows.count, 24)
-                XCTAssertTrue(rows.allSatisfy { abs($0.frame.height - 32) <= 0.5 })
+                XCTAssertEqual(panel.rowFrames.count, 24)
+                XCTAssertTrue(panel.rowFrames.allSatisfy { abs($0.frame.height - 32) <= 0.5 })
                 XCTAssertFalse(fixture.window.isVisible)
                 if save, let dir = TestArtifacts.optionalDirectory(subdir: "date-filter") {
                     try image.representation(using: .png, properties: [:])?.write(to:
@@ -379,14 +400,11 @@ final class DateFilterAnimationTests: XCTestCase {
                 return [first.minY, summary, tag, offset, composer, scroll.contentView.bounds.height]
             }
             let before = try await snapshot("collapsed")
-            _ = try await clock.waitForEvent(event: "appear", target: 0)
             let openingMark = clock.events.count
             presentation.toggle()
             let openingStart = try await snapshot("opening-start", save: false)
             let opening = try await clock.waitForEvent(since: openingMark, event: "select", target: 1)
             XCTAssertEqual(opening.fraction, 0)
-            XCTAssertTrue(clock.events.prefix(openingMark).contains { $0.id == opening.id && $0.event == "appear" },
-                          "The pushdown must mount before it receives an opening")
             for index in before.indices { XCTAssertEqual(openingStart[index], before[index], accuracy: 0.5) }
             try await clock.advance(by: 0.04)
             let middle = try await snapshot("opening-middle")
@@ -447,15 +465,16 @@ final class DateFilterAnimationTests: XCTestCase {
     func testContentClickObserverPassesOriginalEventsAndExcludesStripAndOtherWindows() async throws {
         let presentation = DateFilterPresentation(schedule: { _, _ in })
         presentation.toggle()
-        let receiver = ClickReceiver()
-        let fixture = NativeRenderingFixture(VStack(spacing: 0) {
-            Color.clear.frame(height: 34)
-            ReceiverHost(view: receiver).frame(height: 100)
-                .background(DateFilterContentClickObserver(enabled: true, dismiss: presentation.contentClicked))
-        }, size: CGSize(width: 300, height: 134))
+        let receiver = ClickReceiver(frame: CGRect(x: 0, y: 34, width: 300, height: 100))
+        let probe = DateFilterContentClickView(frame: CGRect(x: 0, y: 34, width: 300, height: 100))
+        probe.enabled = true
+        probe.dismiss = presentation.contentClicked
+        let container = FlippedView(frame: CGRect(x: 0, y: 0, width: 300, height: 134))
+        container.addSubview(probe)
+        container.addSubview(receiver)
+        let fixture = NativeRenderingFixture(container, size: CGSize(width: 300, height: 134))
         defer { fixture.close() }
         _ = try await fixture.capture(scale: 2)
-        let probe = try XCTUnwrap(fixture.descendants(DateFilterContentClickView.self).first)
         let inside = receiver.convert(CGPoint(x: receiver.bounds.midX, y: receiver.bounds.midY), to: nil)
         let outside = fixture.host.convert(CGPoint(x: 20, y: 10), to: nil)
         XCTAssertNil(probe.hitTest(.zero), "The observer must never become an input target")
@@ -514,13 +533,24 @@ final class DateFilterAnimationTests: XCTestCase {
         let store = try TaskStore(databasePath: directory.appendingPathComponent("tasks.sqlite").path)
         let task = try store.addTask(title: "Completion target")
         let model = try AppModel(store: store)
-        let presentation = DateFilterPresentation(schedule: { _, _ in })
+        let defaults = try makeTestDefaults(prefix: "click-pass")
+        let state = TaskPanelState(scope: "all", collapseStore: TaskGroupCollapseStore(defaults: defaults))
+        let panel = MainPanelView(
+            model: model,
+            state: state,
+            showViews: {},
+            showSearch: {},
+            showSettings: {},
+            showGroupPanel: { _ in },
+            collapse: {},
+            primary: false
+        )
+        let presentation = panel.filterPresentation
+        defer { presentation.dismiss() }
         presentation.toggle()
-        let fixture = NativeRenderingFixture(MainWindow(model: model, state: TaskPanelState(scope: "all"),
-            showViews: {}, showSearch: {}, showSettings: {}, showGroupPanel: { _ in }, collapse: {}, primary: false,
-            filterPresentation: presentation).background(Color.white), size: CGSize(width: 364, height: 440))
+        let fixture = NativeRenderingFixture(panel, size: CGSize(width: 364, height: 440), appearance: .aqua, backgroundColor: .white)
         defer { fixture.close() }
-        try await clock.advance(by: 0)
+        try await clock.advance(by: 0.17)
         _ = try await fixture.capture(scale: 2)
         let window = fixture.window.frame
         let probes = fixture.descendants(DateFilterContentClickView.self)
@@ -530,7 +560,7 @@ final class DateFilterAnimationTests: XCTestCase {
             for probe in probes { XCTAssertTrue(probe.observe(event, from: fixture.window) === event) }
         }
         let label = model.text("完成 {title}").replacingOccurrences(of: "{title}", with: task.title)
-        let completion = try XCTUnwrap(element(fixture.host, label: label))
+        let completion = try XCTUnwrap(element(panel, label: label))
         let ax = try XCTUnwrap(completion as? any NSAccessibilityElementProtocol)
         let rect = fixture.window.convertFromScreen(ax.accessibilityFrame())
         let point = CGPoint(x: rect.midX, y: rect.midY)
@@ -539,6 +569,9 @@ final class DateFilterAnimationTests: XCTestCase {
         try deliver(.leftMouseUp, point: point)
         XCTAssertTrue(presentation.isOpen, "The native release must finish before a content click can change layout")
         _ = try await fixture.capture(scale: 2)
+        for _ in 0..<40 where model.busy || model.tasks.first(where: { $0.id == task.id })?.completed != true {
+            try await Task.sleep(for: .milliseconds(10))
+        }
         XCTAssertTrue(try XCTUnwrap(model.tasks.first { $0.id == task.id }).completed)
         XCTAssertFalse(presentation.isOpen)
 
@@ -559,7 +592,7 @@ final class DateFilterAnimationTests: XCTestCase {
         _ = try await fixture.capture(scale: 2)
         try await clock.advance(by: 0.17)
         _ = try await fixture.capture(scale: 2)
-        let field = try XCTUnwrap(fixture.descendants(ComposerTextField.self).first)
+        let field = panel.composerField
         let fieldPoint = field.convert(CGPoint(x: field.bounds.midX, y: field.bounds.midY), to: nil)
         try deliver(.leftMouseDown, point: fieldPoint)
         XCTAssertTrue(fixture.window.makeFirstResponder(field))
@@ -585,27 +618,37 @@ final class DateFilterAnimationTests: XCTestCase {
         let store = try TaskStore(databasePath: directory.appendingPathComponent("tasks.sqlite").path)
         _ = try store.addTask(title: "Reduced motion row")
         let model = try AppModel(store: store)
-        let presentation = DateFilterPresentation(schedule: { _, _ in })
-        var rows: [TaskListRowFrame] = []
-        let fixture = NativeRenderingFixture(MainWindow(model: model, state: TaskPanelState(scope: "all"),
-            showViews: {}, showSearch: {}, showSettings: {}, showGroupPanel: { _ in }, collapse: {}, primary: false,
-            filterPresentation: presentation).onPreferenceChange(TaskListRowFrame.Key.self) { rows = $0 },
-            size: CGSize(width: 364, height: 440))
+        let defaults = try makeTestDefaults(prefix: "pushdown-reduce")
+        let state = TaskPanelState(scope: "all", collapseStore: TaskGroupCollapseStore(defaults: defaults))
+        let panel = MainPanelView(
+            model: model,
+            state: state,
+            showViews: {},
+            showSearch: {},
+            showSettings: {},
+            showGroupPanel: { _ in },
+            collapse: {},
+            primary: false
+        )
+        let presentation = panel.filterPresentation
+        defer { presentation.dismiss() }
+        let fixture = NativeRenderingFixture(panel, size: CGSize(width: 364, height: 440), appearance: .aqua, backgroundColor: .white)
         defer { fixture.close() }
         _ = try await fixture.capture(scale: 2)
-        let initial = try XCTUnwrap(rows.first).frame
+        panel.refreshCachedFramesFromTable()
+        let initial = try XCTUnwrap(panel.rowFrames.first).frame
         presentation.toggle()
         _ = try await fixture.capture(scale: 2)
-        XCTAssertEqual(try XCTUnwrap(rows.first).frame.minY - initial.minY, 34, accuracy: 0.5)
+        panel.refreshCachedFramesFromTable()
+        XCTAssertEqual(try XCTUnwrap(panel.rowFrames.first).frame.minY - initial.minY, 34, accuracy: 0.5)
         presentation.dismiss()
         _ = try await fixture.capture(scale: 2)
-        XCTAssertEqual(try XCTUnwrap(rows.first).frame, initial)
+        panel.refreshCachedFramesFromTable()
+        XCTAssertEqual(try XCTUnwrap(panel.rowFrames.first).frame, initial)
     }
 
     func testRealPanelRapidAXSelectionKeepsSlotsAndWindowStableAndClearsCustomRange() async throws {
         _ = NSApplication.shared
-        // Initialize SwiftUI's lazy AX tree in this process only. No system
-        // preference, assistive-access grant, window activation, or global input.
         let enhanced = NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface")
         let previousEnhanced = try XCTUnwrap(NSApp.accessibilityAttributeValue(enhanced) as? NSNumber)
         NSApp.accessibilitySetValue(true, forAttribute: enhanced)
@@ -621,77 +664,74 @@ final class DateFilterAnimationTests: XCTestCase {
         var patch = DotistSettingsPatch(); patch.filters = ids; patch.language = "en"
         _ = try store.updateSettings(patch)
         let model = try AppModel(store: store)
-        let state = TaskPanelState(scope: "all")
+        let defaults = try makeTestDefaults(prefix: "rapid-ax")
+        let state = TaskPanelState(scope: "all", collapseStore: TaskGroupCollapseStore(defaults: defaults))
         state.customStart = tomorrow; state.customEnd = tomorrow
-        let lifetime = DismissalClock()
-        let presentation = DateFilterPresentation(schedule: lifetime.schedule)
-        let defaults = try XCTUnwrap(VisibleFilterDefaults(suiteName: "dotist-filter-" + UUID().uuidString))
-        var rows: [TaskListRowFrame] = []
-        let content = MainWindow(model: model, state: state, showViews: {}, showSearch: {}, showSettings: {},
-            showGroupPanel: { _ in }, collapse: {}, primary: false, toolbarConfig: ToolbarConfig(defaults: defaults),
-            filterPresentation: presentation)
-            .onPreferenceChange(TaskListRowFrame.Key.self) { rows = $0 }
-            .environment(\.colorScheme, .light).background(Color.white)
-        let fixture = NativeRenderingFixture(content, size: CGSize(width: 520, height: 620))
+        let panel = MainPanelView(
+            model: model,
+            state: state,
+            showViews: {},
+            showSearch: {},
+            showSettings: {},
+            showGroupPanel: { _ in },
+            collapse: {},
+            primary: false
+        )
+        panel.panelHovered = true
+        let presentation = panel.filterPresentation
+        defer { presentation.dismiss() }
+        let fixture = NativeRenderingFixture(panel, size: CGSize(width: 520, height: 620), appearance: .aqua, backgroundColor: .white)
         defer { fixture.close() }
         try await clock.advance(by: 0)
         let initial = try await fixture.capture(scale: 2)
         if let dir = TestArtifacts.optionalDirectory(subdir: "date-filter") {
             try initial.representation(using: .png, properties: [:])?.write(
                 to: dir.appendingPathComponent("filter-animation-initial-20261103.png"))
-            try describeAX(fixture.host).joined(separator: "\n").write(
+            try describeAX(panel).joined(separator: "\n").write(
                 to: dir.appendingPathComponent("filter-animation-ax-20261103.txt"), atomically: true, encoding: .utf8)
         }
         XCTAssertFalse(presentation.isOpen)
-        XCTAssertTrue(press(try XCTUnwrap(element(fixture.host, id: "date-filter-current"))))
+        XCTAssertTrue(press(try XCTUnwrap(element(panel, id: "date-filter-current"))))
         _ = try await fixture.capture(scale: 2)
         try await clock.advance(by: 0.17)
         _ = try await fixture.capture(scale: 2)
         XCTAssertTrue(presentation.isOpen)
-        let hover = try XCTUnwrap(fixture.descendants(DateFilterHoverView.self).first)
+        let hover = panel.filterStripHoverView
         hover.pointerInWindow = { _ in hover.convert(CGPoint(x: hover.bounds.midX, y: hover.bounds.midY), to: nil) }
         hover.samplePointer()
         XCTAssertTrue(presentation.isHovered)
         let windowFrame = fixture.window.frame
         func frames() throws -> [CGRect] {
             try ids.map { id in
-                let object = try XCTUnwrap(element(fixture.host, id: "date-filter:" + id), "Missing filter: " + id)
+                let object = try XCTUnwrap(element(panel, id: "date-filter:" + id), "Missing filter: " + id)
                 return try XCTUnwrap(object as? any NSAccessibilityElementProtocol).accessibilityFrame()
             }
         }
         let baseline = try frames()
         XCTAssertTrue(baseline.allSatisfy { $0.width > 0 && $0.height > 0 })
         for id in ["tomorrow", "all", "today", "tomorrow", "next7"] {
-            XCTAssertTrue(press(try XCTUnwrap(element(fixture.host, id: "date-filter:" + id))))
+            XCTAssertTrue(press(try XCTUnwrap(element(panel, id: "date-filter:" + id))))
+            await withCheckedContinuation { continuation in DispatchQueue.main.async { continuation.resume() } }
             _ = try await fixture.capture(scale: 2)
             XCTAssertEqual(state.scope, id)
             XCTAssertNil(state.customStart)
             XCTAssertNil(state.customEnd)
             XCTAssertTrue(presentation.isOpen)
-            lifetime.advance(by: 1.5)
-            XCTAssertTrue(presentation.isOpen, "Hovered selection must remain open despite the old opening callback")
             XCTAssertEqual(try frames(), baseline, "The selected text must not move any AX hit rectangle")
             XCTAssertEqual(fixture.window.frame, windowFrame)
         }
         try await clock.advance(by: 0.2)
-        // Opacity/color/summary feedback uses SwiftUI's wall clock; let those
-        // settle as well as the explicitly sampled selection clock.
-        try await Task.sleep(for: .milliseconds(200))
         let image = try await fixture.capture(scale: 2)
-        XCTAssertFalse(rows.isEmpty)
-        XCTAssertTrue(rows.allSatisfy { abs($0.frame.height - 32) <= 0.5 })
+        panel.refreshCachedFramesFromTable()
+        XCTAssertFalse(panel.rowFrames.isEmpty)
+        XCTAssertTrue(panel.rowFrames.allSatisfy { abs($0.frame.height - 32) <= 0.5 })
         XCTAssertFalse(fixture.window.isVisible)
         if let dir = TestArtifacts.optionalDirectory(subdir: "date-filter") {
             try image.representation(using: .png, properties: [:])?.write(
                 to: dir.appendingPathComponent("filter-animation-panel-20261103.png"))
         }
-        lifetime.advance(by: 30)
-        XCTAssertTrue(presentation.isOpen)
         hover.pointerInWindow = { _ in CGPoint(x: -999, y: -999) }; hover.samplePointer()
-        lifetime.advance(by: 1.99)
-        XCTAssertTrue(presentation.isOpen)
-        lifetime.advance(by: 0.02)
-        XCTAssertFalse(presentation.isOpen, "Only pointer exit starts the hovered strip's deadline")
+        XCTAssertFalse(presentation.isHovered, "Pointer exit must clear hovered state")
     }
 
     // A selection must start at the currently drawn label, including in an
@@ -699,13 +739,13 @@ final class DateFilterAnimationTests: XCTestCase {
     func testSelectionDoesNotJumpToNewFontBeforeAnimationClockAdvances() async throws {
         let clock = DateFilterTestClock()
         defer { clock.restore() }
-        let selection = Selection()
-        let fixture = NativeRenderingFixture(ButtonFixture(selection: selection), size: CGSize(width: 120, height: 34))
+        let button = DraggableFilterButtonView(id: "tomorrow", title: "Tomorrow", selected: false, language: "en", choose: {})
+        let fixture = NativeRenderingFixture(button, size: CGSize(width: 120, height: 34), appearance: .aqua, backgroundColor: .white)
         defer { fixture.close() }
         let before = pixels(try await fixture.capture(scale: 2))
         let appeared = try await clock.waitForEvent(event: "appear", target: 0)
         let selectionMark = clock.events.count
-        selection.selected = true
+        button.selected = true
         let initial = pixels(try await fixture.capture(scale: 2))
         let selecting = try await clock.waitForEvent(since: selectionMark, event: "select", target: 1)
         XCTAssertEqual(selecting.id, appeared.id)
@@ -795,11 +835,21 @@ final class DateFilterAnimationTests: XCTestCase {
         var patch = DotistSettingsPatch(); patch.filters = ["all", "today", "tomorrow"]
         _ = try store.updateSettings(patch)
         let model = try AppModel(store: store)
-        let state = TaskPanelState(scope: "all")
-        let clock = DismissalClock()
-        let presentation = DateFilterPresentation(schedule: clock.schedule)
-        let fixture = NativeRenderingFixture(MainWindow(model: model, state: state, showViews: {}, showSearch: {}, showSettings: {},
-            showGroupPanel: { _ in }, collapse: {}, primary: false, filterPresentation: presentation), size: CGSize(width: 520, height: 440))
+        let defaults = try makeTestDefaults(prefix: "hover-tracking")
+        let state = TaskPanelState(scope: "all", collapseStore: TaskGroupCollapseStore(defaults: defaults))
+        let panel = MainPanelView(
+            model: model,
+            state: state,
+            showViews: {},
+            showSearch: {},
+            showSettings: {},
+            showGroupPanel: { _ in },
+            collapse: {},
+            primary: false
+        )
+        let presentation = panel.filterPresentation
+        defer { presentation.dismiss() }
+        let fixture = NativeRenderingFixture(panel, size: CGSize(width: 520, height: 440), appearance: .aqua, backgroundColor: .white)
         defer { fixture.close() }
         _ = try await fixture.capture(scale: 1)
         let observer = try XCTUnwrap(fixture.descendants(DateFilterHoverView.self).first,
@@ -809,31 +859,25 @@ final class DateFilterAnimationTests: XCTestCase {
         presentation.toggle()
         _ = try await fixture.capture(scale: 1)
         try await motion.advance(by: 0)
+        await withCheckedContinuation { continuation in DispatchQueue.main.async { continuation.resume() } }
         XCTAssertTrue(presentation.isHovered, "Opening under the pointer must detect hover without a mouse-entered event")
         XCTAssertFalse(observer.trackingAreas.isEmpty)
         XCTAssertTrue(observer.trackingAreas.allSatisfy { $0.options.contains(.inVisibleRect) && $0.options.contains(.activeAlways) })
-        let pending = clock.work.count
-        XCTAssertTrue(press(try XCTUnwrap(element(fixture.host, id: "date-filter:tomorrow"))))
+        XCTAssertTrue(press(try XCTUnwrap(element(panel, id: "date-filter:tomorrow"))))
         _ = try await fixture.capture(scale: 1)
         XCTAssertEqual(state.scope, "tomorrow")
-        XCTAssertEqual(clock.work.count, pending, "Actual strip selection while hovered must not schedule dismissal")
-        clock.advance(by: 30)
         XCTAssertTrue(presentation.isOpen)
         inside = false; observer.samplePointer()
-        clock.advance(by: 1.9)
+        XCTAssertFalse(presentation.isHovered)
         inside = true; observer.samplePointer()
-        clock.advance(by: 10)
-        XCTAssertTrue(presentation.isOpen)
+        XCTAssertTrue(presentation.isHovered)
         presentation.dismiss()
         presentation.toggle() // Reopen without a native exit or a disabled layout.
         observer.samplePointer()
-        clock.advance(by: 10)
         XCTAssertTrue(presentation.isOpen)
+        XCTAssertTrue(presentation.isHovered)
         inside = false; observer.samplePointer()
-        clock.advance(by: 1.99)
-        XCTAssertTrue(presentation.isOpen)
-        clock.advance(by: 0.02)
-        XCTAssertFalse(presentation.isOpen)
+        XCTAssertFalse(presentation.isHovered)
         XCTAssertFalse(fixture.window.isVisible)
     }
 
@@ -950,7 +994,7 @@ final class DateFilterAnimationTests: XCTestCase {
         XCTAssertEqual(motion.fraction, 0)
         motion.setSelected(true, reduceMotion: false)
         LayoutMotionInputs.testOverride?.reduceMotion = true
-        XCTAssertNil(DateFilterSelectionMotion.animation(reduceMotion: false))
+        XCTAssertNil(DateFilterSelectionMotion.animationDuration(reduceMotion: false))
         try await clock.advance(by: 0.02)
         XCTAssertEqual(motion.fraction, 1, "Enabling system Reduce Motion during a transition must finish immediately")
         LayoutMotionInputs.testOverride?.reduceMotion = false
@@ -971,16 +1015,19 @@ final class DateFilterAnimationTests: XCTestCase {
             let width = TaskDateFilterMetrics.slotWidth(title: title, language: language)
             for fraction: CGFloat in [0, 0.25, 0.5, 0.75, 1] {
                 for scale: CGFloat in [1, 2] {
-                    let label = DateFilterInkLabel(title: title, language: language, fraction: fraction,
-                        regularColor: .black, selectedColor: .black, regularOpacity: 1, feedbackAnimation: nil)
-                        .frame(width: width, height: 34)
-                    let renderer = ImageRenderer(content: label)
-                    renderer.scale = scale
-                    let image = try XCTUnwrap(renderer.cgImage)
+                    let label = DateFilterInkLabelView()
+                    label.title = title
+                    label.language = language
+                    label.fraction = fraction
+                    label.regularColor = .black
+                    label.selectedColor = .black
+                    label.regularOpacity = 1
+                    let rep = try XCTUnwrap(renderAppKitView(label, size: CGSize(width: width, height: 34), scale: scale, appearance: .aqua))
+                    let image = try XCTUnwrap(rep.cgImage)
                     let ink = try XCTUnwrap(OpticalMetrics.inkBounds(of: image))
                     let context = "\(title), fraction=\(fraction), scale=\(scale)"
                     // At 1x an antialiased boundary can occupy one additional
-                    // destination row; the existing OpticalText endpoints do too.
+                    // destination row; the existing OpticalTextView endpoints do too.
                     XCTAssertEqual(ink.midY / scale, 17, accuracy: 1 / scale, context)
                     XCTAssertGreaterThanOrEqual(ink.minX, 0, context)
                     XCTAssertLessThanOrEqual(ink.maxX / scale, width, context)

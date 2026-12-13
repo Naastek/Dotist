@@ -2,7 +2,6 @@ import AppKit
 import CoreGraphics
 import DotistCore
 import QuartzCore
-import SwiftUI
 import XCTest
 @testable import DotistApp
 
@@ -137,97 +136,172 @@ final class ExpandedGlassDesktopCaptureTests: XCTestCase {
         }
     }
 
-    /// Diagnostic controls only. Production captures always use FloatingSurface.
+    /// Diagnostic controls only. Production captures always use FloatingSurfaceView.
     /// Reconstruct the current composition to remove one contributor at a time.
-    private struct FocusControlSurface: View {
+    private final class FocusControlSurfaceView: FlippedView {
         let variant: Variant
-        let scheme: ColorScheme
-        var body: some View {
+        let scheme: DotistColorScheme
+        private let backdrop = FloatingGlassBackdropView()
+        private let tintLayer = CALayer()
+        private let rimView = PhysicalLiquidGlassRimView()
+        private let clipMask = CAShapeLayer()
+        private let outerClipMask = CAShapeLayer()
+
+        init(variant: Variant, scheme: DotistColorScheme, frame: NSRect = NSRect(x: 0, y: 0, width: 364, height: 620)) {
+            self.variant = variant
+            self.scheme = scheme
+            super.init(frame: frame)
+            wantsLayer = true
+            appearance = scheme.nsAppearance
+            layer?.mask = outerClipMask
+
+            backdrop.wantsLayer = true
+            backdrop.layer?.mask = clipMask
+            tintLayer.cornerCurve = .continuous
+            backdrop.layer?.addSublayer(tintLayer)
+            addSubview(backdrop)
+
+            if variant != .focusNativeOnly && variant != .focusNoManualEdge {
+                addSubview(rimView)
+            }
+            updateAppearance()
+        }
+
+        required init?(coder: NSCoder) { nil }
+
+        override func layout() {
+            super.layout()
+            updateAppearance()
+        }
+
+        private func updateAppearance() {
             let clearance = FloatingSurface.expandedOpticalClearance
             let radius = DotistDesign.windowCornerRadius - clearance
-            let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
-            let amount = 0.8
-            let backdrop = FloatingGlassBackdrop()
-                .overlay(shape.fill(DotistTheme.tint(.pink, scheme)))
-                .clipShape(shape)
-            let background = backdrop.padding(clearance)
-            ZStack {
-                if variant == .focusNativeOnly {
-                    backdrop.padding(clearance)
+            let innerRect = bounds.insetBy(dx: clearance, dy: clearance)
+            let amount: CGFloat = 0.8
+
+            DotistMotion.disableActions {
+                outerClipMask.frame = bounds
+                outerClipMask.path = FloatingPanelShape(compact: false, transitioning: false, onRight: true, reveal: 1).cgPath(in: bounds)
+
+                backdrop.frame = innerRect
+                clipMask.frame = backdrop.bounds
+                clipMask.path = DotistContinuousPath.roundedRect(in: backdrop.bounds, cornerRadius: radius)
+                tintLayer.frame = backdrop.bounds
+                tintLayer.cornerRadius = radius
+                tintLayer.backgroundColor = DotistDesign.resolve(DotistTheme.tint(.pink, scheme), in: effectiveAppearance)
+
+                if variant == .focusUniformNativeOpacity || variant == .focusNoManualEdge {
+                    backdrop.alphaValue = amount
                 } else {
-                    if variant == .focusUniformNativeOpacity {
-                        background.opacity(amount)
-                    } else {
-                        background.mask {
-                            Color.white.overlay {
-                                shape.inset(by: 0.75).fill(.white).blur(radius: 0.45)
-                                    .clipShape(shape.inset(by: 0.5))
-                                    .padding(clearance).opacity(1 - amount).blendMode(.destinationOut)
-                            }.compositingGroup()
-                        }
-                    }
-                    if variant != .focusNoManualEdge {
-                        LinearGradient(stops: [
-                            .init(color: .white.opacity((scheme == .dark ? 0.14 : 0.20) * amount), location: 0),
-                            .init(color: .white.opacity(0), location: 1)
-                        ], startPoint: .top, endPoint: .bottom)
-                            .frame(height: scheme == .dark ? 10 : 8)
-                            .frame(maxHeight: .infinity, alignment: .top)
-                            .clipShape(shape)
-                            .padding(clearance)
-                        LinearGradient(stops: [
-                            .init(color: .white.opacity(0), location: 0),
-                            .init(color: .white.opacity((scheme == .dark ? 0.09 : 0.14) * amount), location: 1)
-                        ], startPoint: .top, endPoint: .bottom)
-                            .frame(height: scheme == .dark ? 8 : 7)
-                            .frame(maxHeight: .infinity, alignment: .bottom)
-                            .clipShape(shape)
-                            .padding(clearance)
-                        GlassEdge(cornerRadius: radius, scheme: scheme).padding(clearance)
-                        GlassContour(cornerRadius: radius, scheme: scheme).padding(clearance)
-                    }
+                    backdrop.alphaValue = 1.0
                 }
+
+                rimView.frame = innerRect
+                rimView.cornerRadius = radius
+                rimView.compact = false
+                rimView.isDark = scheme == .dark
+                rimView.transitioning = false
+                rimView.updateRim()
             }
-            .clipShape(FloatingPanelShape(compact: false, transitioning: false, onRight: true, reveal: 1))
         }
     }
 
     /// Frozen from FloatingSurface.swift before the material change. Keep the
     /// captured original available when productionCandidate evolves.
-    private struct OriginalExpandedSurface: View {
-        let scheme: ColorScheme
-        var body: some View {
-            let shape = RoundedRectangle(cornerRadius: DotistDesign.windowCornerRadius, style: .continuous)
-            Color.clear.glassEffect(.regular.tint(DotistTheme.tint(.pink, scheme)), in: shape)
-                .overlay {
-                    DotistDesign.paper.opacity(0.8)
-                        .overlay(DotistDesign.paper.opacity(0.4 * 0.12))
-                }
-                .overlay(DotistTheme.swatch(.pink).opacity(scheme == .dark ? GlassTintMaterial.expandedDarkTint : GlassTintMaterial.expandedLightTint))
-                .overlay { GlassEdge(cornerRadius: DotistDesign.windowCornerRadius, scheme: scheme) }
-                .opacity(0.8)
-                .clipShape(shape)
-                .frame(width: 364, height: 620)
-                .frame(width: 364, height: 620, alignment: .topTrailing)
-                .clipShape(FloatingPanelShape(compact: false, transitioning: false, onRight: true, reveal: 1))
+    private final class OriginalExpandedSurfaceView: FlippedView {
+        let scheme: DotistColorScheme
+        private let glass = NSGlassEffectView()
+        private let paperLayer = CALayer()
+        private let frostLayer = CALayer()
+        private let swatchLayer = CALayer()
+        private let rimView = PhysicalLiquidGlassRimView()
+        private let clipMask = CAShapeLayer()
+
+        init(scheme: DotistColorScheme, frame: NSRect = NSRect(x: 0, y: 0, width: 364, height: 620)) {
+            self.scheme = scheme
+            super.init(frame: frame)
+            wantsLayer = true
+            appearance = scheme.nsAppearance
+            alphaValue = 0.8
+            layer?.mask = clipMask
+
+            glass.style = .regular
+            glass.cornerRadius = DotistDesign.windowCornerRadius
+            addSubview(glass)
+            layer?.addSublayer(paperLayer)
+            layer?.addSublayer(frostLayer)
+            layer?.addSublayer(swatchLayer)
+            addSubview(rimView)
+            updateAppearance()
+        }
+
+        required init?(coder: NSCoder) { nil }
+
+        override func layout() {
+            super.layout()
+            updateAppearance()
+        }
+
+        private func updateAppearance() {
+            let radius = DotistDesign.windowCornerRadius
+            DotistMotion.disableActions {
+                clipMask.frame = bounds
+                clipMask.path = DotistContinuousPath.roundedRect(in: bounds, cornerRadius: radius)
+                glass.frame = bounds
+                glass.cornerRadius = radius
+                glass.tintColor = DotistTheme.tint(.pink, scheme)
+                paperLayer.frame = bounds
+                paperLayer.backgroundColor = DotistDesign.resolve(DotistDesign.paper.withAlphaComponent(0.8), in: effectiveAppearance)
+                frostLayer.frame = bounds
+                frostLayer.backgroundColor = DotistDesign.resolve(DotistDesign.paper.withAlphaComponent(0.4 * 0.12), in: effectiveAppearance)
+                swatchLayer.frame = bounds
+                let tintAlpha = scheme == .dark ? GlassTintMaterial.expandedDarkTint : GlassTintMaterial.expandedLightTint
+                swatchLayer.backgroundColor = DotistTheme.swatch(.pink).withAlphaComponent(tintAlpha).cgColor
+                rimView.frame = bounds
+                rimView.cornerRadius = radius
+                rimView.compact = false
+                rimView.isDark = scheme == .dark
+                rimView.transitioning = false
+                rimView.updateRim()
+            }
         }
     }
 
-    private struct SyntheticBackdrop: View {
-        var body: some View {
-            ZStack {
-                LinearGradient(colors: [.blue, .purple, .orange], startPoint: .topLeading, endPoint: .bottomTrailing)
-                HStack(spacing: 25) { ForEach(0..<20) { _ in Rectangle().fill(.white.opacity(0.22)).frame(width: 10) } }.rotationEffect(.degrees(18))
-            }.frame(width: 520, height: 720).clipped()
-            // The stripe row's minimum width is 675pt. Attach markers after
-            // the final frame so that row cannot expand their layout bounds.
-            .overlay {
-                VStack {
-                    HStack { Color(red: 1, green: 0, blue: 0).frame(width: 32, height: 32); Spacer(); Color(red: 0, green: 1, blue: 0).frame(width: 32, height: 32) }
-                    Spacer()
-                    HStack { Color(red: 0, green: 0, blue: 1).frame(width: 32, height: 32); Spacer(); Color(red: 1, green: 1, blue: 0).frame(width: 32, height: 32) }
-                }.frame(width: 520, height: 720)
+    private final class SyntheticBackdropView: FlippedView {
+        override func draw(_ dirtyRect: NSRect) {
+            guard let ctx = NSGraphicsContext.current?.cgContext else { return }
+            ctx.saveGState()
+            defer { ctx.restoreGState() }
+            ctx.clip(to: bounds)
+
+            let gradient = NSGradient(colors: [.systemBlue, .systemPurple, .systemOrange])
+            gradient?.draw(in: bounds, angle: -45)
+
+            ctx.saveGState()
+            ctx.translateBy(x: bounds.midX, y: bounds.midY)
+            ctx.rotate(by: 18 * .pi / 180)
+            ctx.translateBy(x: -bounds.midX, y: -bounds.midY)
+            NSColor.white.withAlphaComponent(0.22).setFill()
+            let stripeW: CGFloat = 10
+            let spacing: CGFloat = 25
+            let totalW = CGFloat(20) * stripeW + CGFloat(19) * spacing
+            var x = bounds.midX - totalW / 2
+            for _ in 0..<20 {
+                NSRect(x: x, y: -bounds.height, width: stripeW, height: bounds.height * 3).fill()
+                x += stripeW + spacing
             }
+            ctx.restoreGState()
+
+            // Four 32x32 sRGB corner markers in top-down FlippedView coordinates.
+            NSColor(srgbRed: 1, green: 0, blue: 0, alpha: 1).setFill()
+            NSRect(x: 0, y: 0, width: 32, height: 32).fill()
+            NSColor(srgbRed: 0, green: 1, blue: 0, alpha: 1).setFill()
+            NSRect(x: bounds.width - 32, y: 0, width: 32, height: 32).fill()
+            NSColor(srgbRed: 0, green: 0, blue: 1, alpha: 1).setFill()
+            NSRect(x: 0, y: bounds.height - 32, width: 32, height: 32).fill()
+            NSColor(srgbRed: 1, green: 1, blue: 0, alpha: 1).setFill()
+            NSRect(x: bounds.width - 32, y: bounds.height - 32, width: 32, height: 32).fill()
         }
     }
 
@@ -255,11 +329,11 @@ final class ExpandedGlassDesktopCaptureTests: XCTestCase {
 
     func testBackdropMarkerLayoutAtCaptureCoordinates() throws {
         let trace = try Trace(kind: "layout-calibration")
+        let size = CGSize(width: 520, height: 720)
         for scale: CGFloat in [1, 2] {
-            let renderer = ImageRenderer(content: SyntheticBackdrop())
-            renderer.scale = scale
-            let cgImage = try XCTUnwrap(renderer.cgImage)
-            let data = try XCTUnwrap(NSBitmapImageRep(cgImage: cgImage).representation(using: .png, properties: [:]))
+            let backdropView = SyntheticBackdropView(frame: NSRect(origin: .zero, size: size))
+            let rendered = try XCTUnwrap(renderAppKitView(backdropView, size: size, scale: scale))
+            let data = try XCTUnwrap(rendered.representation(using: .png, properties: [:]))
             try data.write(to: trace.directory.appendingPathComponent("synthetic-layout-\(Int(scale))x.png"))
             // Use the same PNG decode path as the desktop capture, rather than
             // assuming an in-memory render and a tagged screenshot sample alike.
@@ -281,52 +355,88 @@ final class ExpandedGlassDesktopCaptureTests: XCTestCase {
 
     /// Reconstructs the existing expanded branch so each switch changes only
     /// one of the two suspected causes. The baseline is the frozen original.
-    private struct Experiment: View {
+    private final class ExperimentSurfaceView: FlippedView {
         let variant: Variant
-        let scheme: ColorScheme
-        var body: some View {
-            let shape = RoundedRectangle(cornerRadius: DotistDesign.windowCornerRadius, style: .continuous)
-            let glass = Color.clear.glassEffect(.regular.tint(DotistTheme.tint(.pink, scheme)), in: shape)
-                .overlay {
-                    if variant.overlays {
-                        DotistDesign.paper.opacity(0.8)
-                            .overlay(DotistDesign.paper.opacity(0.4 * 0.12))
-                    }
+        let scheme: DotistColorScheme
+        private let glass = NSGlassEffectView()
+        private let paperLayer = CALayer()
+        private let frostLayer = CALayer()
+        private let swatchLayer = CALayer()
+        private let rimView = PhysicalLiquidGlassRimView()
+        private let clipMask = CAShapeLayer()
+
+        init(variant: Variant, scheme: DotistColorScheme, frame: NSRect = NSRect(x: 0, y: 0, width: 364, height: 620)) {
+            self.variant = variant
+            self.scheme = scheme
+            super.init(frame: frame)
+            wantsLayer = true
+            appearance = scheme.nsAppearance
+            alphaValue = variant == .noWholeOpacity ? 1.0 : 0.8
+            if variant.clips { layer?.mask = clipMask }
+
+            glass.style = .regular
+            glass.cornerRadius = DotistDesign.windowCornerRadius
+            addSubview(glass)
+            if variant.overlays {
+                layer?.addSublayer(paperLayer)
+                layer?.addSublayer(frostLayer)
+                layer?.addSublayer(swatchLayer)
+            }
+            addSubview(rimView)
+            updateAppearance()
+        }
+
+        required init?(coder: NSCoder) { nil }
+
+        override func layout() {
+            super.layout()
+            updateAppearance()
+        }
+
+        private func updateAppearance() {
+            let radius = DotistDesign.windowCornerRadius
+            DotistMotion.disableActions {
+                if variant.clips {
+                    clipMask.frame = bounds
+                    clipMask.path = DotistContinuousPath.roundedRect(in: bounds, cornerRadius: radius)
                 }
-                .overlay {
-                    if variant.overlays {
-                        DotistTheme.swatch(.pink).opacity(scheme == .dark ? GlassTintMaterial.expandedDarkTint : GlassTintMaterial.expandedLightTint)
-                    }
+                glass.frame = bounds
+                glass.cornerRadius = radius
+                glass.tintColor = DotistTheme.tint(.pink, scheme)
+                if variant.overlays {
+                    paperLayer.frame = bounds
+                    paperLayer.backgroundColor = DotistDesign.resolve(DotistDesign.paper.withAlphaComponent(0.8), in: effectiveAppearance)
+                    frostLayer.frame = bounds
+                    frostLayer.backgroundColor = DotistDesign.resolve(DotistDesign.paper.withAlphaComponent(0.4 * 0.12), in: effectiveAppearance)
+                    swatchLayer.frame = bounds
+                    let tintAlpha = scheme == .dark ? GlassTintMaterial.expandedDarkTint : GlassTintMaterial.expandedLightTint
+                    swatchLayer.backgroundColor = DotistTheme.swatch(.pink).withAlphaComponent(tintAlpha).cgColor
                 }
-                .overlay { GlassEdge(cornerRadius: DotistDesign.windowCornerRadius, scheme: scheme) }
-                .opacity(variant == .noWholeOpacity ? 1 : 0.8)
-            if variant.clips {
-                glass.clipShape(shape)
-                    .clipShape(FloatingPanelShape(compact: false, transitioning: false, onRight: true, reveal: 1))
-            } else {
-                glass
+                rimView.frame = bounds
+                rimView.cornerRadius = radius
+                rimView.compact = false
+                rimView.isDark = scheme == .dark
+                rimView.transitioning = false
+                rimView.updateRim()
             }
         }
     }
 
     /// Checks that the experimental control preserves the original reading
-    /// composition. ImageRenderer is useful for this equality only; it cannot
-    /// establish WindowServer glass refraction or the optical edge.
+    /// composition. Offscreen AppKit capture is useful for this equality only;
+    /// it cannot establish WindowServer glass refraction or the optical edge.
     func testReconstructedControlMatchesOriginalComposition() throws {
         let size = CGSize(width: 364, height: 620)
-        for scheme in [ColorScheme.light, .dark] {
-            func bitmap<V: View>(_ view: V) throws -> NSBitmapImageRep {
-                let renderer = ImageRenderer(content: view.frame(width: size.width, height: size.height)
-                    .environment(\.colorScheme, scheme))
-                renderer.scale = 2
-                var image: CGImage?
-                NSAppearance(named: scheme == .dark ? .darkAqua : .aqua)?.performAsCurrentDrawingAppearance {
-                    image = renderer.cgImage
-                }
-                return NSBitmapImageRep(cgImage: try XCTUnwrap(image))
-            }
-            let original = try bitmap(OriginalExpandedSurface(scheme: scheme))
-            let reconstructed = try bitmap(Experiment(variant: .reconstructed, scheme: scheme))
+        for scheme in [DotistColorScheme.light, .dark] {
+            let appearanceName: NSAppearance.Name = scheme == .dark ? .darkAqua : .aqua
+            let original = try XCTUnwrap(renderAppKitView(
+                OriginalExpandedSurfaceView(scheme: scheme, frame: NSRect(origin: .zero, size: size)),
+                size: size, scale: 2, appearance: appearanceName
+            ))
+            let reconstructed = try XCTUnwrap(renderAppKitView(
+                ExperimentSurfaceView(variant: .reconstructed, scheme: scheme, frame: NSRect(origin: .zero, size: size)),
+                size: size, scale: 2, appearance: appearanceName
+            ))
             var maximum: CGFloat = 0
             for y in stride(from: 0, to: 1240, by: 3) {
                 for x in stride(from: 0, to: 728, by: 3) {
@@ -392,7 +502,7 @@ final class ExpandedGlassDesktopCaptureTests: XCTestCase {
             throw CompactGlassDesktopEvidence.Failure("A visible 520x720 point area on a 2x primary display is required")
         }
         let output = trace.directory
-        let scheme: ColorScheme = NSApp.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? .dark : .light
+        let scheme = DotistColorScheme.from(NSApp.effectiveAppearance)
         print("EXPANDED_GLASS output=\(output.path) capturesEnabled=\(capturesEnabled) systemScheme=\(scheme) opacity=80 frost=40 color=pink displayScale=2")
         trace.mark("conditions", facts: ["scheme": String(describing: scheme), "opacity": "80", "frost": "40", "color": "pink", "scale": "2",
             "reduceTransparency": String(NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency),
@@ -405,9 +515,8 @@ final class ExpandedGlassDesktopCaptureTests: XCTestCase {
         background.hasShadow = false
         defer { trace.mark("backdrop.window.close.begin"); background.close(); trace.mark("backdrop.window.close.end") }
         trace.mark("backdrop.host.init.begin")
-        let backdrop = NSHostingView(rootView: SyntheticBackdrop())
+        let backdrop = SyntheticBackdropView(frame: NSRect(origin: .zero, size: area.size))
         trace.mark("backdrop.host.init.end")
-        backdrop.sizingOptions = []; backdrop.frame = NSRect(origin: .zero, size: area.size)
         trace.mark("backdrop.host.attach.begin")
         background.contentView = backdrop
         CompactGlassDesktopEvidence.configure(background, frame: area)
@@ -446,7 +555,11 @@ final class ExpandedGlassDesktopCaptureTests: XCTestCase {
         keySink.title = "Synthetic focus control"
         keySink.collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary, .fullScreenDisallowsTiling]
         keySink.ignoresMouseEvents = true
-        keySink.contentView = NSHostingView(rootView: Text("Focus control").padding().frame(width: 140, height: 60))
+        let keySinkContent = FlippedView(frame: NSRect(x: 0, y: 0, width: 140, height: 60))
+        let keySinkLabel = NSTextField(labelWithString: "Focus control")
+        keySinkLabel.frame = NSRect(x: 16, y: 20, width: 108, height: 20)
+        keySinkContent.addSubview(keySinkLabel)
+        keySink.contentView = keySinkContent
         defer { keySink.close() }
         if focusMode, keySink.frame.intersects(area) {
             throw CompactGlassDesktopEvidence.Failure("Display needs space outside the evidence region for an owned focus-control window")
@@ -475,37 +588,72 @@ final class ExpandedGlassDesktopCaptureTests: XCTestCase {
             : Variant.allCases.filter { !$0.focusControl }
         for variant in variants {
             trace.mark("variant.begin", facts: ["variant": variant.rawValue])
-            let surface: AnyView
+            let surfaceView: NSView
             switch variant {
-            case .original: surface = AnyView(OriginalExpandedSurface(scheme: scheme))
+            case .original:
+                surfaceView = OriginalExpandedSurfaceView(scheme: scheme, frame: NSRect(origin: .zero, size: surfaceSize))
             case .focusNoManualEdge, .focusNativeOnly, .focusUniformNativeOpacity:
-                surface = AnyView(FocusControlSurface(variant: variant, scheme: scheme))
-            case .backdropControl: surface = AnyView(Color.clear)
+                surfaceView = FocusControlSurfaceView(variant: variant, scheme: scheme, frame: NSRect(origin: .zero, size: surfaceSize))
+            case .backdropControl:
+                surfaceView = NSView(frame: NSRect(origin: .zero, size: surfaceSize))
             case .productionCandidate, .productionLowOpacity, .productionLowFrost, .productionHighFrost, .productionNeutral, .productionTransparent, .productionOpaque:
                 let inputs = try XCTUnwrap(variant.productionInputs)
                 trace.mark("variant.production-inputs", facts: ["opacity": String(inputs.opacity), "frost": String(inputs.frost), "color": inputs.color.rawValue])
-                surface = AnyView(FloatingSurface(material: DotistPanelMaterial.inferredFromLegacy(opacity: inputs.opacity, frost: inputs.frost), compact: false, transitioning: false,
-                    onRight: true, size: surfaceSize, reveal: 1, color: inputs.color))
-            default: surface = AnyView(Experiment(variant: variant, scheme: scheme))
+                let fs = FloatingSurfaceView(frame: NSRect(origin: .zero, size: surfaceSize))
+                fs.material = DotistPanelMaterial.inferredFromLegacy(opacity: inputs.opacity, frost: inputs.frost)
+                fs.compact = false
+                fs.transitioning = false
+                fs.onRight = true
+                fs.reveal = 1
+                fs.groupColor = inputs.color
+                fs.schemeOverride = scheme
+                fs.syncAll()
+                surfaceView = fs
+            default:
+                surfaceView = ExperimentSurfaceView(variant: variant, scheme: scheme, frame: NSRect(origin: .zero, size: surfaceSize))
             }
-            let content = ZStack(alignment: .topLeading) {
-                surface
-                VStack(alignment: .leading, spacing: 18) {
-                    Text("Reading list").font(.system(size: 25, weight: .semibold))
-                    Text("A quiet place for the next small things").font(.system(size: 13))
-                    Divider()
-                    ForEach(["Review the project notes", "Read a chapter", "Plan the next step", "Send the weekly update"], id: \.self) { title in
-                        HStack(spacing: 12) { Image(systemName: "circle"); Text(title); Spacer() }
-                            .font(.system(size: 14)).padding(.vertical, 6)
-                    }
-                    Spacer()
-                    Text("Synthetic fixture · no personal tasks").font(.system(size: 11))
-                }.foregroundStyle(DotistDesign.ink).padding(24)
-            }.frame(width: 364, height: 620).environment(\.colorScheme, scheme)
             trace.mark("foreground.host.init.begin")
-            let host = DotistHostingView(rootView: content)
+            let host = FlippedView(frame: NSRect(origin: .zero, size: rect.size))
+            host.wantsLayer = true
+            host.appearance = scheme.nsAppearance
+            surfaceView.autoresizingMask = [.width, .height]
+            host.addSubview(surfaceView)
+
+            var y: CGFloat = 24
+            let heading = NSTextField(labelWithString: "Reading list")
+            heading.font = NSFont.systemFont(ofSize: 25, weight: .semibold)
+            heading.textColor = DotistDesign.ink
+            heading.frame = NSRect(x: 24, y: y, width: rect.width - 48, height: 32)
+            host.addSubview(heading)
+            y += 50
+
+            let subtitle = NSTextField(labelWithString: "A quiet place for the next small things")
+            subtitle.font = NSFont.systemFont(ofSize: 13)
+            subtitle.textColor = DotistDesign.ink
+            subtitle.frame = NSRect(x: 24, y: y, width: rect.width - 48, height: 18)
+            host.addSubview(subtitle)
+            y += 36
+
+            let rule = NSBox(frame: NSRect(x: 24, y: y, width: rect.width - 48, height: 1))
+            rule.boxType = .separator
+            host.addSubview(rule)
+            y += 19
+
+            for title in ["Review the project notes", "Read a chapter", "Plan the next step", "Send the weekly update"] {
+                let row = NSTextField(labelWithString: "○  " + title)
+                row.font = NSFont.systemFont(ofSize: 14)
+                row.textColor = DotistDesign.ink
+                row.frame = NSRect(x: 24, y: y, width: rect.width - 48, height: 24)
+                host.addSubview(row)
+                y += 36
+            }
+
+            let footer = NSTextField(labelWithString: "Synthetic fixture · no personal tasks")
+            footer.font = NSFont.systemFont(ofSize: 11)
+            footer.textColor = DotistDesign.ink
+            footer.frame = NSRect(x: 24, y: rect.height - 40, width: rect.width - 48, height: 16)
+            host.addSubview(footer)
             trace.mark("foreground.host.init.end")
-            host.sizingOptions = []; host.frame = NSRect(origin: .zero, size: rect.size)
             trace.mark("foreground.host.attach.begin")
             let container = NSView(frame: NSRect(origin: .zero, size: rect.size))
             host.autoresizingMask = [.width, .height]

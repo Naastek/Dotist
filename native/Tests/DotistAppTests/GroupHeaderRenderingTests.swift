@@ -1,18 +1,10 @@
 import AppKit
-import SwiftUI
 import XCTest
 import DotistCore
 @testable import DotistApp
 
 @MainActor
 final class GroupHeaderRenderingTests: XCTestCase {
-    private func artifact(_ name: String) throws -> URL {
-        let directory = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-            .deletingLastPathComponent().deletingLastPathComponent()
-            .appendingPathComponent(".cache/font-pixel-fix/header-rendering")
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        return directory.appendingPathComponent(name)
-    }
     override func setUp() async throws {
         _ = NSApplication.shared
         let repo = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
@@ -20,27 +12,12 @@ final class GroupHeaderRenderingTests: XCTestCase {
         DotistDesign.registerFonts(in: repo.appendingPathComponent(".cache/native-migration/fonts"))
     }
 
-    private struct FullWidthInkReference: NSViewRepresentable {
-        let title: String
-        let language: String
-        let empty: Bool
-        func makeNSView(context: Context) -> GroupHeaderInkView { GroupHeaderInkView() }
-        func updateNSView(_ view: GroupHeaderInkView, context: Context) {
-            view.configure(title: title, font: DotistDesign.nativeFont(15, weight: .semibold, serif: true, language: language),
-                           symbol: "chevron.down", showsChevron: false,
-                           titleColor: NSColor(empty ? DotistDesign.faint : DotistDesign.ink))
-        }
-        func sizeThatFits(_ proposal: ProposedViewSize, nsView: GroupHeaderInkView, context: Context) -> CGSize? {
-            CGSize(width: 200, height: 30)
-        }
-    }
-
     // A 2x intrinsic measurement followed by a 1x draw used to paint 工….
     // Compare actual pixels, since AX still exposed the complete title.
     func testShortTitlesPaintWholeGlyphsIn364PointMainList() async throws {
         let savedFonts = DotistDesign.fontPreferences
         defer { DotistDesign.fontPreferences = savedFonts }
-        let directory = try artifact("dotist-header-" + UUID().uuidString)
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("dotist-header-" + UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let store = try TaskStore(databasePath: directory.appendingPathComponent("tasks.sqlite").path)
         _ = try store.addTask(title: "Header fixture", category: "work")
@@ -50,12 +27,26 @@ final class GroupHeaderRenderingTests: XCTestCase {
         for cjk in ["noto-serif", "system"] {
             for latin in ["newsreader", "system"] {
                 DotistDesign.fontPreferences = .init(serifLatin: latin, serifCjk: cjk)
-                let state = TaskPanelState(scope: "all")
+                let defaults = try makeTestDefaults(prefix: "header-rendering")
+                let state = TaskPanelState(scope: "all", collapseStore: TaskGroupCollapseStore(defaults: defaults))
                 for backingScale: CGFloat in [1, 2] {
+                    let panel = MainPanelView(
+                        model: model,
+                        state: state,
+                        showViews: {},
+                        showSearch: {},
+                        showSettings: {},
+                        showGroupPanel: { _ in },
+                        collapse: {},
+                        primary: false
+                    )
                     let fixture = NativeRenderingFixture(
-                        MainWindow(model: model, state: state, showViews: {}, showSearch: {}, showSettings: {}, showGroupPanel: { _ in }, collapse: {})
-                            .background(Color.white).environment(\.colorScheme, .light),
-                        size: CGSize(width: 364, height: 620), simulatedBackingScale: backingScale)
+                        panel,
+                        size: CGSize(width: 364, height: 620),
+                        simulatedBackingScale: backingScale,
+                        appearance: .aqua,
+                        backgroundColor: .white
+                    )
                     defer { fixture.close() }
                     for scale: CGFloat in [1, 2] {
                         let bitmap = try await fixture.capture(scale: scale)
@@ -63,17 +54,28 @@ final class GroupHeaderRenderingTests: XCTestCase {
                         XCTAssertFalse(headers.isEmpty, "Fixture must render the real group list")
                         XCTAssertEqual(headers.count, model.visibleGroups.count)
                         for (header, group) in zip(headers, model.visibleGroups) {
+                            let refView = GroupHeaderInkView(frame: CGRect(x: 0, y: 0, width: 200, height: 30))
+                            let empty = !model.tasks.contains { $0.category == group.id }
+                            refView.configure(
+                                title: group.name,
+                                font: DotistDesign.nativeFont(15, weight: .semibold, serif: true, language: model.language),
+                                symbol: "chevron.down",
+                                showsChevron: false,
+                                titleColor: empty ? DotistDesign.faint : DotistDesign.ink
+                            )
                             let reference = NativeRenderingFixture(
-                                FullWidthInkReference(title: group.name, language: model.language, empty: !model.tasks.contains { $0.category == group.id })
-                                    .background(Color.white).environment(\.colorScheme, .light),
-                                size: CGSize(width: 200, height: 30), simulatedBackingScale: backingScale)
+                                refView,
+                                size: CGSize(width: 200, height: 30),
+                                simulatedBackingScale: backingScale,
+                                appearance: .aqua,
+                                backgroundColor: .white
+                            )
                             defer { reference.close() }
                             let expected = try await reference.capture(scale: scale)
-                            let expectedView = try XCTUnwrap(reference.descendants(GroupHeaderInkView.self).first)
                             let frame = fixture.host.convert(header.bounds, from: header)
-                            let referenceFrame = reference.host.convert(expectedView.bounds, from: expectedView)
+                            let referenceFrame = reference.host.convert(refView.bounds, from: refView)
                             let actualInk = try XCTUnwrap(inkBounds(bitmap, x: frame.minX..<(frame.minX + header.titleInkFrame.width), y: frame.minY..<frame.maxY))
-                            let expectedInk = try XCTUnwrap(inkBounds(expected, x: referenceFrame.minX..<(referenceFrame.minX + expectedView.titleInkFrame.width), y: referenceFrame.minY..<referenceFrame.maxY))
+                            let expectedInk = try XCTUnwrap(inkBounds(expected, x: referenceFrame.minX..<(referenceFrame.minX + refView.titleInkFrame.width), y: referenceFrame.minY..<referenceFrame.maxY))
                             let message = "\(group.name), \(latin)/\(cjk), backing=\(backingScale)x, draw=\(scale)x"
                             print("CONSTRAINED HEADER \(message): bounds=\(header.bounds), ink=\(actualInk), full=\(expectedInk)")
                             XCTAssertEqual(actualInk.width, expectedInk.width, accuracy: 0.5 / scale, message)
@@ -91,8 +93,9 @@ final class GroupHeaderRenderingTests: XCTestCase {
                             }
                             XCTAssertEqual(different, 0, "Rendered glyph mask differs from full title: " + message)
                         }
-                        if scale == 1 && backingScale == 2 && latin == "newsreader" && cjk == "noto-serif" {
-                            try XCTUnwrap(bitmap.representation(using: .png, properties: [:])).write(to: artifact("dotist-header-current.png"))
+                        if scale == 1 && backingScale == 2 && latin == "newsreader" && cjk == "noto-serif",
+                           let dir = TestArtifacts.optionalDirectory(subdir: "group-header-rendering") {
+                            try XCTUnwrap(bitmap.representation(using: .png, properties: [:])).write(to: dir.appendingPathComponent("dotist-header-current.png"))
                         }
                     }
                 }
@@ -117,36 +120,19 @@ final class GroupHeaderRenderingTests: XCTestCase {
         }
     }
 
-    private final class HeaderState: ObservableObject {
-        @Published var collapsed = false
-        @Published var hovered = false
-    }
-    private struct AnimatedHeader: View {
-        @ObservedObject var state: HeaderState
-        let title: String
-        let language: String
-        var body: some View {
-            VStack(spacing: 0) {
-                GroupCollapseHeader(title: title, language: language, collapsed: state.collapsed, hovered: state.hovered, toggle: {})
-                if !state.collapsed { Color.clear.frame(height: 32).transition(.opacity) }
-            }.animation(.easeInOut(duration: 0.16), value: state.collapsed)
-                .frame(maxHeight: .infinity, alignment: .top).background(Color.white).environment(\.colorScheme, .light)
-        }
-    }
-
     func testWholeTitlesRemainUnchangedThroughoutCollapseExpansionAndHover() async throws {
         for (title, language) in [("life", "en"), ("work", "en"), ("工作 Work", "zh-CN")] {
-            let state = HeaderState()
-            let fixture = NativeRenderingFixture(AnimatedHeader(state: state, title: title, language: language), size: CGSize(width: 320, height: 62))
+            let header = GroupCollapseHeaderView(title: title, language: language, collapsed: false, hovered: false, toggle: {})
+            let fixture = NativeRenderingFixture(header, size: CGSize(width: 320, height: 30), appearance: .aqua, backgroundColor: .white)
             defer { fixture.close() }
-            let glyphs = try XCTUnwrap(fixture.descendants(GroupHeaderInkView.self).first)
+            let glyphs = header.inkView
             let scale = fixture.window.backingScaleFactor
             _ = try await fixture.capture(scale: scale)
             let width = glyphs.bounds.width
             let fullTitle = glyphs.titleInkFrame
             print("GROUP ANIMATION \(title), screens=\(NSScreen.screens.count), window backing=\(scale)x, bitmap=\(scale)x; screenless backing is not Retina evidence")
             for (collapsed, hovered) in [(true, false), (false, true), (false, false), (false, true), (true, true), (false, false)] {
-                withAnimation(.easeInOut(duration: 0.16)) { state.collapsed = collapsed; state.hovered = hovered }
+                header.configure(title: title, language: language, collapsed: collapsed, hovered: hovered, empty: false)
                 for delay in [0, 20, 60, 100] {
                     if delay > 0 { try await Task.sleep(for: .milliseconds(delay)) }
                     let bitmap = try await fixture.capture(scale: scale)
@@ -158,9 +144,9 @@ final class GroupHeaderRenderingTests: XCTestCase {
                     XCTAssertEqual(pixels.midY, 15, accuracy: 0.5 / scale)
                     if collapsed || hovered || glyphs.disclosureProgress < 1 {
                         let arrow = try XCTUnwrap(inkBounds(bitmap, x: (frame.minX + glyphs.symbolInkFrame.minX)..<(frame.minX + glyphs.symbolInkFrame.maxX)))
-                        if abs(arrow.midY - pixels.midY) > 0.5 / scale {
-                            print("ROTATION AXIS title=\(title), collapsed=\(collapsed), hovered=\(hovered), delay=\(delay), fraction=\(glyphs.disclosureProgress), titleFrame=\(glyphs.titleInkFrame), symbolFrame=\(glyphs.symbolInkFrame), titlePixels=\(pixels), arrowPixels=\(arrow), glyphViewFrame=\(frame)")
-                            try XCTUnwrap(bitmap.representation(using: .png, properties: [:])).write(to: artifact("dotist-rotation-axis.png"))
+                        if abs(arrow.midY - pixels.midY) > 0.5 / scale,
+                           let dir = TestArtifacts.optionalDirectory(subdir: "group-header-rendering") {
+                            try XCTUnwrap(bitmap.representation(using: .png, properties: [:])).write(to: dir.appendingPathComponent("dotist-rotation-axis.png"))
                         }
                         XCTAssertEqual(arrow.midY, pixels.midY, accuracy: 0.5 / scale)
                     }
@@ -171,7 +157,7 @@ final class GroupHeaderRenderingTests: XCTestCase {
 
     /// Scan the entire height and separate only by horizontal glyph ranges.
     /// The reference axis is the complete rendered title, not its cap height,
-    /// its first word, a script sample, or a standalone ImageRenderer view.
+    /// its first word, a script sample, or a standalone renderer view.
     private func inkBounds(_ image: NSBitmapImageRep, x: Range<CGFloat>, y: Range<CGFloat>? = nil) -> CGRect? {
         let scale = CGFloat(image.pixelsWide) / image.size.width
         var left = image.pixelsWide, right = -1, top = image.pixelsHigh, bottom = -1
@@ -201,14 +187,12 @@ final class GroupHeaderRenderingTests: XCTestCase {
                                       ("生活", "zh-CN"), ("工作 Work", "zh-CN"), ("全部", "zh-TW")] {
                 for collapsed in [false, true] {
                     for hovered in [false, true] {
-                        let header = GroupCollapseHeader(title: title, language: language, collapsed: collapsed,
-                                                         hovered: hovered, toggle: {})
-                            .background(Color.white).environment(\.colorScheme, .light)
-                        let fixture = NativeRenderingFixture(header, size: CGSize(width: 320, height: 30))
+                        let header = GroupCollapseHeaderView(title: title, language: language, collapsed: collapsed, hovered: hovered, toggle: {})
+                        let fixture = NativeRenderingFixture(header, size: CGSize(width: 320, height: 30), appearance: .aqua, backgroundColor: .white)
                         defer { fixture.close() }
-                        let glyphs = try XCTUnwrap(fixture.descendants(GroupHeaderInkView.self).first)
+                        let glyphs = header.inkView
                         XCTAssertTrue(glyphs.window === fixture.window)
-                        XCTAssertNil(glyphs.hitTest(.zero), "Native label must leave the SwiftUI collapse button interactive")
+                        XCTAssertNil(glyphs.hitTest(.zero), "Native label must leave the collapse header interactive")
                         for scale: CGFloat in [1, 2] {
                             let image = try await fixture.capture(scale: scale)
                             let frame = fixture.host.convert(glyphs.bounds, from: glyphs)
@@ -224,10 +208,10 @@ final class GroupHeaderRenderingTests: XCTestCase {
                                 // The closest pixel-grid placement differs by at
                                 // most half a pixel when ink heights have opposite parity.
                                 XCTAssertEqual(symbolInk.midY, titleInk.midY, accuracy: 0.5 / scale, message)
-                                if abs(symbolInk.midY - titleInk.midY) > 0.5 / scale {
-                                    let url = try artifact("dotist-group-" + UUID().uuidString + ".png")
+                                if abs(symbolInk.midY - titleInk.midY) > 0.5 / scale,
+                                   let dir = TestArtifacts.optionalDirectory(subdir: "group-header-rendering") {
+                                    let url = dir.appendingPathComponent("dotist-group-" + UUID().uuidString + ".png")
                                     try XCTUnwrap(image.representation(using: .png, properties: [:])).write(to: url)
-                                    print("GROUP ACTUAL title=\(titleInk) symbol=\(symbolInk) artifact=\(url.path)")
                                 }
                             } else {
                                 XCTAssertNil(inkBounds(image, x: symbolRange), "Expanded, unhovered glyph remains hidden: \(message)")
@@ -239,23 +223,26 @@ final class GroupHeaderRenderingTests: XCTestCase {
         }
     }
 
-    /// Segmentation depends only on captured pixels, so this also runs against
-    /// the former SwiftUI header and proves its centering defect independently
-    /// of the new native view or its published geometry.
+    /// Segmentation depends only on captured pixels, independent of the
+    /// native view or its published geometry.
     func testDisclosureAxisFromIndependentWindowPixelSegmentation() async throws {
         let saved = DotistDesign.fontPreferences
         defer { DotistDesign.fontPreferences = saved }
-        let directory = try artifact("dotist-native-group-evidence")
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let directory = TestArtifacts.optionalDirectory(subdir: "group-header-rendering")
         var captures = ["profile,serif,title,collapsed,windowBacking,bitmapScale,drawScale,titleCenter,chevronCenter"]
         for (profileIndex, colorSpace) in [NSColorSpace.sRGB, .displayP3].enumerated() {
             for serif in ["newsreader", "source-serif-4", "system"] {
                 DotistDesign.fontPreferences = .init(serifLatin: serif)
                 for (title, language) in [("life", "en"), ("work", "en"), ("All", "en"), ("生活", "zh-CN"), ("工作 Work", "zh-CN")] {
                     for collapsed in [false, true] {
+                        let header = GroupCollapseHeaderView(title: title, language: language, collapsed: collapsed, hovered: true, toggle: {})
                         let fixture = NativeRenderingFixture(
-                            GroupCollapseHeader(title: title, language: language, collapsed: collapsed, hovered: true, toggle: {})
-                                .background(Color.white).environment(\.colorScheme, .light), size: CGSize(width: 320, height: 30), colorSpace: colorSpace)
+                            header,
+                            size: CGSize(width: 320, height: 30),
+                            colorSpace: colorSpace,
+                            appearance: .aqua,
+                            backgroundColor: .white
+                        )
                         defer { fixture.close() }
                         for scale: CGFloat in [1, 2] {
                             let image = try await fixture.capture(scale: scale)
@@ -271,7 +258,7 @@ final class GroupHeaderRenderingTests: XCTestCase {
                             let titleInk = try XCTUnwrap(inkBounds(image, x: 0..<split), "Complete title must be nonempty")
                             let disclosure = try XCTUnwrap(inkBounds(image, x: split..<320), "Disclosure must be nonempty")
                             captures.append("\(profileIndex),\(serif),\(title),\(collapsed),\(fixture.window.backingScaleFactor),\(scale),\(fixture.lastDrawingScale.map { String(describing: $0) } ?? "cached"),\(titleInk.midY),\(disclosure.midY)")
-                            if serif == "newsreader" && ["life", "work", "All"].contains(title) {
+                            if serif == "newsreader" && ["life", "work", "All"].contains(title), let directory {
                                 let name = "profile\(profileIndex)-\(title)-collapsed\(collapsed)-bitmap\(Int(scale)).png"
                                 try XCTUnwrap(image.representation(using: .png, properties: [:])).write(to: directory.appendingPathComponent(name))
                             }
@@ -284,21 +271,26 @@ final class GroupHeaderRenderingTests: XCTestCase {
                 }
             }
         }
-        try captures.joined(separator: "\n").write(to: directory.appendingPathComponent("capture-scales.csv"), atomically: true, encoding: .utf8)
-        print("Native group artifacts: \(directory.path); sRGB/P3 windows; screen backing=\(String(describing: NSScreen.main?.backingScaleFactor)).")
+        if let directory {
+            try captures.joined(separator: "\n").write(to: directory.appendingPathComponent("capture-scales.csv"), atomically: true, encoding: .utf8)
+        }
     }
 
     func testLongMixedTitleRemainsSingleLineAndKeepsDisclosureVisible() async throws {
-        let header = GroupCollapseHeader(title: "Vie et travail Projects gyp — a deliberately long group title", language: "fr",
-                                         collapsed: true, hovered: true, toggle: {})
-            .background(Color.white).environment(\.colorScheme, .light)
-        let fixture = NativeRenderingFixture(header, size: CGSize(width: 160, height: 30))
+        let header = GroupCollapseHeaderView(
+            title: "Vie et travail Projects gyp — a deliberately long group title",
+            language: "fr",
+            collapsed: true,
+            hovered: true,
+            toggle: {}
+        )
+        let fixture = NativeRenderingFixture(header, size: CGSize(width: 160, height: 30), appearance: .aqua, backgroundColor: .white)
         defer { fixture.close() }
-        let glyphs = try XCTUnwrap(fixture.descendants(GroupHeaderInkView.self).first)
+        let glyphs = header.inkView
         for scale: CGFloat in [1, 2] {
             let image = try await fixture.capture(scale: scale)
             let frame = fixture.host.convert(glyphs.bounds, from: glyphs)
-            XCTAssertLessThanOrEqual(frame.maxX, 128.5, "Preserve the header's 26pt trailing spacer and 6pt stack gap")
+            XCTAssertLessThanOrEqual(frame.maxX, 132.5, "Preserve the header's 28pt trailing reserve for the 22pt add button and 6pt gap")
             let title = try XCTUnwrap(inkBounds(image, x: frame.minX..<(frame.minX + glyphs.titleInkFrame.maxX)))
             let symbol = try XCTUnwrap(inkBounds(image, x: (frame.minX + glyphs.symbolInkFrame.minX)..<(frame.minX + glyphs.symbolInkFrame.maxX)))
             XCTAssertEqual(title.midY, symbol.midY, accuracy: 0.5 / scale)

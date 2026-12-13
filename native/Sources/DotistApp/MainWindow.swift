@@ -1,299 +1,7 @@
 import AppKit
 import Combine
 import DotistCore
-import SwiftUI
-
-struct MainWindow: View {
-    @Environment(\.accessibilityReduceMotion) var reduceMotion
-    @ObservedObject var model: AppModel
-    @ObservedObject var state: TaskPanelState
-    let showViews: () -> Void
-    let showSearch: () -> Void
-    let showSettings: () -> Void
-    let showGroupPanel: (String) -> Void
-    let collapse: () -> Void
-    var close: (() -> Void)? = nil
-    var primary = true
-    var isCompactOrAnimating: () -> Bool = { false }
-    var sideTabDropTarget: ((CGPoint) -> String?)? = nil
-    var endSideTabDrop: (() -> Void)? = nil
-    var initialUpcomingOpen = false
-    @ObservedObject var toolbarConfig = ToolbarConfig.shared
-    @State var panelHovered = false
-    @State var composerHovered = false
-    @State var composerFocused = false
-    @State var composerCueVisible = false
-    @State var composerCueGeneration = UUID()
-    @State var toolbarDrag: ToolbarDragSession?
-    @GestureState var toolbarGestureActive = false
-    @State private var toolbarFrames: [ToolbarItem: CGRect] = [:]
-    @State var showColorPicker = false
-    @State var shelfTarget: String?
-    @State var sideTabTarget: String?
-    @State var composer = ""
-    @State var composerComposing = false
-    @State var composerSubmitting = false
-    @State var selectedSuggestion = -1
-    @State var tagSuggestionsDismissed = false
-    @State var category = DotistGroup.inboxID
-    @State var composerDate = TaskEntryDate()
-    @State var addingToGroup: String?
-    @State var groupTitles: [String: String] = [:]
-    @State var groupSubmitting = false
-    @State var editing: String?
-    @State var pinnedFilteredTaskID: String?
-    @State var draftAfter: String?
-    @State var draftTitle = ""
-    @State var draftParent: String?
-    @State var draftPlan: TaskPlanScope?
-    @State var draftHeight: CGFloat = 20
-    @State var draftSaving = false
-    @State var emptyAddHovered = false
-    @State var emptyStateHeight: CGFloat = 0
-    @State var editedTitle = ""
-    @State var editSaving = false
-    @State var editHeight: CGFloat = 32
-    @State var editClickWindowPoint: CGPoint?
-    @State var pendingEdit: DotistTask?
-    @State var manageGroups = false
-    @State var manageTags = false
-    @State var showCalendar = false
-    @StateObject var filterPresentation = DateFilterPresentation()
-    @State var hideCompleted = false
-    @State var showDuePicker = false
-    @State var pickingTask: String?
-    @State var hoveredTask: String?
-    @State var hoveredGroup: String?
-    var customStart: String? {
-        get { state.customStart }
-        nonmutating set { state.customStart = newValue }
-    }
-    var customEnd: String? {
-        get { state.customEnd }
-        nonmutating set { state.customEnd = newValue }
-    }
-    @State var upcomingOpen = false
-    @State var todayDoneOpen = false
-    static let listSpace = "dotist-task-list"
-    @State var rowFrames: [TaskListRowFrame] = []
-    @State var groupFrames: [TaskListGroupFrame] = []
-    @State var shelfFrames: [String: CGRect] = [:]
-    @State var listViewport = CGRect.zero
-    @State var dragCancelled = false
-    @GestureState var reorderGestureActive = false
-    @GestureState var holdGestureActive = false
-    @State var hold = TaskHoldTracker()
-    @StateObject var reorderRuntime = TaskReorderRuntime()
-    @State var dragMotion = TaskDragMotion()
-    @StateObject var selection = TaskSelectionController()
-    @State var notice: String?
-    @State var noticeLifetime = PausableToastLifetime(duration: 2)
-    @State var undoToastLifetime = PausableToastLifetime(duration: 7)
-    @State var undoToastVisible = false
-    @State var ghostFrame = CGRect.zero
-
-    var drag: TaskListDrag? {
-        get { reorderRuntime.drag }
-        nonmutating set { reorderRuntime.drag = newValue }
-    }
-
-    private var textColor: Color { DotistDesign.ink }
-    var panelTasks: [DotistTask] {
-        var tasks = state.activeTag.map { TaskTags.filter(model.tasks, tag: $0, description: model.tagDescription) } ?? model.tasks
-        if let pinned = pinnedFilteredTaskID ?? drag?.taskID,
-           !tasks.contains(where: { $0.id == pinned }),
-           let task = model.tasks.first(where: { $0.id == pinned }) {
-            let hierarchy = TaskHierarchy(model.tasks)
-            var existing = Set(tasks.map(\.id))
-            for item in hierarchy.ancestors(of: pinned) + [task] where existing.insert(item.id).inserted {
-                tasks.append(item)
-            }
-        }
-        return tasks.filter { state.groupID == nil || $0.category == state.groupID }
-    }
-    func font(_ size: CGFloat, _ weight: NSFont.Weight = .regular, serif: Bool = false) -> Font {
-        (serif ? DotistDesign.nameFont(size, weight: weight, language: model.language) : DotistDesign.textFont(size, weight: weight, language: model.language))
-    }
-
-    private var guardedRowFrames: [CGRect] {
-        let clippedRows = rowFrames.compactMap { row -> CGRect? in
-            guard !listViewport.isEmpty else { return row.frame }
-            let clipped = row.frame.intersection(listViewport)
-            return clipped.isNull || clipped.isEmpty ? nil : clipped
-        }
-        return clippedRows + Array(toolbarFrames.values)
-    }
-
-    var body: some View {
-        #if DOTIST_BENCH
-        let _ = BenchPerf.count(.mainWindowBody)
-        #endif
-        VStack(spacing: 0) {
-            if let error = model.error {
-                Text(model.text(error)).font(font(12)).foregroundColor(DotistDesign.danger).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 16)
-            }
-            if manageTags {
-                TagManager(model: model, close: { manageTags = false }, groups: { manageTags = false; manageGroups = true }, select: { tag in state.activeTag = tag; state.scope = "all" }, onRename: { old, new in
-                    if state.activeTag == old { state.activeTag = new }
-                })
-            } else if manageGroups {
-                GroupManager(model: model, close: { manageGroups = false }, tags: { manageGroups = false; manageTags = true })
-            } else {
-                header
-                DateFilterPushdown(isOpen: filterPresentation.isOpen) { filterStrip }
-                VStack(spacing: 0) {
-                    activeFilterLine
-                    if model.tagCounts.contains(where: { $0.open > 0 }) { tagBar }
-                    taskList
-                }.background(DateFilterContentClickObserver(enabled: filterPresentation.isOpen, dismiss: filterPresentation.contentClicked))
-            }
-            if !manageGroups && !manageTags {
-                composerArea
-                    .background(DateFilterContentClickObserver(enabled: filterPresentation.isOpen, dismiss: filterPresentation.contentClicked))
-            }
-        }
-        .coordinateSpace(name: Self.listSpace)
-        .overlay(alignment: .topLeading) {
-            ghostConnector
-            if let drag {
-                TaskLiftedBlock(drag: drag, motion: dragMotion) { row in
-                    rowContent(row.task, children: model.children(of: row.task), sub: row.sub, allTasks: row.allTasks, previous: nil,
-                               hideDue: row.hideDue, titleParts: model.tags(for: row.task), actionsVisible: false,
-                               selected: selection.value.ids.contains(row.task.id), depthOverride: row.depth)
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                .allowsHitTesting(false)
-                .mask(alignment: .topLeading) {
-                    Rectangle().frame(width: listViewport.width, height: listViewport.height).offset(x: listViewport.minX, y: listViewport.minY)
-                }
-            }
-        }
-        .background(TaskPickupFrameProbe(runtime: reorderRuntime, role: .panel))
-        .background(TaskReorderInteractionGuard(
-            rowFrames: guardedRowFrames,
-            dragging: drag != nil,
-            cancel: cancelReorder,
-            undoRedo: handleUndoShortcut,
-            dismissEditor: dismissEditorFromOutsideClick,
-            onPointerDown: { hitEditor in
-                hold.pointerInsideEditor = hitEditor
-                hold.dismissedEditingTaskID = nil
-            },
-            onPointerUp: {
-                hold.pointerInsideEditor = false
-                if pinnedFilteredTaskID != nil { pinnedFilteredTaskID = nil }
-            }
-        ))
-        .onPreferenceChange(TaskListRowFrame.Key.self) {
-            if rowFrames != $0 {
-                rowFrames = $0
-                updateGhostFrame()
-                if drag == nil { selection.ensureValidFocusTarget(in: displayOrder) }
-            }
-        }
-        .onPreferenceChange(TaskListGroupFrame.Key.self) { if groupFrames != $0 { groupFrames = $0; updateGhostFrame() } }
-        .preference(key: TaskGhostFrameKey.self, value: ghostFrame)
-        .onChange(of: listViewport) { _ in updateGhostFrame() }
-        .onPreferenceChange(ToolbarFrameKey.self) { toolbarFrames = $0 }
-        .onChange(of: toolbarGestureActive) { active in if !active { toolbarDrag = nil } }
-        .onPreferenceChange(TaskShelfFrameKey.self) { shelfFrames = $0 }
-        .onChange(of: holdGestureActive) { active in
-            if !active {
-                hold.finish()
-                DispatchQueue.main.async { if drag?.committing == false, !reorderGestureActive { cancelReorder() } }
-            }
-        }
-        .onChange(of: reorderGestureActive) { active in
-            traceReorder("swiftui.active-change", fields: ["newActive": "\(active)"])
-            if !active {
-                DispatchQueue.main.async {
-                    if drag?.committing == false { cancelReorder() }
-                    dragCancelled = false
-                }
-            }
-        }
-        .onDemandTimer(every: 1.0 / 30, active: drag != nil) {
-            #if DOTIST_BENCH
-            BenchPerf.count(.timer30Hz)
-            #endif
-            autoScrollReorder()
-        }
-        .onReceive(model.$undo) { entry in
-            undoToastVisible = entry != nil
-            undoToastLifetime.restart(at: ProcessInfo.processInfo.systemUptime)
-        }
-        .onDemandTimer(every: 0.1, active: undoToastVisible || notice != nil) {
-            #if DOTIST_BENCH
-            BenchPerf.count(.timer10Hz)
-            #endif
-            let now = ProcessInfo.processInfo.systemUptime
-            if undoToastVisible && !undoToastLifetime.isVisible(at: now) { undoToastVisible = false }
-            if notice != nil && !noticeLifetime.isVisible(at: now) { notice = nil }
-        }
-        .onDisappear { filterPresentation.dismiss(); traceReorder("lifecycle.disappear"); cancelReorder(); reorderRuntime.handleInput = nil; leaveInputs(); selection.update { $0.clear() } }
-        .onHover { panelHovered = $0 }
-        .foregroundColor(textColor)
-        .onAppear {
-            category = state.groupID ?? DotistGroup.inboxID
-            reorderRuntime.handleInput = handleReorderInput
-            selection.onFocusTargetChanged = { [weak model] _, _ in model?.sealUndoHistory() }
-            if initialUpcomingOpen { upcomingOpen = true }
-        }
-        .onChange(of: showCalendar) { _, open in filterPresentation.dateControlsChanged(open) }
-        .onChange(of: state.groupID) { id in
-            cancelReorder()
-            category = id ?? DotistGroup.inboxID
-            leaveInputs()
-            selection.update { $0.clear() }
-            selection.ensureValidFocusTarget(in: displayOrder)
-        }
-        .onChange(of: model.tasks) { _ in
-            pruneStaleInputState()
-            selection.ensureValidFocusTarget(in: displayOrder)
-        }
-        .onChange(of: hideCompleted) { _ in
-            pruneStaleInputState()
-            selection.ensureValidFocusTarget(in: displayOrder)
-        }
-        .onChange(of: state.activeTag) { _ in
-            pruneStaleInputState()
-            selection.ensureValidFocusTarget(in: displayOrder)
-        }
-        .onChange(of: state.customStart) { _ in
-            pruneStaleInputState()
-            selection.ensureValidFocusTarget(in: displayOrder)
-        }
-        .onChange(of: state.customEnd) { _ in
-            pruneStaleInputState()
-            selection.ensureValidFocusTarget(in: displayOrder)
-        }
-        .onChange(of: model.groups) { groups in
-            if let id = state.groupID, !groups.contains(where: { $0.id == id }) { state.groupID = nil }
-            if !groups.contains(where: { $0.id == category }) { category = state.groupID ?? DotistGroup.inboxID }
-        }
-        .onChange(of: model.tagDescription) { _ in
-            if let tag = state.activeTag, !model.tagCounts.contains(where: { $0.tag == tag && $0.open > 0 }) { state.activeTag = nil }
-        }
-        .onChange(of: model.scope) { scope in if primary { state.scope = scope } }
-        .onChange(of: state.scope) { scope in
-            if composer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                composerDate.contextDay = nil
-            }
-            cancelReorder()
-            leaveInputs()
-            selection.update { $0.clear() }
-            selection.ensureValidFocusTarget(in: displayOrder)
-            if primary { model.scope = scope }
-        }
-        .onChange(of: model.scopeNavigation) { _ in
-            guard primary else { return }
-            state.activeTag = nil
-            customStart = nil; customEnd = nil
-            manageGroups = false; manageTags = false
-        }
-    }
-
-}
+import QuartzCore
 
 @MainActor
 final class OnDemandTimerDriver: ObservableObject {
@@ -325,23 +33,647 @@ final class OnDemandTimerDriver: ObservableObject {
     isolated deinit { stop() }
 }
 
-private struct OnDemandTimerModifier: ViewModifier {
-    let interval: TimeInterval
-    let active: Bool
-    let action: () -> Void
-    @StateObject private var driver = OnDemandTimerDriver()
+/// Pure AppKit + Core Animation main task panel view (replaces SwiftUI MainWindow).
+@MainActor
+final class MainPanelView: FlippedView {
+    let model: AppModel
+    let state: TaskPanelState
+    let showViews: () -> Void
+    let showSearch: () -> Void
+    let showSettings: () -> Void
+    let showGroupPanel: (String) -> Void
+    let collapse: () -> Void
+    let close: (() -> Void)?
+    let primary: Bool
+    let isCompactOrAnimating: () -> Bool
+    let sideTabDropTarget: ((CGPoint) -> String?)?
+    let endSideTabDrop: (() -> Void)?
 
-    func body(content: Content) -> some View {
-        driver.action = action
-        return content
-            .onAppear { driver.setActive(active, every: interval) }
-            .onChange(of: active) { _, isActive in driver.setActive(isActive, every: interval) }
-            .onDisappear { driver.stop() }
+    let toolbarConfig = ToolbarConfig.shared
+    let filterPresentation = DateFilterPresentation()
+    let filterPushdownMotion = DateFilterSelectionMotion(selected: false)
+    let reorderRuntime = TaskReorderRuntime()
+    let dragMotion = TaskDragMotion()
+    let selection = TaskSelectionController()
+    let hold = TaskHoldTracker()
+
+    // MARK: - Panel State
+    var panelHovered = false { didSet { if panelHovered != oldValue { updateToolbarVisibility(animated: true) } } }
+    var composerHovered = false { didSet { if composerHovered != oldValue { updateComposerBar() } } }
+    var composerFocused = false { didSet { if composerFocused != oldValue { handleComposerFocusChanged() } } }
+    var composerCueVisible = false { didSet { updateComposerCue() } }
+    var composerCueGeneration = UUID()
+
+    var toolbarDrag: ToolbarDragSession?
+    var toolbarFrames: [ToolbarItem: CGRect] = [:]
+    var activePopover: NSPopover?
+    var activePopoverKind: PopoverKind?
+    enum PopoverKind: Equatable { case color, calendar, composerDue, taskDue(String) }
+
+    var shelfTarget: String?
+    var sideTabTarget: String?
+    var shelfFrames: [String: CGRect] = [:]
+
+    var composerText = ""
+    var composerComposing = false
+    var composerSubmitting = false
+    var selectedSuggestion = -1
+    var tagSuggestionsDismissed = false
+    var category = DotistGroup.inboxID
+    var composerDate = TaskEntryDate()
+
+    var addingToGroup: String?
+    var groupTitles: [String: String] = [:]
+    var groupSubmitting = false
+    var editingTaskID: String?
+    var pinnedFilteredTaskID: String?
+    var draftAfterTaskID: String?
+    var draftTitle = ""
+    var draftParentID: String?
+    var draftPlan: TaskPlanScope?
+    var draftHeight: CGFloat = 32
+    var draftSaving = false
+    var editedTitle = ""
+    var editSaving = false
+    var editHeight: CGFloat = 32
+    var editClickWindowPoint: CGPoint?
+    var pendingEdit: DotistTask?
+
+    var manageGroups = false { didSet { if manageGroups != oldValue { updateManagerOverlay() } } }
+    var manageTags = false { didSet { if manageTags != oldValue { updateManagerOverlay() } } }
+
+    var hideCompleted = false
+    var hoveredTaskID: String?
+    var hoveredGroupID: String?
+    var upcomingOpen = false
+    var todayDoneOpen = false
+
+    var dragCancelled = false
+    var drag: TaskListDrag? {
+        get { reorderRuntime.drag }
+        set { reorderRuntime.drag = newValue }
     }
-}
+    var ghostFrame = CGRect.zero
+    var rowFrames: [TaskListRowFrame] = []
+    var groupFrames: [TaskListGroupFrame] = []
+    var listViewport = CGRect.zero
+    var presentedEntries: [TaskListEntry] = []
 
-private extension View {
-    func onDemandTimer(every interval: TimeInterval, active: Bool, perform action: @escaping () -> Void) -> some View {
-        modifier(OnDemandTimerModifier(interval: interval, active: active, action: action))
+    var notice: String?
+    var noticeLifetime = PausableToastLifetime(duration: 2)
+    var undoToastLifetime = PausableToastLifetime(duration: 7)
+    var undoToastVisible = false
+
+    // MARK: - Subviews
+    let errorLabel = OpticalTextView(title: "", size: 12, language: "en", color: DotistDesign.danger)
+    let headerContainer = FlippedView()
+    let headerDragBackground = WindowDragHandleView()
+    var toolbarItemViews: [ToolbarItem: NSView] = [:]
+    var closePanelButton: DotistPlainButton?
+
+    let filterStripClipView = FlippedView()
+    let filterStripGlass = TransientGlassView()
+    let filterStripScroll = NSScrollView()
+    let filterStripDoc = FlippedView()
+    let filterStripMaskLayer = CAGradientLayer()
+    let filterStripHoverView = DateFilterHoverView()
+    var filterButtons: [DraggableFilterButtonView] = []
+
+    let contentBelowFilterView = FlippedView()
+    let contentClickObserver = DateFilterContentClickView()
+    let composerClickObserver = DateFilterContentClickView()
+    let activeFilterLineView = FlippedView()
+    let activeFilterLabel = OpticalTextView(title: "", size: 12, language: "en", color: DotistDesign.faint)
+    let todayCountLabel = OpticalTextView(title: "", size: 12, language: "en", color: DotistDesign.faint)
+
+    let tagBarView = FlippedView()
+    let listHostView = FlippedView()
+    let taskScrollView = NSScrollView()
+    let taskTableView = DotistTaskTableView()
+    let contentTransitionOpacity = TaskContentTransitionOpacity()
+    let contentTransitionView = TaskContentTransitionView()
+    let emptyStateView = TaskEmptyStateView()
+
+    let composerAreaView = FlippedView()
+    let composerBarView = FlippedView()
+    let composerTopRule = CALayer()
+    let composerFocusGlass = TransientGlassView()
+    let composerCueLayer = CAShapeLayer()
+    let composerGroupButton = DotistPlainButton()
+    let composerGroupLabel = ComposerGroupLabelView()
+    let composerField = ComposerTextField()
+    let composerDueButton = DotistPlainButton()
+    let composerDueLabel = OpticalTextView(title: "", size: 12, language: "en", color: DotistDesign.muted)
+    let composerCalendarIcon = OpticalSymbolView(name: "calendar", size: ComposerMetrics.calendarSize, color: DotistDesign.muted)
+    let tagSuggestionsPopup = FlippedView()
+    let tagSuggestionsGlass = TransientGlassView()
+    #if DEBUG
+    let composerLayoutAnchor = ComposerBarLayoutAnchorView()
+    #endif
+
+    let groupShelfScroll = NSScrollView()
+    let groupShelfDoc = FlippedView()
+    var groupShelfLabels: [(id: String, view: OpticalTextView)] = []
+
+    let toastContainer = FlippedView()
+    let toastGlass = TransientGlassView()
+    let toastLabel = OpticalTextView(title: "", size: 13, language: "en", color: DotistDesign.muted)
+    let toastUndoButton = DotistPlainButton()
+    let toastUndoLabel = OpticalTextView(title: "", size: 13, weight: .medium, language: "en", color: DotistDesign.accent)
+    let toastCloseButton = DotistPlainButton()
+    var toastTrackingArea: NSTrackingArea?
+
+    let ghostConnectorView = TaskGhostConnectorView()
+    let liftedBlockView = TaskLiftedBlockView()
+    let interactionGuardView = TaskReorderInteractionGuardView()
+
+    var groupManagerView: GroupManagerView?
+    var tagManagerView: TagManagerView?
+
+    let autoScrollTimer = OnDemandTimerDriver()
+    let toastTimer = OnDemandTimerDriver()
+    private var panelTrackingArea: NSTrackingArea?
+    var composerTrackingArea: NSTrackingArea?
+    private var subscriptions: Set<AnyCancellable> = []
+    private var pendingReloadScheduled = false
+    private var syncingScope = false
+
+    var customStart: String? {
+        get { state.customStart }
+        set { state.customStart = newValue }
+    }
+    var customEnd: String? {
+        get { state.customEnd }
+        set { state.customEnd = newValue }
+    }
+
+    var panelTasks: [DotistTask] {
+        var tasks = state.activeTag.map { TaskTags.filter(model.tasks, tag: $0, description: model.tagDescription) } ?? model.tasks
+        if let pinned = pinnedFilteredTaskID ?? drag?.taskID,
+           !tasks.contains(where: { $0.id == pinned }),
+           let task = model.tasks.first(where: { $0.id == pinned }) {
+            let hierarchy = TaskHierarchy(model.tasks)
+            var existing = Set(tasks.map(\.id))
+            for item in hierarchy.ancestors(of: pinned) + [task] where existing.insert(item.id).inserted {
+                tasks.append(item)
+            }
+        }
+        return tasks.filter { state.groupID == nil || $0.category == state.groupID }
+    }
+
+    init(
+        model: AppModel,
+        state: TaskPanelState,
+        showViews: @escaping () -> Void,
+        showSearch: @escaping () -> Void,
+        showSettings: @escaping () -> Void,
+        showGroupPanel: @escaping (String) -> Void,
+        collapse: @escaping () -> Void,
+        close: (() -> Void)? = nil,
+        primary: Bool = true,
+        isCompactOrAnimating: @escaping () -> Bool = { false },
+        sideTabDropTarget: ((CGPoint) -> String?)? = nil,
+        endSideTabDrop: (() -> Void)? = nil,
+        initialUpcomingOpen: Bool = false
+    ) {
+        self.model = model
+        self.state = state
+        self.showViews = showViews
+        self.showSearch = showSearch
+        self.showSettings = showSettings
+        self.showGroupPanel = showGroupPanel
+        self.collapse = collapse
+        self.close = close
+        self.primary = primary
+        self.isCompactOrAnimating = isCompactOrAnimating
+        self.sideTabDropTarget = sideTabDropTarget
+        self.endSideTabDrop = endSideTabDrop
+        self.upcomingOpen = initialUpcomingOpen
+        self.category = state.groupID ?? DotistGroup.inboxID
+        super.init(frame: NSRect(x: 0, y: 0, width: 364, height: 620))
+        wantsLayer = true
+
+        setupHierarchy()
+        setupToolbar()
+        setupFilterStrip()
+        setupTaskList()
+        setupComposerArea()
+        setupOverlaysAndGuard()
+        bindState()
+        reloadAll()
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    isolated deinit {
+        autoScrollTimer.stop()
+        toastTimer.stop()
+        filterPushdownMotion.stop()
+        filterStripHoverView.stop()
+        contentClickObserver.stop()
+        composerClickObserver.stop()
+        contentTransitionView.stop(publishOpacity: false)
+        interactionGuardView.stop()
+    }
+
+    private func setupHierarchy() {
+        addSubview(interactionGuardView)
+        addSubview(errorLabel)
+        addSubview(headerContainer)
+        addSubview(filterStripClipView)
+
+        contentBelowFilterView.addSubview(contentClickObserver)
+        contentBelowFilterView.addSubview(activeFilterLineView)
+        contentBelowFilterView.addSubview(tagBarView)
+        contentBelowFilterView.addSubview(listHostView)
+        addSubview(contentBelowFilterView)
+
+        composerAreaView.addSubview(composerClickObserver)
+        addSubview(composerAreaView)
+        addSubview(ghostConnectorView)
+        addSubview(liftedBlockView)
+        addSubview(toastContainer)
+        addSubview(tagSuggestionsPopup)
+    }
+
+    private func setupOverlaysAndGuard() {
+        reorderRuntime.registerPickup(self, role: .panel)
+        reorderRuntime.handleInput = { [weak self] input in
+            self?.handleReorderInput(input)
+        }
+        selection.onFocusTargetChanged = { [weak model] _, _ in
+            model?.sealUndoHistory()
+        }
+        selection.onSelectionChanged = { [weak self] _ in
+            self?.refreshVisibleTaskRowAppearance()
+        }
+        selection.navigation.sink { [weak self] id in
+            self?.scrollToTaskID(id)
+        }.store(in: &subscriptions)
+
+        interactionGuardView.cancel = { [weak self] in self?.cancelReorder() }
+        interactionGuardView.undoRedo = { [weak self] redo in self?.handleUndoShortcut(redo: redo) ?? false }
+        interactionGuardView.dismissEditor = { [weak self] in self?.dismissEditorFromOutsideClick() }
+        interactionGuardView.onPointerDown = { [weak self] hitEditor in
+            self?.hold.pointerInsideEditor = hitEditor
+            self?.hold.dismissedEditingTaskID = nil
+        }
+        interactionGuardView.onPointerUp = { [weak self] in
+            self?.hold.pointerInsideEditor = false
+            if self?.pinnedFilteredTaskID != nil {
+                self?.pinnedFilteredTaskID = nil
+                self?.scheduleReload()
+            }
+        }
+
+        autoScrollTimer.action = { [weak self] in
+            #if DOTIST_BENCH
+            BenchPerf.count(.timer30Hz)
+            #endif
+            self?.autoScrollReorder()
+        }
+        toastTimer.action = { [weak self] in
+            #if DOTIST_BENCH
+            BenchPerf.count(.timer10Hz)
+            #endif
+            self?.tickToasts()
+        }
+    }
+
+    private func bindState() {
+        model.$tasks.dropFirst().sink { [weak self] _ in
+            self?.scheduleReload()
+        }.store(in: &subscriptions)
+
+        model.$groups.dropFirst().sink { [weak self] groups in
+            guard let self else { return }
+            if let id = self.state.groupID, !groups.contains(where: { $0.id == id }) { self.state.groupID = nil }
+            if !groups.contains(where: { $0.id == self.category }) { self.category = self.state.groupID ?? DotistGroup.inboxID }
+            self.scheduleReload()
+        }.store(in: &subscriptions)
+
+        model.$settings.dropFirst().sink { [weak self] _ in
+            self?.scheduleReload()
+        }.store(in: &subscriptions)
+
+        model.$tagDescription.dropFirst().sink { [weak self] _ in
+            guard let self else { return }
+            if let tag = self.state.activeTag, !self.model.tagCounts.contains(where: { $0.tag == tag && $0.open > 0 }) {
+                self.state.activeTag = nil
+            }
+            self.scheduleReload()
+        }.store(in: &subscriptions)
+
+        model.$error.dropFirst().sink { [weak self] _ in
+            self?.updateErrorBanner()
+            self?.needsLayout = true
+        }.store(in: &subscriptions)
+
+        model.$undo.dropFirst().sink { [weak self] entry in
+            guard let self else { return }
+            self.undoToastVisible = entry != nil
+            self.undoToastLifetime.restart(at: ProcessInfo.processInfo.systemUptime)
+            self.updateToastVisibility()
+        }.store(in: &subscriptions)
+
+        model.$scope.dropFirst().sink { [weak self] scope in
+            guard let self, self.primary, !self.syncingScope else { return }
+            if self.state.scope != scope {
+                self.syncingScope = true
+                self.state.scope = scope
+                self.syncingScope = false
+            }
+        }.store(in: &subscriptions)
+
+        model.$scopeNavigation.dropFirst().sink { [weak self] _ in
+            guard let self, self.primary else { return }
+            self.state.activeTag = nil
+            self.customStart = nil
+            self.customEnd = nil
+            self.manageGroups = false
+            self.manageTags = false
+            self.scheduleReload()
+        }.store(in: &subscriptions)
+
+        model.$gotoGroup.dropFirst().sink { [weak self] id in
+            guard let self, self.primary, let id else { return }
+            self.state.groupID = id == DotistGroup.inboxID ? nil : id
+            self.reloadListEntries()
+            self.scrollToGroupID(id)
+            self.model.gotoGroup = nil
+        }.store(in: &subscriptions)
+
+        model.$focusNavigation.dropFirst().sink { [weak self] _ in
+            guard let self, self.primary, let id = self.model.focusId else { return }
+            if let task = self.model.tasks.first(where: { $0.id == id }), task.completed, self.hideCompleted {
+                self.hideCompleted = false
+            }
+            self.reloadListEntries()
+            self.selection.setFocusTarget(id)
+            self.scrollToTaskID(id)
+        }.store(in: &subscriptions)
+
+        state.$groupID.dropFirst().sink { [weak self] id in
+            guard let self else { return }
+            self.cancelReorder()
+            self.category = id ?? DotistGroup.inboxID
+            self.leaveInputs()
+            self.selection.update { $0.clear() }
+            self.scheduleReload()
+        }.store(in: &subscriptions)
+
+        state.$scope.dropFirst().sink { [weak self] scope in
+            guard let self else { return }
+            if self.composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                self.composerDate.contextDay = nil
+            }
+            self.cancelReorder()
+            self.leaveInputs()
+            self.selection.update { $0.clear() }
+            if self.primary && !self.syncingScope && self.model.scope != scope {
+                self.syncingScope = true
+                self.model.scope = scope
+                self.syncingScope = false
+            }
+            self.scheduleReload()
+        }.store(in: &subscriptions)
+
+        state.$activeTag.dropFirst().sink { [weak self] _ in
+            self?.scheduleReload()
+        }.store(in: &subscriptions)
+
+        state.$customStart.dropFirst().sink { [weak self] _ in
+            self?.scheduleReload()
+        }.store(in: &subscriptions)
+
+        state.$customEnd.dropFirst().sink { [weak self] _ in
+            self?.scheduleReload()
+        }.store(in: &subscriptions)
+
+        state.$collapsedGroups.dropFirst().sink { [weak self] _ in
+            self?.pruneStaleInputState()
+            self?.scheduleReload()
+        }.store(in: &subscriptions)
+
+        toolbarConfig.$order.dropFirst().sink { [weak self] _ in
+            self?.rebuildToolbarControls()
+        }.store(in: &subscriptions)
+
+        toolbarConfig.$visibility.dropFirst().sink { [weak self] _ in
+            self?.rebuildToolbarControls()
+        }.store(in: &subscriptions)
+
+        filterPresentation.$isOpen.dropFirst().sink { [weak self] open in
+            guard let self else { return }
+            self.filterPushdownMotion.setSelected(open, reduceMotion: DotistMotion.shouldReduceMotion)
+            self.filterStripHoverView.enabled = open
+            self.contentClickObserver.enabled = open
+            self.composerClickObserver.enabled = open
+            self.updateToolbarButtonStates()
+            self.needsLayout = true
+        }.store(in: &subscriptions)
+
+        filterPushdownMotion.onFractionChanged = { [weak self] _ in
+            self?.needsLayout = true
+            self?.layout()
+        }
+
+        DotistTypography.shared.$preferences.dropFirst().sink { [weak self] _ in
+            self?.scheduleReload()
+        }.store(in: &subscriptions)
+    }
+
+    func scheduleReload() {
+        guard !pendingReloadScheduled else { return }
+        pendingReloadScheduled = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.pendingReloadScheduled = false
+            self.reloadAll()
+        }
+    }
+
+    func reloadAll() {
+        pruneStaleInputState()
+        updateErrorBanner()
+        rebuildToolbarControls()
+        rebuildFilterStripButtons()
+        updateActiveFilterLine()
+        rebuildTagBar()
+        reloadListEntries()
+        updateComposerBar()
+        updateToastVisibility()
+        needsLayout = true
+        layout()
+        selection.ensureValidFocusTarget(in: displayOrder)
+    }
+
+    private func updateErrorBanner() {
+        if let err = model.error {
+            errorLabel.isHidden = false
+            errorLabel.title = model.text(err)
+            errorLabel.language = model.language
+        } else {
+            errorLabel.isHidden = true
+        }
+    }
+
+    private func updateManagerOverlay() {
+        groupManagerView?.removeFromSuperview()
+        groupManagerView = nil
+        tagManagerView?.removeFromSuperview()
+        tagManagerView = nil
+
+        let showingManager = manageGroups || manageTags
+        headerContainer.isHidden = showingManager
+        filterStripClipView.isHidden = showingManager
+        contentBelowFilterView.isHidden = showingManager
+        composerAreaView.isHidden = showingManager
+
+        if manageTags {
+            let view = TagManagerView(
+                model: model,
+                close: { [weak self] in self?.manageTags = false },
+                groups: { [weak self] in self?.manageTags = false; self?.manageGroups = true },
+                select: { [weak self] tag in self?.state.activeTag = tag; self?.state.scope = "all" },
+                onRename: { [weak self] old, new in
+                    if self?.state.activeTag == old { self?.state.activeTag = new }
+                }
+            )
+            addSubview(view)
+            tagManagerView = view
+        } else if manageGroups {
+            let view = GroupManagerView(
+                model: model,
+                close: { [weak self] in self?.manageGroups = false },
+                tags: { [weak self] in self?.manageGroups = false; self?.manageTags = true }
+            )
+            addSubview(view)
+            groupManagerView = view
+        }
+        needsLayout = true
+        layout()
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let panelTrackingArea { removeTrackingArea(panelTrackingArea) }
+        let area = NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self, userInfo: nil)
+        addTrackingArea(area)
+        panelTrackingArea = area
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        if event.trackingArea === panelTrackingArea {
+            panelHovered = true
+        } else if event.trackingArea === composerTrackingArea {
+            composerHovered = true
+        } else if event.trackingArea === toastTrackingArea {
+            let now = ProcessInfo.processInfo.systemUptime
+            noticeLifetime.setHovered(true, at: now)
+            undoToastLifetime.setHovered(true, at: now)
+        }
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        if event.trackingArea === panelTrackingArea {
+            panelHovered = false
+        } else if event.trackingArea === composerTrackingArea {
+            composerHovered = false
+        } else if event.trackingArea === toastTrackingArea {
+            let now = ProcessInfo.processInfo.systemUptime
+            noticeLifetime.setHovered(false, at: now)
+            undoToastLifetime.setHovered(false, at: now)
+        }
+    }
+
+    override func layout() {
+        super.layout()
+        let w = bounds.width
+        let h = bounds.height
+        guard w > 0, h > 0 else { return }
+
+        interactionGuardView.frame = bounds
+
+        if let gm = groupManagerView {
+            gm.frame = bounds
+            return
+        }
+        if let tm = tagManagerView {
+            tm.frame = bounds
+            return
+        }
+
+        var y: CGFloat = 0
+        if !errorLabel.isHidden {
+            errorLabel.frame = CGRect(x: 16, y: y + 4, width: max(0, w - 32), height: 18)
+            y += 22
+        }
+
+        headerContainer.frame = CGRect(x: 0, y: y, width: w, height: 44)
+        layoutToolbar()
+        y += 44
+
+        let filterFraction = filterPushdownMotion.fraction
+        let filterH = (TaskDateFilterMetrics.rowHeight * filterFraction).rounded()
+        filterStripClipView.frame = CGRect(x: 0, y: y, width: w, height: filterH)
+        filterStripClipView.alphaValue = filterFraction
+        filterStripClipView.isHidden = filterFraction <= 0.001
+        layoutFilterStrip(width: w)
+        y += filterH
+
+        let composerH = ComposerMetrics.barHeight
+        let belowH = max(0, h - y - composerH)
+        contentBelowFilterView.frame = CGRect(x: 0, y: y, width: w, height: belowH)
+        contentClickObserver.frame = contentBelowFilterView.bounds
+        composerClickObserver.frame = composerAreaView.bounds
+
+        var by: CGFloat = 0
+        activeFilterLineView.frame = CGRect(x: 0, y: by, width: w, height: 22)
+        layoutActiveFilterLine()
+        by += 22
+
+        let hasTags = model.tagCounts.contains { $0.open > 0 }
+        tagBarView.isHidden = !hasTags
+        if hasTags {
+            tagBarView.frame = CGRect(x: 0, y: by, width: w, height: 24)
+            layoutTagBar()
+            by += 24
+        }
+
+        let listH = max(0, belowH - by)
+        let savedScrollOrigin = taskScrollView.contentView.bounds.origin
+        listHostView.frame = CGRect(x: 0, y: by, width: w, height: listH)
+        taskScrollView.frame = listHostView.bounds
+        if savedScrollOrigin == .zero && taskScrollView.contentView.bounds.origin != .zero {
+            taskScrollView.contentView.setBoundsOrigin(.zero)
+            taskScrollView.reflectScrolledClipView(taskScrollView.contentView)
+        }
+        contentTransitionView.frame = listHostView.bounds
+        emptyStateView.frame = listHostView.bounds
+        if let col = taskTableView.tableColumns.first {
+            let colW = max(100, w)
+            if abs(col.width - colW) > 0.5 { col.width = colW }
+        }
+        taskScrollView.layoutSubtreeIfNeeded()
+        taskTableView.layoutSubtreeIfNeeded()
+        listViewport = convert(listHostView.bounds, from: listHostView)
+
+        composerAreaView.frame = CGRect(x: 0, y: h - composerH, width: w, height: composerH)
+        layoutComposerArea()
+
+        ghostConnectorView.frame = bounds
+        layoutToastAndSuggestions()
+        updateGuardRowFrames()
+    }
+
+    func updateGuardRowFrames() {
+        let clippedRows = rowFrames.compactMap { row -> CGRect? in
+            guard !listViewport.isEmpty else { return row.frame }
+            let clipped = row.frame.intersection(listViewport)
+            return clipped.isNull || clipped.isEmpty ? nil : clipped
+        }
+        interactionGuardView.rowFrames = clippedRows + Array(toolbarFrames.values)
+        interactionGuardView.dragging = drag != nil
     }
 }

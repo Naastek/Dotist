@@ -1,6 +1,6 @@
 import AppKit
 import CoreGraphics
-import SwiftUI
+import QuartzCore
 
 /// Physically-derived Liquid Glass optical rim & feathered interior mask renderer.
 ///
@@ -68,7 +68,7 @@ enum LiquidGlassOpticsRenderer {
                 mode = .box
             } else {
                 let rect = CGRect(x: -halfX, y: -halfY, width: 2.0 * halfX, height: 2.0 * halfY)
-                let cgPath = RoundedRectangle(cornerRadius: radius, style: .continuous).path(in: rect).cgPath
+                let cgPath = DotistContinuousPath.roundedRect(in: rect, cornerRadius: radius)
                 var rawPoints: [(x: Double, y: Double)] = []
                 var current = CGPoint.zero
                 var subpathStart = CGPoint.zero
@@ -480,47 +480,100 @@ enum LiquidGlassOpticsRenderer {
     }
 }
 
-/// SwiftUI view presenting the cached physical continuous-corner Liquid Glass optical rim.
-struct PhysicalLiquidGlassRim: View {
-    let cornerRadius: CGFloat
-    let compact: Bool
-    let scheme: ColorScheme
-    var transitioning: Bool = false
-    @Environment(\.displayScale) private var displayScale
+/// Pure AppKit/Core Animation view presenting the cached physical continuous-corner Liquid Glass optical rim.
+final class PhysicalLiquidGlassRimView: NSView {
+    var cornerRadius: CGFloat = 20 { didSet { if cornerRadius != oldValue { updateRim() } } }
+    var compact: Bool = false { didSet { if compact != oldValue { updateRim() } } }
+    var isDark: Bool = false { didSet { if isDark != oldValue { updateRim() } } }
+    var transitioning: Bool = false { didSet { if transitioning != oldValue { updateRim() } } }
 
-    var body: some View {
-        GeometryReader { geo in
-            let size = geo.size
-            if size.width > 1 && size.height > 1 {
-                let clampedRadius = min(cornerRadius, min(size.width, size.height) * 0.5)
-                if transitioning {
-                    // Lightweight continuous hairline during 60fps window morphing
-                    let shape = RoundedRectangle(cornerRadius: clampedRadius, style: .continuous)
-                    shape.strokeBorder(
-                        LinearGradient(
-                            colors: [.white.opacity(scheme == .dark ? 0.36 : 0.64), .white.opacity(0.08), .white.opacity(scheme == .dark ? 0.22 : 0.38)],
-                            startPoint: .topLeading, endPoint: .bottomTrailing
-                        ),
-                        lineWidth: 0.85
-                    )
-                } else {
-                    let form: LiquidGlassOpticsRenderer.FormKind = compact
-                        ? (size.width <= 60 ? .bubble : .strip)
-                        : .expanded
-                    let scale = LiquidGlassOpticsRenderer.effectiveScale(for: displayScale)
-                    if let cg = LiquidGlassOpticsRenderer.rimImage(
-                        size: size, cornerRadius: clampedRadius, form: form,
-                        dark: scheme == .dark, scale: scale
-                    ) {
-                        Image(decorative: cg, scale: scale)
-                            .resizable()
-                            .interpolation(.high)
-                            .frame(width: size.width, height: size.height)
-                    }
-                }
+    private let imageLayer = CALayer()
+    private let transitionBorderLayer = CAShapeLayer()
+    private let transitionGradientLayer = CAGradientLayer()
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layer?.masksToBounds = false
+        imageLayer.contentsGravity = .resize
+        imageLayer.magnificationFilter = .trilinear
+        imageLayer.minificationFilter = .trilinear
+        layer?.addSublayer(imageLayer)
+
+        transitionBorderLayer.fillColor = NSColor.clear.cgColor
+        transitionBorderLayer.strokeColor = NSColor.white.cgColor
+        transitionBorderLayer.lineWidth = 0.85
+        transitionGradientLayer.startPoint = CGPoint(x: 0, y: 1)
+        transitionGradientLayer.endPoint = CGPoint(x: 1, y: 0)
+        transitionGradientLayer.mask = transitionBorderLayer
+        transitionGradientLayer.isHidden = true
+        layer?.addSublayer(transitionGradientLayer)
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    override func isAccessibilityElement() -> Bool { false }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        updateRim()
+    }
+
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        updateRim()
+    }
+
+    override func layout() {
+        super.layout()
+        updateRim()
+    }
+
+    func updateRim() {
+        let size = bounds.size
+        guard size.width > 1, size.height > 1 else {
+            DotistMotion.disableActions {
+                imageLayer.contents = nil
+                transitionGradientLayer.isHidden = true
+            }
+            return
+        }
+        let clampedRadius = min(max(0, cornerRadius), min(size.width, size.height) * 0.5)
+        let scale = LiquidGlassOpticsRenderer.effectiveScale(
+            for: window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0
+        )
+        DotistMotion.disableActions {
+            imageLayer.frame = bounds
+            imageLayer.contentsScale = scale
+            transitionGradientLayer.frame = bounds
+            transitionBorderLayer.frame = bounds
+
+            if transitioning {
+                imageLayer.isHidden = true
+                transitionGradientLayer.isHidden = false
+                let insetRect = bounds.insetBy(dx: 0.425, dy: 0.425)
+                let insetRadius = max(0, clampedRadius - 0.425)
+                transitionBorderLayer.path = DotistContinuousPath.roundedRect(in: insetRect, cornerRadius: insetRadius)
+                transitionGradientLayer.colors = [
+                    NSColor.white.withAlphaComponent(isDark ? 0.36 : 0.64).cgColor,
+                    NSColor.white.withAlphaComponent(0.08).cgColor,
+                    NSColor.white.withAlphaComponent(isDark ? 0.22 : 0.38).cgColor
+                ]
+            } else {
+                transitionGradientLayer.isHidden = true
+                imageLayer.isHidden = false
+                let form: LiquidGlassOpticsRenderer.FormKind = compact
+                    ? (size.width <= 60 ? .bubble : .strip)
+                    : .expanded
+                imageLayer.contents = LiquidGlassOpticsRenderer.rimImage(
+                    size: size,
+                    cornerRadius: clampedRadius,
+                    form: form,
+                    dark: isDark,
+                    scale: scale
+                )
             }
         }
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)
     }
 }

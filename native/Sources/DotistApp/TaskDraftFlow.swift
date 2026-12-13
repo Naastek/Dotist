@@ -1,8 +1,5 @@
 import AppKit
-import Combine
-import CoreText
 import DotistCore
-import SwiftUI
 
 /// A draft never reads any previous editor's buffer. Tab changes only its
 /// parent; an empty draft is discarded by commit/blur/Escape.

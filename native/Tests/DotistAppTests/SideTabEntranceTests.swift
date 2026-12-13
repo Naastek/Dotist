@@ -1,6 +1,5 @@
 import AppKit
 import DotistCore
-import SwiftUI
 import XCTest
 @testable import DotistApp
 
@@ -14,7 +13,7 @@ final class SideTabEntranceTests: XCTestCase {
     }
 
     func testNeutralCurrentEarHasVisiblePixelContrastInBothAppearances() throws {
-        for scheme in [ColorScheme.light, .dark] {
+        for scheme in [DotistColorScheme.light, .dark] {
             let sample = try XCTUnwrap(SideTabsSnapshot.render(names: ["Same", "Same"], language: "en",
                 scheme: scheme, inward: false, expanded: false, showLabels: false, opacity: 100, color: { _ in .none }))
             let bitmap = NSBitmapImageRep(cgImage: sample.image)
@@ -75,7 +74,7 @@ final class SideTabEntranceSamplingTests: XCTestCase {
                 let bitmap = NSBitmapImageRep(cgImage: image.image)
                 for (index, rect) in image.tabs.enumerated() {
                     let t = min(1, max(0, (elapsed - Double(index) * interval) / 0.18))
-                    let expected = CGFloat(UnitCurve.easeOut.value(at: t))
+                    let expected = CGFloat(DotistUnitCurve.easeOut(t))
                     XCTAssertEqual(values[index], expected, accuracy: 0.000001)
                     if index > 0 { XCTAssertGreaterThanOrEqual(values[index - 1], values[index]) }
                     XCTAssertEqual(rect.width, (index == 0 ? 16 : 11) - 8 * (1 - expected), accuracy: 0.000001)
@@ -154,7 +153,7 @@ final class SideTabEntranceSamplingTests: XCTestCase {
 
     func testSelectedPixelDistinctionAndSolidAccessibilityFallbackAcrossThemes() throws {
         try FileManager.default.createDirectory(at: evidence, withIntermediateDirectories: true)
-        for scheme in [ColorScheme.light, .dark] {
+        for scheme in [DotistColorScheme.light, .dark] {
             for inward in [false, true] {
                 for color in DotistGroupColor.allCases {
                     for protection in 0...2 {
@@ -305,7 +304,8 @@ final class SideTabEntranceControllerTests: XCTestCase {
         h.sample(10.02)
         XCTAssertGreaterThan(h.controller.renderedRows[0].opacity, 0)
         XCTAssertEqual(h.controller.renderedRows[1].opacity, 0)
-        XCTAssertEqual(String(describing: type(of: try XCTUnwrap(h.capture(0)))), "PointerView")
+        let hit0 = try XCTUnwrap(h.capture(0))
+        XCTAssertTrue(hit0 is SideTabItemView || hit0.superview is SideTabItemView)
         for index in 1..<h.controller.renderedRows.count { XCTAssertNil(h.capture(index), "Delayed rows cannot intercept clicks") }
         let accessibility = axRows(try XCTUnwrap(h.child.contentView))
         XCTAssertEqual(accessibility.count, 1, "Only the actually presented row is exposed to AX")
@@ -393,7 +393,8 @@ final class SideTabEntranceControllerTests: XCTestCase {
         XCTAssertEqual(h.child.frame.minX, -1000)
         XCTAssertEqual(h.child.frame.width, 16)
         for index in h.controller.renderedRows.indices {
-            XCTAssertEqual(String(describing: type(of: try XCTUnwrap(h.capture(index)))), "PointerView")
+            let hit = try XCTUnwrap(h.capture(index))
+            XCTAssertTrue(hit is SideTabItemView || hit.superview is SideTabItemView)
         }
         h.clock.visible = false
         h.sample(10)

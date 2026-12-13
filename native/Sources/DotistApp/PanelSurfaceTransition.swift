@@ -1,7 +1,6 @@
 import AppKit
 import CoreText
 import DotistCore
-import SwiftUI
 
 /// Insets interpolate along actual window anchors, not elapsed time. A clipped
 /// stationary anchor uses the other moving edges; an entirely stationary rect
@@ -9,11 +8,11 @@ import SwiftUI
 struct PanelSurfaceTransition {
     let start: NSRect
     let target: NSRect
-    let from: EdgeInsets
-    let to: EdgeInsets
+    let from: DotistEdgeInsets
+    let to: DotistEdgeInsets
     let onRight: Bool
 
-    func insets(at frame: NSRect) -> EdgeInsets {
+    func insets(at frame: NSRect) -> DotistEdgeInsets {
         let a = [start.minX, start.maxX, start.minY, start.maxY]
         let b = [target.minX, target.maxX, target.minY, target.maxY]
         let c = [frame.minX, frame.maxX, frame.minY, frame.maxY]
@@ -26,7 +25,7 @@ struct PanelSurfaceTransition {
         }
         let x = progress(onRight ? 1 : 0), y = progress(3)
         func mix(_ a: CGFloat, _ b: CGFloat, _ p: CGFloat) -> CGFloat { a + (b - a) * p }
-        return EdgeInsets(top: mix(from.top, to.top, y), leading: mix(from.leading, to.leading, x),
+        return DotistEdgeInsets(top: mix(from.top, to.top, y), leading: mix(from.leading, to.leading, x),
                           bottom: mix(from.bottom, to.bottom, y), trailing: mix(from.trailing, to.trailing, x))
     }
 }

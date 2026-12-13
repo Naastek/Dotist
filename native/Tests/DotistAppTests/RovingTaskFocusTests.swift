@@ -1,6 +1,5 @@
 import AppKit
 import DotistCore
-import SwiftUI
 import XCTest
 @testable import DotistApp
 
@@ -48,17 +47,25 @@ final class RovingTaskFocusTests: XCTestCase {
             ids.append(try store.addTask(title: "row \(i)", category: DotistGroup.inboxID).id)
         }
         let model = try AppModel(store: store)
-        let selection = TaskSelectionController()
-        let view = MainWindow(model: model, state: TaskPanelState(), showViews: {}, showSearch: {}, showSettings: {}, showGroupPanel: { _ in }, collapse: {}, selection: selection)
-            .frame(width: 364, height: 320)
-        let host = NSHostingView(rootView: view)
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 364, height: 320), styleMask: [.borderless], backing: .buffered, defer: false)
+        let panel = MainPanelView(
+            model: model,
+            state: TaskPanelState(scope: "all"),
+            showViews: {},
+            showSearch: {},
+            showSettings: {},
+            showGroupPanel: { _ in },
+            collapse: {}
+        )
+        panel.frame = NSRect(x: 0, y: 0, width: 364, height: 320)
+        let window = NSWindow(contentRect: panel.frame, styleMask: [.borderless], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         defer { window.close() }
-        window.contentView = host
-        host.layoutSubtreeIfNeeded()
+        window.contentView = panel
+        panel.layoutSubtreeIfNeeded()
+        panel.displayIfNeeded()
         try await Task.sleep(for: .milliseconds(80))
 
+        let selection = panel.selection
         // Initially only the first row is focusable.
         XCTAssertEqual(ids.filter { selection.row($0).focusable }.count, 1)
 
@@ -70,7 +77,7 @@ final class RovingTaskFocusTests: XCTestCase {
         selection.row(target).focusRequest.send()
         selection.navigation.send(target)
         try await Task.sleep(for: .milliseconds(80))
-        host.layoutSubtreeIfNeeded()
+        panel.layoutSubtreeIfNeeded()
 
         XCTAssertEqual(selection.focusTargetID, target)
         XCTAssertEqual(ids.filter { selection.row($0).focusable }, [target])

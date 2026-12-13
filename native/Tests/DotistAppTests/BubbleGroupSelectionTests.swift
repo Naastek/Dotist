@@ -1,11 +1,10 @@
 import AppKit
 import DotistCore
 import GRDB
-import SwiftUI
 import XCTest
 @testable import DotistApp
 
-/// Exercise the content property consumed by FloatingPanelView's actual bubble,
+/// Exercise the content property consumed by FloatingPanelHostView's actual bubble,
 /// with groupName == nil as in DotistApp's main panel, rather than supplying an ID.
 @MainActor
 final class BubbleGroupSelectionTests: XCTestCase {
@@ -39,20 +38,23 @@ final class BubbleGroupSelectionTests: XCTestCase {
         TaskPanelState(groupID: groupID, collapseStore: TaskGroupCollapseStore(defaults: MemoryDefaults()))
     }
 
-    private func view(_ model: AppModel, _ state: TaskPanelState, groupName: String? = nil) -> FloatingPanelView<EmptyView> {
+    private func view(_ model: AppModel, _ state: TaskPanelState, groupName: String? = nil) -> FloatingPanelHostView {
         let panel = DotistPanel(contentRect: NSRect(x: 100, y: 100, width: 364, height: 620),
                                 styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         panel.isReleasedWhenClosed = false
         let input = PanelMotionTestEnvironment(area: area)
         let motion = PanelMotion(model: model, panel: panel, size: panel.frame.size,
                                  title: { model.bubbleTitle }, environment: input.environment)
-        // Same binding installed by FloatingPanelView.onAppear, without desktop input.
-        motion.filterState = state
-        motion.filterLines = state.filterParts(in: model, includeGroup: groupName == nil)
         addTeardownBlock { motion.stop(); panel.close() }
-        return FloatingPanelView(model: model, motion: motion, colorState: state,
-            title: model.bubbleTitle, remaining: model.remainingCount, total: model.topLevelTasks.count,
-            groupName: groupName, contextMenu: { _, _ in }, content: EmptyView())
+        return FloatingPanelHostView(
+            model: model,
+            motion: motion,
+            colorState: state,
+            title: { model.bubbleTitle },
+            groupName: groupName,
+            contextMenu: { _, _ in },
+            content: NSView()
+        )
     }
 
     func testMainPanelSelectionDrivesTaskMetadataCountFilterAndMeasuredWidth() throws {

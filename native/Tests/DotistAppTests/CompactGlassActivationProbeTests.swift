@@ -1,33 +1,44 @@
 import AppKit
 import CoreGraphics
 import DotistCore
-import SwiftUI
+import QuartzCore
 import XCTest
 @testable import DotistApp
 
-private final class ProbeVisibility: ObservableObject { @Published var show = true }
-
-private struct ControlProbe<Content: View>: View {
-    @ObservedObject var visibility: ProbeVisibility
-    let bubble: Content
-    let dark: Bool
-    var body: some View {
-        ZStack { (dark ? Color.black : Color.white); bubble.opacity(visibility.show ? 1 : 0) }
+private final class ProbeBackdropView: FlippedView {
+    let mode: String
+    init(mode: String, frame: NSRect) {
+        self.mode = mode
+        super.init(frame: frame)
+    }
+    required init?(coder: NSCoder) { nil }
+    override func draw(_ dirtyRect: NSRect) {
+        guard let ctx = NSGraphicsContext.current?.cgContext else { return }
+        ctx.saveGState()
+        defer { ctx.restoreGState() }
+        ctx.clip(to: bounds)
+        (mode == "black" ? NSColor.black : NSColor.white).setFill()
+        bounds.fill()
+        if mode == "pattern" {
+            let gradient = NSGradient(colors: [.black, .blue, .orange, .white])
+            gradient?.draw(in: bounds, angle: 0)
+            ctx.translateBy(x: bounds.midX, y: bounds.midY)
+            ctx.rotate(by: 20 * .pi / 180)
+            ctx.translateBy(x: -bounds.midX, y: -bounds.midY)
+            NSColor.white.withAlphaComponent(0.45).setFill()
+            let stripeW: CGFloat = 6
+            let spacing: CGFloat = 16
+            let totalW = CGFloat(14) * stripeW + CGFloat(13) * spacing
+            var x = bounds.midX - totalW / 2
+            for _ in 0..<14 {
+                NSRect(x: x, y: -bounds.height, width: stripeW, height: bounds.height * 3).fill()
+                x += stripeW + spacing
+            }
+        }
     }
 }
 
-private struct ProductionProbe<Content: View>: View {
-    @ObservedObject var visibility: ProbeVisibility
-    let bubble: Content
-    let surface: FloatingSurface
-    var body: some View {
-        bubble.opacity(visibility.show ? 1 : 0)
-            .clipShape(FloatingPanelShape(compact: true, transitioning: false, onRight: true, reveal: 1, base: 48))
-            .background(surface)
-    }
-}
-
-/// Desktop-only diagnostic, using isolated data and the production FloatingBubble.
+/// Desktop-only diagnostic, using isolated data and the production FloatingBubbleView.
 @MainActor
 final class CompactGlassActivationProbeTests: XCTestCase {
     private var artifactRoot: URL {
@@ -113,7 +124,7 @@ final class CompactGlassActivationProbeTests: XCTestCase {
                           y: (screen.visibleFrame.midY - 60).rounded(.down), width: 320, height: 120)
         var baselineFailures: [String] = []
         for theme in ["light", "dark"] {
-            let scheme: ColorScheme = theme == "light" ? .light : .dark
+            let scheme: DotistColorScheme = theme == "light" ? .light : .dark
             for backdrop in ["white", "black", "pattern"] {
                 for width in [48, 240] {
                     for variant in ["production", "regular-hosted"] {
@@ -124,9 +135,7 @@ final class CompactGlassActivationProbeTests: XCTestCase {
                             try step("\(id) begin")
                             let background = NSPanel(contentRect: area, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
                             background.isReleasedWhenClosed = false
-                            let backdropHost = NSHostingView(rootView: backdropView(backdrop).frame(width: 320, height: 120))
-                            backdropHost.sizingOptions = []; backdropHost.frame = NSRect(origin: .zero, size: area.size)
-                            background.contentView = backdropHost
+                            background.contentView = ProbeBackdropView(mode: backdrop, frame: NSRect(origin: .zero, size: area.size))
                             background.hasShadow = false
                             CompactGlassDesktopEvidence.configure(background, frame: area)
                             let identity = try CompactGlassDesktopEvidence.markBackdrop(background)
@@ -142,22 +151,53 @@ final class CompactGlassActivationProbeTests: XCTestCase {
                                 motion.stop(); panel.close(); background.close()
                                 try? step("\(id) cleanup end")
                             }
-                            let bubble = FloatingBubble(model: model, motion: motion, details: BubbleContent(model: model), groupName: nil, contextMenu: { _, _ in }, width: CGFloat(width), reveal: width == 48 ? 0 : 1)
-                                .frame(width: CGFloat(width), height: 48).environment(\.colorScheme, scheme)
-                            let container = NSView(frame: NSRect(origin: .zero, size: rect.size))
-                            let visibility = ProbeVisibility()
+                            func makeBubble() -> FloatingBubbleView {
+                                let bubble = FloatingBubbleView(
+                                    model: model,
+                                    motion: motion,
+                                    details: BubbleContent(model: model),
+                                    groupName: nil,
+                                    contextMenu: { _, _ in }
+                                )
+                                bubble.frame = NSRect(origin: .zero, size: rect.size)
+                                bubble.reveal = width == 48 ? 0 : 1
+                                bubble.appearance = scheme.nsAppearance
+                                bubble.updateLayout()
+                                return bubble
+                            }
+                            let container = FlippedView(frame: NSRect(origin: .zero, size: rect.size))
+                            container.wantsLayer = true
+                            container.appearance = scheme.nsAppearance
+                            let bubbleView = makeBubble()
                             let foregroundView: NSView
                             if variant == "production" {
-                                let surface = FloatingSurface(material: .regular, compact: true, transitioning: false, onRight: true, size: rect.size, reveal: 1, color: .none)
-                                let host = DotistHostingView(rootView: ProductionProbe(visibility: visibility, bubble: bubble, surface: surface).environment(\.colorScheme, scheme))
-                                host.sizingOptions = []; host.frame = container.bounds; host.autoresizingMask = [.width, .height]
-                                container.addSubview(host); foregroundView = host
+                                let surface = FloatingSurfaceView(frame: container.bounds)
+                                surface.material = .regular
+                                surface.compact = true
+                                surface.transitioning = false
+                                surface.onRight = true
+                                surface.reveal = 1
+                                surface.groupColor = .none
+                                surface.schemeOverride = scheme
+                                surface.syncAll()
+                                surface.autoresizingMask = [.width, .height]
+                                container.addSubview(surface)
+
+                                let masked = FlippedView(frame: container.bounds)
+                                masked.wantsLayer = true
+                                masked.autoresizingMask = [.width, .height]
+                                let mask = CAShapeLayer()
+                                mask.frame = masked.bounds
+                                mask.path = FloatingPanelShape(compact: true, transitioning: false, onRight: true, reveal: 1, base: 48).cgPath(in: masked.bounds)
+                                masked.layer?.mask = mask
+                                bubbleView.autoresizingMask = [.width, .height]
+                                masked.addSubview(bubbleView)
+                                container.addSubview(masked)
+                                foregroundView = bubbleView
                             } else {
-                                let label = DotistHostingView(rootView: bubble)
-                                label.sizingOptions = []; label.frame = container.bounds
                                 let glass = NSGlassEffectView(frame: container.bounds)
-                                glass.style = .regular; glass.cornerRadius = 24; glass.contentView = label
-                                glass.autoresizingMask = [.width, .height]; container.addSubview(glass); foregroundView = label
+                                glass.style = .regular; glass.cornerRadius = 24; glass.contentView = bubbleView
+                                glass.autoresizingMask = [.width, .height]; container.addSubview(glass); foregroundView = bubbleView
                             }
                             panel.contentView = container
                             CompactGlassDesktopEvidence.configure(panel, frame: rect)
@@ -173,7 +213,7 @@ final class CompactGlassActivationProbeTests: XCTestCase {
                                 throw CompactGlassDesktopEvidence.Failure("Could not establish requested real activation state: \(id)")
                             }
                             var foreground: NSColor?
-                            panel.effectiveAppearance.performAsCurrentDrawingAppearance { foreground = NSColor(DotistDesign.ink).usingColorSpace(.sRGB) }
+                            panel.effectiveAppearance.performAsCurrentDrawingAppearance { foreground = DotistDesign.ink.usingColorSpace(.sRGB) }
                             let ink = foreground.map { "\($0.redComponent),\($0.greenComponent),\($0.blueComponent),\($0.alphaComponent)" } ?? "unresolved"
                             func describeTextViews(_ view: NSView) -> [String] {
                                 let own = String(describing: type(of: view)).contains("BubbleTextView")
@@ -192,7 +232,7 @@ final class CompactGlassActivationProbeTests: XCTestCase {
                                     expectedForegroundFrame: rect, identity: identity, screen: screen,
                                     activeKey: activation == "active-key", to: path)
                                 try step("\(id) foreground capture end")
-                                if variant == "production" { visibility.show = false } else { foregroundView.isHidden = true }
+                                if variant == "production" { bubbleView.alphaValue = 0 } else { foregroundView.isHidden = true }
                                 try step("\(id) blank settle await begin")
                                 try await Task.sleep(for: .milliseconds(250))
                                 try step("\(id) blank settle await end")
@@ -209,9 +249,12 @@ final class CompactGlassActivationProbeTests: XCTestCase {
                                     // Rehost the same production bubble on an opaque, contrasting control.
                                     // Its pixels locate the real glyph even if the original has near-zero contrast.
                                     try step("\(id) weak signal control setup begin")
-                                    let controlVisibility = ProbeVisibility()
-                                    let control = DotistHostingView(rootView: ControlProbe(visibility: controlVisibility, bubble: bubble, dark: theme == "dark").environment(\.colorScheme, scheme))
-                                    control.sizingOptions = []; control.frame = container.bounds
+                                    let control = FlippedView(frame: container.bounds)
+                                    control.wantsLayer = true
+                                    control.appearance = scheme.nsAppearance
+                                    control.layer?.backgroundColor = (theme == "dark" ? NSColor.black : NSColor.white).cgColor
+                                    let controlBubble = makeBubble()
+                                    control.addSubview(controlBubble)
                                     panel.contentView = control
                                     try step("\(id) weak signal control setup end")
                                     try step("\(id) control settle await begin")
@@ -224,7 +267,7 @@ final class CompactGlassActivationProbeTests: XCTestCase {
                                         expectedForegroundFrame: rect, identity: identity, screen: screen,
                                         activeKey: activation == "active-key", to: controlPath)
                                     try step("\(id) control capture end")
-                                    controlVisibility.show = false
+                                    controlBubble.alphaValue = 0
                                     try step("\(id) control blank settle await begin")
                                     try await Task.sleep(for: .milliseconds(250))
                                     try step("\(id) control blank settle await end")
@@ -328,13 +371,4 @@ final class CompactGlassActivationProbeTests: XCTestCase {
         return 0.2126 * linear(color.redComponent) + 0.7152 * linear(color.greenComponent) + 0.0722 * linear(color.blueComponent)
     }
     private func ratio(_ a: Double, _ b: Double) -> Double { (max(a, b) + 0.05) / (min(a, b) + 0.05) }
-    private func backdropView(_ name: String) -> some View {
-        ZStack {
-            name == "black" ? Color.black : Color.white
-            if name == "pattern" {
-                LinearGradient(colors: [.black, .blue, .orange, .white], startPoint: .leading, endPoint: .trailing)
-                HStack(spacing: 16) { ForEach(0..<14) { _ in Rectangle().fill(.white.opacity(0.45)).frame(width: 6) } }.rotationEffect(.degrees(20))
-            }
-        }.clipped()
-    }
 }

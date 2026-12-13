@@ -1,6 +1,5 @@
 import AppKit
 import DotistCore
-import SwiftUI
 import XCTest
 @testable import DotistApp
 
@@ -19,6 +18,15 @@ final class SideTabAndDateDropTests: XCTestCase {
             if predicate() { return }
             try? await Task.sleep(for: .milliseconds(25))
         }
+    }
+
+    private func syncTable(_ main: MainPanelView) async throws {
+        main.layoutSubtreeIfNeeded()
+        main.reloadListEntries()
+        main.layoutSubtreeIfNeeded()
+        try await Task.sleep(for: .milliseconds(80))
+        main.layoutSubtreeIfNeeded()
+        main.refreshCachedFramesFromTable()
     }
 
     func testKeepExpandedNamingLocalizationAndSettingsSearch() throws {
@@ -173,32 +181,18 @@ final class SideTabAndDateDropTests: XCTestCase {
         now += 1.0
         sideTabs.synchronize()
 
-        var capturedRuntime: TaskReorderRuntime?
-        let main = MainWindow(
+        let main = MainPanelView(
             model: model, state: state,
             showViews: {}, showSearch: {}, showSettings: {}, showGroupPanel: { _ in }, collapse: {},
             sideTabDropTarget: { sideTabs.updateTaskDrop(at: $0) },
             endSideTabDrop: { sideTabs.endTaskDrop() }
         )
-        let host = DotistHostingView(rootView: main.frame(width: panelRect.width, height: panelRect.height))
-        host.frame = CGRect(origin: .zero, size: panelRect.size)
-        panel.contentView = host
+        main.frame = CGRect(origin: .zero, size: panelRect.size)
+        panel.contentView = main
         defer { sideTabs.stop(); motion.stop(); panel.close() }
 
-        host.layoutSubtreeIfNeeded()
-        try await Task.sleep(for: .milliseconds(120))
-        host.layoutSubtreeIfNeeded()
-
-        // Locate TaskReorderRuntime through TaskReorderScrollBridge.ScrollProbe.
-        func findRuntime(in view: NSView) -> TaskReorderRuntime? {
-            if let probe = view as? TaskReorderScrollBridge.ScrollProbe { return probe.runtime }
-            for sub in view.subviews {
-                if let found = findRuntime(in: sub) { return found }
-            }
-            return nil
-        }
-        capturedRuntime = findRuntime(in: host)
-        let runtime = try XCTUnwrap(capturedRuntime)
+        try await syncTable(main)
+        let runtime = main.reorderRuntime
 
         // Start drag on parent task and move leftward onto "life" side tab (index 2).
         let startListPoint = CGPoint(x: 100, y: 90)
@@ -237,10 +231,7 @@ final class SideTabAndDateDropTests: XCTestCase {
 
         // Switch panel to "life" and drag parent onto "全部" tab -> moves to implicit inbox.
         state.groupID = life.id
-        host.layoutSubtreeIfNeeded()
-        try await Task.sleep(for: .milliseconds(220))
-        host.layoutSubtreeIfNeeded()
-        try await Task.sleep(for: .milliseconds(60))
+        try await syncTable(main)
         let lifeFrames = runtime.pickupFrames([
             TaskListRowFrame(task: parent, frame: CGRect(x: 16, y: 80, width: 332, height: 32), sub: false, allTasks: false, hideDue: false, region: life.id, date: nil, depth: 0)
         ])
@@ -333,27 +324,16 @@ final class SideTabAndDateDropTests: XCTestCase {
         let panelRect = CGRect(x: 400, y: 100, width: 364, height: 620)
         let panel = DotistPanel(contentRect: panelRect, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         panel.isReleasedWhenClosed = false
-        let main = MainWindow(
+        let main = MainPanelView(
             model: model, state: state,
             showViews: {}, showSearch: {}, showSettings: {}, showGroupPanel: { _ in }, collapse: {}
         )
-        let host = DotistHostingView(rootView: main.frame(width: panelRect.width, height: panelRect.height))
-        host.frame = CGRect(origin: .zero, size: panelRect.size)
-        panel.contentView = host
+        main.frame = CGRect(origin: .zero, size: panelRect.size)
+        panel.contentView = main
         defer { panel.close() }
 
-        host.layoutSubtreeIfNeeded()
-        try await Task.sleep(for: .milliseconds(140))
-        host.layoutSubtreeIfNeeded()
-
-        func findRuntime(in view: NSView) -> TaskReorderRuntime? {
-            if let probe = view as? TaskReorderScrollBridge.ScrollProbe { return probe.runtime }
-            for sub in view.subviews {
-                if let found = findRuntime(in: sub) { return found }
-            }
-            return nil
-        }
-        let runtime = try XCTUnwrap(findRuntime(in: host))
+        try await syncTable(main)
+        let runtime = main.reorderRuntime
 
         // Capture live pickup frames for overdueTask and todayTask in "today" view.
         let frames = runtime.pickupFrames([
@@ -386,8 +366,7 @@ final class SideTabAndDateDropTests: XCTestCase {
         // 2. Switch to "next7" view and drag rangedTask (start=tomorrow, due=dayAfter) onto today section:
         // dueDate becomes today AND startDate clamps to today atomically, with single-step undo!
         state.scope = "next7"
-        try await Task.sleep(for: .milliseconds(160))
-        host.layoutSubtreeIfNeeded()
+        try await syncTable(main)
 
         let next7Frames = runtime.pickupFrames([
             TaskListRowFrame(task: todayTask, frame: CGRect(x: 16, y: 100, width: 332, height: 32), sub: false, allTasks: true, hideDue: true, region: "\(today):\(work.id)", date: today, depth: 0),
@@ -436,24 +415,21 @@ final class SideTabAndDateDropTests: XCTestCase {
         let model = try AppModel(store: store)
         let defaults = try makeTestDefaults(prefix: "sidetab")
         let state = TaskPanelState(groupID: nil, scope: "today", collapseStore: TaskGroupCollapseStore(defaults: defaults))
-        let runtime = TaskReorderRuntime()
 
         let panelRect = CGRect(x: 400, y: 100, width: 364, height: 620)
         let panel = DotistPanel(contentRect: panelRect, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         panel.isReleasedWhenClosed = false
-        let main = MainWindow(
+        let main = MainPanelView(
             model: model, state: state,
             showViews: {}, showSearch: {}, showSettings: {}, showGroupPanel: { _ in }, collapse: {},
-            initialUpcomingOpen: true, reorderRuntime: runtime
+            initialUpcomingOpen: true
         )
-        let host = DotistHostingView(rootView: main.frame(width: panelRect.width, height: panelRect.height))
-        host.frame = CGRect(origin: .zero, size: panelRect.size)
-        panel.contentView = host
+        main.frame = CGRect(origin: .zero, size: panelRect.size)
+        panel.contentView = main
         defer { panel.close() }
 
-        host.layoutSubtreeIfNeeded()
-        try await Task.sleep(for: .milliseconds(160))
-        host.layoutSubtreeIfNeeded()
+        try await syncTable(main)
+        let runtime = main.reorderRuntime
 
         let frames = runtime.pickupFrames([
             TaskListRowFrame(task: overdueTask, frame: CGRect(x: 16, y: 100, width: 332, height: 32), sub: false, allTasks: true, hideDue: false, region: "overdue:\(work.id)", date: nil, depth: 0),
@@ -493,25 +469,21 @@ final class SideTabAndDateDropTests: XCTestCase {
         let model = try AppModel(store: store)
         let defaults = try makeTestDefaults(prefix: "sidetab")
         let state = TaskPanelState(groupID: nil, scope: "next7", collapseStore: TaskGroupCollapseStore(defaults: defaults))
-        let runtime = TaskReorderRuntime()
-        let selection = TaskSelectionController()
 
         let panelRect = CGRect(x: 400, y: 100, width: 364, height: 620)
         let panel = DotistPanel(contentRect: panelRect, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         panel.isReleasedWhenClosed = false
-        let main = MainWindow(
+        let main = MainPanelView(
             model: model, state: state,
-            showViews: {}, showSearch: {}, showSettings: {}, showGroupPanel: { _ in }, collapse: {},
-            reorderRuntime: runtime, selection: selection
+            showViews: {}, showSearch: {}, showSettings: {}, showGroupPanel: { _ in }, collapse: {}
         )
-        let host = DotistHostingView(rootView: main.frame(width: panelRect.width, height: panelRect.height))
-        host.frame = CGRect(origin: .zero, size: panelRect.size)
-        panel.contentView = host
+        main.frame = CGRect(origin: .zero, size: panelRect.size)
+        panel.contentView = main
         defer { panel.close() }
 
-        host.layoutSubtreeIfNeeded()
-        try await Task.sleep(for: .milliseconds(160))
-        host.layoutSubtreeIfNeeded()
+        try await syncTable(main)
+        let runtime = main.reorderRuntime
+        let selection = main.selection
 
         let frames = runtime.pickupFrames([
             TaskListRowFrame(task: tue1, frame: CGRect(x: 16, y: 100, width: 332, height: 32), sub: false, allTasks: true, hideDue: true, region: "\(day1):\(work.id)", date: day1, depth: 0),
@@ -558,24 +530,20 @@ final class SideTabAndDateDropTests: XCTestCase {
         let model = try AppModel(store: store)
         let defaults = try makeTestDefaults(prefix: "sidetab")
         let state = TaskPanelState(groupID: nil, scope: "today", collapseStore: TaskGroupCollapseStore(defaults: defaults))
-        let runtime = TaskReorderRuntime()
 
         let panelRect = CGRect(x: 400, y: 100, width: 364, height: 620)
         let panel = DotistPanel(contentRect: panelRect, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         panel.isReleasedWhenClosed = false
-        let main = MainWindow(
+        let main = MainPanelView(
             model: model, state: state,
-            showViews: {}, showSearch: {}, showSettings: {}, showGroupPanel: { _ in }, collapse: {},
-            reorderRuntime: runtime
+            showViews: {}, showSearch: {}, showSettings: {}, showGroupPanel: { _ in }, collapse: {}
         )
-        let host = DotistHostingView(rootView: main.frame(width: panelRect.width, height: panelRect.height))
-        host.frame = CGRect(origin: .zero, size: panelRect.size)
-        panel.contentView = host
+        main.frame = CGRect(origin: .zero, size: panelRect.size)
+        panel.contentView = main
         defer { panel.close() }
 
-        host.layoutSubtreeIfNeeded()
-        try await Task.sleep(for: .milliseconds(160))
-        host.layoutSubtreeIfNeeded()
+        try await syncTable(main)
+        let runtime = main.reorderRuntime
 
         let frames = runtime.pickupFrames([
             TaskListRowFrame(task: overdue1, frame: CGRect(x: 16, y: 100, width: 332, height: 32), sub: false, allTasks: true, hideDue: false, region: "overdue:\(work.id)", date: nil, depth: 0)
@@ -584,9 +552,10 @@ final class SideTabAndDateDropTests: XCTestCase {
 
         // Start dragging overdue1 so the empty Today drop heading mounts.
         runtime.send(.begin(overdue1.id, CGPoint(x: overdue1Frame.midX, y: overdue1Frame.midY)))
-        host.layoutSubtreeIfNeeded()
-        try await Task.sleep(for: .milliseconds(120))
-        host.layoutSubtreeIfNeeded()
+        main.layoutSubtreeIfNeeded()
+        try await Task.sleep(for: .milliseconds(80))
+        main.layoutSubtreeIfNeeded()
+        main.refreshCachedFramesFromTable()
 
         let groupFrames = runtime.pickupGroupFrames([])
         let todayDropHeading = try XCTUnwrap(

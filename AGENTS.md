@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Dotist 为原生 macOS SwiftUI 应用。现行架构与 UI 决策详见 [docs/native-macos.md](docs/native-macos.md)、[docs/native-consolidation.md](docs/native-consolidation.md) 与 [docs/ui-decisions.md](docs/ui-decisions.md)（历史迁移与阶段验收记录已归档至 `docs/archive/`）。
+Dotist 为原生 macOS AppKit + Core Animation 应用（零 SwiftUI 依赖）。现行架构与 UI 决策详见 [docs/native-macos.md](docs/native-macos.md)、[docs/native-consolidation.md](docs/native-consolidation.md) 与 [docs/ui-decisions.md](docs/ui-decisions.md)（历史迁移与阶段验收记录已归档至 `docs/archive/`）。
 
 ## 1. 设计品味与材质方向
 

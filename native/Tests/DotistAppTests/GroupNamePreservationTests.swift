@@ -1,21 +1,11 @@
 import AppKit
 import DotistCore
-import SwiftUI
 import XCTest
 @testable import DotistApp
 
 @MainActor
 final class GroupNamePreservationTests: XCTestCase {
-    private final class FixtureDefaults: UserDefaults, @unchecked Sendable {
-        override func set(_ value: Any?, forKey key: String) {}
-        override func stringArray(forKey key: String) -> [String]? { nil }
-    }
-
-    private func field(_ name: String, in value: Any) throws -> Any {
-        try XCTUnwrap(Mirror(reflecting: value).children.first { $0.label == name }?.value)
-    }
-
-    /// Inspect the controller's actual published layout without making its child
+    /// Inspect the controller's actual rendered layout without making its child
     /// window visible. This covers both displayed content and measured widths;
     /// snapshot APIs that accept names directly cannot catch controller translation.
     func testSidebarUsesStoredNamesForLabelsAndWidthsWhenLanguageChanges() async throws {
@@ -35,7 +25,8 @@ final class GroupNamePreservationTests: XCTestCase {
         panel.isReleasedWhenClosed = false
         let environment = PanelMotionTestEnvironment()
         let motion = PanelMotion(model: model, panel: panel, size: panel.frame.size, title: { "" }, environment: environment.environment)
-        let state = TaskPanelState(collapseStore: TaskGroupCollapseStore(defaults: FixtureDefaults()))
+        let defaults = try makeTestDefaults(prefix: "group-names")
+        let state = TaskPanelState(collapseStore: TaskGroupCollapseStore(defaults: defaults))
         let controller = SideTabsController(parent: panel, model: model, state: state, motion: motion)
         defer { controller.stop(); motion.stop(); panel.close() }
         for language in ["en", "fr", "de", "ja", "zh-TW", "zh-CN", "en"] {
@@ -45,28 +36,20 @@ final class GroupNamePreservationTests: XCTestCase {
             }
             XCTAssertTrue(saved)
             controller.synchronize(mouse: CGPoint(x: -10_000, y: -10_000))
-            let presentation = try field("presentation", in: controller)
-            let publishedRows = try field("_rows", in: presentation)
-            // Published's public projected storage is not type-erased. Mirror the
-            // controller's backing value, then ask its subject for the current value.
-            let storage = try field("storage", in: publishedRows)
-            let storageValue = try XCTUnwrap(Mirror(reflecting: storage).children.first?.value)
-            let subject = try field("subject", in: storageValue)
-            let current = try field("currentValue", in: subject)
-            let rows = Mirror(reflecting: current).children.map(\.value)
+            let rows = controller.renderedRows
             XCTAssertEqual(rows.count, model.visibleGroups.count + 1)
             for group in groups {
-                let row = try XCTUnwrap(rows.first { (try? field("id", in: $0) as? String) == group.id })
-                XCTAssertEqual(try field("name", in: row) as? String, group.name)
+                let row = try XCTUnwrap(rows.first { $0.id == group.id })
+                XCTAssertEqual(row.name, group.name)
                 let font = DotistDesign.nativeFont(13, weight: .semibold, serif: true, language: model.language)
                 let regular = DotistDesign.nativeFont(13, serif: true, language: model.language)
                 let expectedWidth = max(48, ceil(max((group.name as NSString).size(withAttributes: [.font: font]).width, (group.name as NSString).size(withAttributes: [.font: regular]).width)) + 28)
-                XCTAssertEqual(try XCTUnwrap(try field("fullWidth", in: row) as? CGFloat), expectedWidth, accuracy: 0.01)
+                XCTAssertEqual(row.fullWidth, expectedWidth, accuracy: 0.01)
                 XCTAssertEqual(model.groupDisplayName(group.id), group.name)
                 XCTAssertEqual(model.composerGroupDisplayName(group.id), group.name)
             }
             let all = try XCTUnwrap(rows.first)
-            XCTAssertEqual(try field("name", in: all) as? String, model.text("全部"))
+            XCTAssertEqual(all.name, model.text("全部"))
             XCTAssertEqual(model.groupDisplayName(nil), model.text("无分组"))
             XCTAssertFalse(panel.isVisible)
             XCTAssertTrue(panel.childWindows?.allSatisfy { !$0.isVisible } ?? false)
@@ -74,11 +57,8 @@ final class GroupNamePreservationTests: XCTestCase {
         }
     }
 
-    private func descendants(_ node: NSObject) -> [NSObject] {
-        let selector = #selector(NSAccessibilityProtocol.accessibilityChildren)
-        guard node.responds(to: selector) else { return [] }
-        let children = node.perform(selector)?.takeUnretainedValue() as? [NSObject] ?? []
-        return children + children.flatMap(descendants)
+    private func viewDescendants(_ view: NSView) -> [NSView] {
+        view.subviews.flatMap { [$0] + viewDescendants($0) }
     }
 
     func testSettingsSearchResultKeepsAGroupNamedLikeASystemLabel() async throws {
@@ -94,21 +74,29 @@ final class GroupNamePreservationTests: XCTestCase {
         var patch = DotistSettingsPatch(); patch.language = "en"
         _ = try store.updateSettings(patch)
         let model = try AppModel(store: store)
-        let fixture = NativeRenderingFixture(SettingsWindow(model: model, updater: NativeUpdater(model: model),
-            beginShortcutCapture: {}, endShortcutCapture: { _, _ in }, resetWindowSize: {}), size: CGSize(width: 800, height: 540))
+        let settingsView = SettingsWindowView(
+            model: model,
+            updater: NativeUpdater(model: model),
+            beginShortcutCapture: {},
+            endShortcutCapture: { _, _ in },
+            resetWindowSize: {}
+        )
+        let fixture = NativeRenderingFixture(settingsView, size: CGSize(width: 800, height: 540), appearance: .aqua)
         defer { fixture.close() }
         _ = try await fixture.capture(scale: 1)
         let search = try XCTUnwrap(fixture.descendants(NSTextField.self).first { $0.accessibilityIdentifier() == "settings-search" })
         search.stringValue = "全部"
         search.delegate?.controlTextDidChange?(Notification(name: NSControl.textDidChangeNotification, object: search))
         for _ in 0..<3 { _ = try await fixture.capture(scale: 1) }
-        let result = try XCTUnwrap(descendants(fixture.host).first {
-            ($0 as? any NSAccessibilityElementProtocol)?.accessibilityIdentifier?() == "settings-result-appearance.color-" + group.id
+        let result = try XCTUnwrap(viewDescendants(fixture.host).first {
+            $0.accessibilityIdentifier() == "settings-result-appearance.color-" + group.id
         })
-        let labels = ([result] + descendants(result)).flatMap { node -> [String] in
-            let selector = #selector(NSAccessibilityProtocol.accessibilityLabel)
-            let label = node.responds(to: selector) ? node.perform(selector)?.takeUnretainedValue() as? String : nil
-            return [label, node.accessibilityAttributeValue(.value) as? String].compactMap { $0 }
+        let labels = ([result] + viewDescendants(result)).flatMap { node -> [String] in
+            var values: [String] = []
+            if let axLabel = node.accessibilityLabel(), !axLabel.isEmpty { values.append(axLabel) }
+            if let axValue = node.accessibilityValue() as? String, !axValue.isEmpty { values.append(axValue) }
+            if let field = node as? NSTextField, !field.stringValue.isEmpty { values.append(field.stringValue) }
+            return values
         }
         XCTAssertTrue(labels.contains { $0.contains("全部") }, "Stored group names must survive Settings search: \(labels)")
         XCTAssertFalse(labels.contains { $0.contains("All") }, "Only the separate synthetic system label is translated")

@@ -1,8 +1,5 @@
 import AppKit
-import Combine
-import CoreText
 import DotistCore
-import SwiftUI
 
 /// Panel coordinates, shared by live rows, editors and drag placeholders.
 enum TaskRowMetrics {

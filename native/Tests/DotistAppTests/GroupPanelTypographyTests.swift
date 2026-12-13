@@ -3,7 +3,6 @@ import CoreText
 import Combine
 import DotistCore
 import XCTest
-import SwiftUI
 @testable import DotistApp
 
 @MainActor
@@ -39,23 +38,31 @@ final class GroupPanelTypographyTests: XCTestCase {
         let grouped = try store.addTask(title: "Grouped", category: group.id)
         let ungrouped = try store.addTask(title: "Ungrouped", category: DotistGroup.inboxID)
         let model = try AppModel(store: store)
-        let state = TaskPanelState()
-        var rows: [TaskListRowFrame] = []
-        let content = MainWindow(model: model, state: state, showViews: {}, showSearch: {}, showSettings: {}, showGroupPanel: { _ in }, collapse: {}, primary: false)
-            .frame(width: 364, height: 620)
-            .onPreferenceChange(TaskListRowFrame.Key.self) { rows = $0 }
-        let host = NSHostingView(rootView: content)
-        host.layoutSubtreeIfNeeded()
-        try await Task.sleep(for: .milliseconds(150))
-        host.layoutSubtreeIfNeeded()
-        let inboxRow = try XCTUnwrap(rows.first { $0.task.id == ungrouped.id })
-        let groupRow = try XCTUnwrap(rows.first { $0.task.id == grouped.id })
+        let defaults = try makeTestDefaults(prefix: "ungrouped-list")
+        let state = TaskPanelState(collapseStore: TaskGroupCollapseStore(defaults: defaults))
+        let panel = MainPanelView(
+            model: model,
+            state: state,
+            showViews: {},
+            showSearch: {},
+            showSettings: {},
+            showGroupPanel: { _ in },
+            collapse: {},
+            primary: false
+        )
+        panel.frame = NSRect(x: 0, y: 0, width: 364, height: 620)
+        panel.layoutSubtreeIfNeeded()
+        try await Task.sleep(for: .milliseconds(80))
+        panel.layoutSubtreeIfNeeded()
+        panel.refreshCachedFramesFromTable()
+        let inboxRow = try XCTUnwrap(panel.rowFrames.first { $0.task.id == ungrouped.id })
+        let groupRow = try XCTUnwrap(panel.rowFrames.first { $0.task.id == grouped.id })
         XCTAssertLessThan(inboxRow.frame.minY, groupRow.frame.minY)
         state.groupID = group.id
-        host.layoutSubtreeIfNeeded()
-        try await Task.sleep(for: .milliseconds(150))
-        host.layoutSubtreeIfNeeded()
-        XCTAssertEqual(rows.map { $0.task.id }, [grouped.id])
+        try await Task.sleep(for: .milliseconds(80))
+        panel.layoutSubtreeIfNeeded()
+        panel.refreshCachedFramesFromTable()
+        XCTAssertEqual(panel.rowFrames.map { $0.task.id }, [grouped.id])
     }
 
     func testInboxCannotCreateAnIndependentPanel() throws {

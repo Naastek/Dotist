@@ -1,13 +1,14 @@
 import AppKit
+import Combine
 import CoreText
 import DotistCore
-import SwiftUI
+import QuartzCore
 
 /// Only the material and silhouette observe the animation clock. The task
 /// list keeps its expanded layout inside the fixed host.
 @MainActor
 final class PanelSurfaceState: ObservableObject {
-    @Published var value = EdgeInsets()
+    @Published var value = DotistEdgeInsets()
     @Published var transitionFrame: NSRect?
 }
 
@@ -38,7 +39,7 @@ final class PanelMotion: ObservableObject {
     var environment: Environment
     @Published private(set) var bubble = false
     let surface = PanelSurfaceState()
-    var surfaceInsets: EdgeInsets { surface.value }
+    var surfaceInsets: DotistEdgeInsets { surface.value }
     @Published private(set) var hovering = false
     @Published var bubbleOnRight = true
     /// Active-filter wording shown beside the collapsed ball (nil for "All").

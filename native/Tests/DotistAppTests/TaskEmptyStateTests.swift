@@ -1,6 +1,5 @@
 import AppKit
 import DotistCore
-import SwiftUI
 import XCTest
 @testable import DotistApp
 
@@ -13,6 +12,44 @@ final class TaskEmptyStateTests: XCTestCase {
         return calendar
     }
     private var now: Date { calendar.date(from: DateComponents(year: 2026, month: 11, day: 4, hour: 12))! }
+
+    private final class BackingCanvas: FlippedView {
+        let fill: NSColor
+        init(frame: NSRect, fill: NSColor) {
+            self.fill = fill
+            super.init(frame: frame)
+        }
+        required init?(coder: NSCoder) { nil }
+        override var isOpaque: Bool { true }
+        override func draw(_ dirtyRect: NSRect) { fill.setFill(); bounds.fill() }
+    }
+
+    private func allSubviews(in root: NSView) -> [NSView] {
+        [root] + root.subviews.flatMap(allSubviews(in:))
+    }
+
+    private func hostInWindow(_ view: NSView, size: CGSize, background: NSColor? = nil, appearance: NSAppearance.Name = .aqua) -> NSWindow {
+        _ = NSApplication.shared
+        let root: NSView
+        if let background {
+            let canvas = BackingCanvas(frame: NSRect(origin: .zero, size: size), fill: background)
+            view.frame = canvas.bounds
+            view.autoresizingMask = [.width, .height]
+            canvas.addSubview(view)
+            root = canvas
+        } else {
+            view.frame = NSRect(origin: .zero, size: size)
+            root = view
+        }
+        root.appearance = NSAppearance(named: appearance)
+        let window = NSWindow(contentRect: root.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.appearance = NSAppearance(named: appearance)
+        window.contentView = root
+        root.layoutSubtreeIfNeeded()
+        root.displayIfNeeded()
+        return window
+    }
 
     func testEveryPresetCopyAndCreationDefault() {
         let cases: [(String, String, String?, Bool)] = [
@@ -123,14 +160,22 @@ final class TaskEmptyStateTests: XCTestCase {
 
     func testEmptyAddGlyphIsCenteredInsteadOfATaskRow() throws {
         _ = NSApplication.shared
-        let view = TaskEmptyAddLabel()
-            .padding(.horizontal, 16).frame(width: 364, height: 32)
-            .foregroundStyle(Color.black).background(Color.white).environment(\.colorScheme, .light)
-        let renderer = ImageRenderer(content: view)
-        renderer.scale = 2
-        let bitmap = NSBitmapImageRep(cgImage: try XCTUnwrap(renderer.cgImage))
+        let canvas = BackingCanvas(frame: CGRect(x: 0, y: 0, width: 364, height: 120), fill: .white)
+        let emptyView = TaskEmptyStateView(frame: canvas.bounds)
+        emptyView.configure(
+            title: "",
+            hint: nil,
+            allowsAdding: true,
+            addAccessibilityLabel: TaskEmptyState.addAccessibilityLabel,
+            language: "en"
+        )
+        canvas.addSubview(emptyView)
+        let bitmap = try XCTUnwrap(renderAppKitView(canvas, size: CGSize(width: 364, height: 120), scale: 2, appearance: .aqua))
+        let buttonFrame = emptyView.addButton.frame
+        let yStart = max(0, Int(floor(buttonFrame.minY * 2)))
+        let yEnd = min(bitmap.pixelsHigh, Int(ceil(buttonFrame.maxY * 2)))
         var left = bitmap.pixelsWide, right = -1
-        for y in 0..<bitmap.pixelsHigh {
+        for y in yStart..<yEnd {
             for x in 0..<bitmap.pixelsWide {
                 if let c = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB),
                    max(c.redComponent, c.greenComponent, c.blueComponent) < 0.8 {
@@ -143,109 +188,38 @@ final class TaskEmptyStateTests: XCTestCase {
         XCTAssertLessThanOrEqual(CGFloat(right - left + 1) / 2, 16, "The empty action is a plus, not a task row")
     }
 
-    /// SwiftUI's virtual AccessibilityNode adopts NSAccessibilityElementProtocol,
-    /// but neither the complete protocol nor NSAccessibilityButton. Its public
-    /// label/children/press selectors still implement the native AX interface.
-    private struct NativeAXElement {
-        let object: NSObject
-        let element: any NSAccessibilityElementProtocol
-        func accessibilityFrame() -> CGRect { element.accessibilityFrame() }
-        func accessibilityLabel() -> String? {
-            let selector = #selector(NSAccessibilityProtocol.accessibilityLabel)
-            guard object.responds(to: selector) else { return nil }
-            return object.perform(selector)?.takeUnretainedValue() as? String
-        }
-        func accessibilityPerformPress() -> Bool {
-            let selector = #selector(NSAccessibilityProtocol.accessibilityPerformPress)
-            guard object.responds(to: selector), let implementation = object.method(for: selector) else { return false }
-            // perform(_:) only supports object returns. AXPress returns BOOL;
-            // invoke that public ObjC method with its actual scalar signature.
-            typealias Press = @convention(c) (AnyObject, Selector) -> Bool
-            return unsafeBitCast(implementation, to: Press.self)(object, selector)
-        }
-    }
-
-    private func accessibilityElement(_ node: Any, id: String) -> NativeAXElement? {
-        guard let object = node as? NSObject else { return nil }
-        if let element = object as? any NSAccessibilityElementProtocol,
-           element.accessibilityIdentifier?() == id { return NativeAXElement(object: object, element: element) }
-        let childrenSelector = #selector(NSAccessibilityProtocol.accessibilityChildren)
-        guard object.responds(to: childrenSelector) else { return nil }
-        let children = object.perform(childrenSelector)?.takeUnretainedValue() as? [Any] ?? []
-        for child in children {
-            if let found = accessibilityElement(child, id: id) { return found }
-        }
-        return nil
-    }
-
-    private struct HintLayoutFrameKey: PreferenceKey {
-        static let defaultValue = CGRect.zero
-        static func reduce(value: inout CGRect, nextValue: () -> CGRect) { value = nextValue() }
-    }
-
     func testTodayPanelRendersCountForOneOverdueTask() async throws {
-        let app = NSApplication.shared
-        let enhancedUI = NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface")
-        let previous = app.accessibilityAttributeValue(enhancedUI)
-        app.accessibilitySetValue(true, forAttribute: enhancedUI)
-        defer { app.accessibilitySetValue(previous, forAttribute: enhancedUI) }
+        _ = NSApplication.shared
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("dotist-today-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: directory) }
         let store = try TaskStore(databasePath: directory.appendingPathComponent("tasks.sqlite").path)
         let yesterday = Calendar.current.date(byAdding: .day, value: -1, to: Date())!.dotistDay
         let overdue = try store.addTask(title: "Overdue task", dueDate: yesterday)
         let model = try AppModel(store: store)
-        let fixture = NativeRenderingFixture(
-            MainWindow(model: model, state: TaskPanelState(scope: "today"),
-                       showViews: {}, showSearch: {}, showSettings: {}, showGroupPanel: { _ in }, collapse: {}, primary: false),
-            size: CGSize(width: 364, height: 620))
-        defer { fixture.close() }
+        let panel = MainPanelView(
+            model: model,
+            state: TaskPanelState(scope: "today"),
+            showViews: {},
+            showSearch: {},
+            showSettings: {},
+            showGroupPanel: { _ in },
+            collapse: {},
+            primary: false
+        )
+        let window = hostInWindow(panel, size: CGSize(width: 364, height: 620))
+        defer { window.close() }
         try await Task.sleep(for: .milliseconds(100))
-        fixture.host.layoutSubtreeIfNeeded()
-        _ = try await fixture.capture(scale: 1)
-        let count = try XCTUnwrap(accessibilityElement(fixture.host, id: "today-agenda-count"))
-        XCTAssertEqual(count.accessibilityLabel(), model.todayCountLabel(1))
-        XCTAssertNotNil(accessibilityElement(fixture.host, id: "task-row:\(overdue.id)"))
-    }
+        panel.layoutSubtreeIfNeeded()
+        panel.displayIfNeeded()
+        _ = renderAppKitView(panel, size: panel.bounds.size, scale: 1)
 
-    /// AX text frames follow OpticalText's visual correction rather than its
-    /// outer layout box. Measure the difference in a known layout; it is not the
-    /// VStack's spacing and must not be compared directly with the 12pt gap.
-    private func hintAccessibilityInset(title: String, language: String) async throws -> CGFloat {
-        var layoutFrame = CGRect.zero
-        let hint = OpticalText(title: title, size: 12, language: language)
-            .lineLimit(1).truncationMode(.tail).accessibilityIdentifier("hint-reference")
-            .background(GeometryReader { geometry in
-                Color.clear.preference(key: HintLayoutFrameKey.self, value: geometry.frame(in: .named("hint-layout")))
-            })
-            .frame(width: 332, height: 32).coordinateSpace(name: "hint-layout")
-            .onPreferenceChange(HintLayoutFrameKey.self) { layoutFrame = $0 }
-        let fixture = NativeRenderingFixture(hint, size: CGSize(width: 332, height: 32))
-        defer { fixture.close() }
-        try await Task.sleep(for: .milliseconds(80))
-        fixture.host.layoutSubtreeIfNeeded()
-        XCTAssertFalse(layoutFrame.isEmpty)
-        let element = try XCTUnwrap(accessibilityElement(fixture.host, id: "hint-reference"))
-        let screenLayoutFrame = fixture.window.convertToScreen(fixture.host.convert(layoutFrame, to: nil))
-        let inset = element.accessibilityFrame().minY - screenLayoutFrame.minY
-        print("EMPTY HINT layout=\(screenLayoutFrame), AX=\(element.accessibilityFrame()), measuredInset=\(inset)")
-        return inset
+        let count = try XCTUnwrap(allSubviews(in: panel).first { $0.accessibilityIdentifier() == "today-agenda-count" })
+        XCTAssertEqual(count.accessibilityLabel(), model.todayCountLabel(1))
+        XCTAssertNotNil(allSubviews(in: panel).first { $0.accessibilityIdentifier() == "task-row:\(overdue.id)" })
     }
 
     func testEmptyGroupPlusHandsOffToBottomFieldEditorAndPreservesDraftAndFilter() async throws {
         _ = NSApplication.shared
-        // An un-ordered hosting window does not start SwiftUI's lazy AX tree.
-        // This is an advertised, process-local AppKit attribute, not a system
-        // preference or a request for assistive-access permissions. Restore it.
-        let enhancedUI = NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface")
-        let previousEnhancedUI = try XCTUnwrap(NSApp.accessibilityAttributeValue(enhancedUI) as? NSNumber)
-        XCTAssertTrue(NSApp.accessibilityIsAttributeSettable(enhancedUI))
-        NSApp.accessibilitySetValue(true, forAttribute: enhancedUI)
-        defer {
-            NSApp.accessibilitySetValue(previousEnhancedUI, forAttribute: enhancedUI)
-            XCTAssertEqual((NSApp.accessibilityAttributeValue(enhancedUI) as? NSNumber)?.boolValue, previousEnhancedUI.boolValue)
-        }
-        XCTAssertEqual((NSApp.accessibilityAttributeValue(enhancedUI) as? NSNumber)?.boolValue, true)
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("dotist-empty-handoff-\(UUID().uuidString)")
         let defaults = try makeTestDefaults(prefix: "empty-handoff")
         let savedFonts = DotistDesign.fontPreferences
@@ -255,42 +229,57 @@ final class TaskEmptyStateTests: XCTestCase {
         }
         let store = try TaskStore(databasePath: directory.appendingPathComponent("tasks.sqlite").path)
         let model = try AppModel(store: store)
-        let hint = try XCTUnwrap(TaskEmptyState(scope: "all", groupID: "work").hint)
-        let hintInset = try await hintAccessibilityInset(title: model.text(hint), language: model.language)
+        let expectedHintKey = try XCTUnwrap(TaskEmptyState(scope: "all", groupID: "work").hint)
+
         for scope in ["all", "tomorrow", "week", "undated", TaskPlanScope.today.rawValue, TaskPlanScope.week.rawValue] {
             let state = TaskPanelState(groupID: "work", scope: scope, collapseStore: TaskGroupCollapseStore(defaults: defaults))
-            let fixture = NativeRenderingFixture(MainWindow(model: model, state: state, showViews: {}, showSearch: {}, showSettings: {}, showGroupPanel: { _ in }, collapse: {}, primary: false)
-                .background(Color.white).environment(\.colorScheme, .light), size: CGSize(width: 364, height: 620))
-            defer { fixture.close() }
-            fixture.host.layoutSubtreeIfNeeded()
-            try await Task.sleep(for: .milliseconds(100))
-            let field = try XCTUnwrap(fixture.descendants(ComposerTextField.self).first)
-            if scope == "all", let dir = TestArtifacts.optionalDirectory(subdir: "empty-state") {
-                let bitmap = try await fixture.capture(scale: fixture.window.backingScaleFactor)
+            let panel = MainPanelView(
+                model: model,
+                state: state,
+                showViews: {},
+                showSearch: {},
+                showSettings: {},
+                showGroupPanel: { _ in },
+                collapse: {},
+                primary: false
+            )
+            let window = hostInWindow(panel, size: CGSize(width: 364, height: 620), background: .white, appearance: .aqua)
+            defer { window.makeFirstResponder(nil); window.close() }
+            panel.layoutSubtreeIfNeeded()
+            try await Task.sleep(for: .milliseconds(80))
+
+            let field = try XCTUnwrap(allSubviews(in: panel).compactMap { $0 as? ComposerTextField }.first)
+            if scope == "all", let dir = TestArtifacts.optionalDirectory(subdir: "empty-state"),
+               let root = window.contentView,
+               let bitmap = renderAppKitView(root, size: root.bounds.size, scale: window.backingScaleFactor, appearance: .aqua) {
                 let file = dir.appendingPathComponent("feedback-empty-group.png")
                 try XCTUnwrap(bitmap.representation(using: .png, properties: [:])).write(to: file)
-                print("EMPTY GROUP artifact=\(file.path), screens=\(NSScreen.screens.count), backing=\(fixture.window.backingScaleFactor)x")
             }
-            let button = try XCTUnwrap(accessibilityElement(fixture.host, id: "empty-state-add"),
-                                       "Missing empty-state add AX button after enabling accessibility")
-            print("EMPTY AX screens=\(NSScreen.screens.count), backing=\(fixture.window.backingScaleFactor)x, rootChildren=\(fixture.host.accessibilityChildren()?.count ?? 0), buttonType=\(type(of: button.object)), windowVisible=\(fixture.window.isVisible)")
-            XCTAssertFalse(fixture.window.isVisible)
+
+            let button = try XCTUnwrap(allSubviews(in: panel).first { $0.accessibilityIdentifier() == "empty-state-add" } as? NSButton,
+                                       "Missing empty-state add button")
+            XCTAssertFalse(window.isVisible)
             XCTAssertEqual(button.accessibilityLabel(), model.text(TaskEmptyState.addAccessibilityLabel))
-            let frame = button.accessibilityFrame()
-            let content = fixture.window.convertToScreen(fixture.host.convert(fixture.host.bounds, to: nil))
-            XCTAssertEqual(frame.midX, content.midX, accuracy: 0.5)
-            XCTAssertGreaterThanOrEqual(frame.width, 32)
-            XCTAssertGreaterThanOrEqual(frame.height, 32)
-            let hint = try XCTUnwrap(accessibilityElement(fixture.host, id: "empty-state-hint"))
-            XCTAssertEqual(hint.accessibilityFrame().minY - hintInset - frame.maxY, 12, accuracy: 0.5, "Plus follows the existing copy")
-            print("EMPTY HANDOFF window backing=\(fixture.window.backingScaleFactor)x, screens=\(NSScreen.screens.count), button=\(frame)")
+            let buttonFrame = panel.convert(button.bounds, from: button)
+            XCTAssertEqual(buttonFrame.midX, panel.bounds.midX, accuracy: 0.5)
+            XCTAssertGreaterThanOrEqual(buttonFrame.width, 32)
+            XCTAssertGreaterThanOrEqual(buttonFrame.height, 32)
+
+            let hintView = try XCTUnwrap(panel.emptyStateView.subviews.compactMap { $0 as? OpticalTextView }.first {
+                $0.title == model.text(expectedHintKey)
+            })
+            let hintFrame = panel.convert(hintView.bounds, from: hintView)
+            XCTAssertEqual(buttonFrame.minY - hintFrame.maxY, 12, accuracy: 0.5, "Plus follows the existing copy")
+
             XCTAssertTrue(button.accessibilityPerformPress())
             try await Task.sleep(for: .milliseconds(80))
-            let editor = try XCTUnwrap(field.currentEditor() as? ComposerFieldEditor, "Empty add must focus the existing bottom composer, never an inline TaskEditor")
-            XCTAssertTrue(fixture.window.firstResponder === editor)
+            let editor = try XCTUnwrap(field.currentEditor() as? ComposerFieldEditor,
+                                       "Empty add must focus the existing bottom composer, never an inline TaskEditor")
+            XCTAssertTrue(window.firstResponder === editor)
             XCTAssertTrue(editor.composer === field)
-            XCTAssertTrue(fixture.descendants(TaskTextView.self).isEmpty)
+            XCTAssertTrue(allSubviews(in: panel).compactMap { $0 as? TaskTextView }.isEmpty)
             XCTAssertTrue(try store.listTasks().isEmpty, "Focusing must never create an empty task")
+
             editor.insertText("Keep this draft", replacementRange: NSRange(location: 0, length: 0))
             editor.setSelectedRange(NSRange(location: 5, length: 4))
             let selected = editor.selectedRanges
@@ -300,6 +289,7 @@ final class TaskEmptyStateTests: XCTestCase {
             XCTAssertEqual(editor.string, "Keep this draft")
             XCTAssertEqual(editor.selectedRanges, selected, "A reentrant focus request must not reselect or erase the draft")
             XCTAssertTrue(try store.listTasks().isEmpty)
+
             editor.doCommand(by: #selector(NSResponder.insertNewline(_:)))
             for _ in 0..<100 {
                 if !model.busy && !model.tasks.isEmpty { break }
@@ -316,7 +306,6 @@ final class TaskEmptyStateTests: XCTestCase {
                 XCTAssertNotNil(created.plannedWeekStart)
                 XCTAssertEqual(model.filteredTasks(scope: scope, groupID: "work").matches.map(\.id), [created.id])
             }
-            print("EMPTY COMMIT scope=\(scope), category=\(created.category), due=\(created.dueDate ?? "nil"), title=\(created.title)")
             try store.deleteTask(created.id)
             try await Task.sleep(for: .milliseconds(80))
         }
@@ -324,45 +313,60 @@ final class TaskEmptyStateTests: XCTestCase {
 
     func testFocusedBindingAcquiresEditorAfterMountAndCanReenterAfterBlur() async throws {
         _ = NSApplication.shared
-        var text = "existing draft"
-        var focused = true
-        func input() -> ComposerInput {
-            ComposerInput(text: Binding(get: { text }, set: { text = $0 }), focused: Binding(get: { focused }, set: { focused = $0 }),
-                          placeholder: "Write a task", label: "New task", font: .systemFont(ofSize: 13), commit: {}, navigate: { _ in false }, complete: { _ in false })
+        var wantsFocus = true
+        let field = ComposerTextField()
+        field.stringValue = "existing draft"
+        field.configure(font: .systemFont(ofSize: 13), reference: "existing draft")
+        field.setAccessibilityLabel("New task")
+        field.frame = NSRect(x: 0, y: 0, width: 280, height: 24)
+
+        let container = FlippedView(frame: NSRect(x: 0, y: 0, width: 280, height: 24))
+        let window = NSWindow(contentRect: container.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = container
+        defer { window.makeFirstResponder(nil); window.close() }
+
+        field.editorFocusChanged = {
+            let active = field.currentEditor().map { field.window?.firstResponder === $0 } ?? false
+            wantsFocus = active
         }
-        let fixture = NativeRenderingFixture(input(), size: CGSize(width: 280, height: 24))
-        defer { fixture.close() }
-        let field = try XCTUnwrap(fixture.descendants(ComposerTextField.self).first)
+        field.requestFocusWhenAttached = {
+            DispatchQueue.main.async {
+                guard wantsFocus, field.window != nil, field.currentEditor() == nil else { return }
+                field.window?.makeFirstResponder(field)
+            }
+        }
+
+        container.addSubview(field)
         try await Task.sleep(for: .milliseconds(80))
         let editor = try XCTUnwrap(field.currentEditor() as? ComposerFieldEditor)
-        XCTAssertTrue(fixture.window.firstResponder === editor)
+        XCTAssertTrue(window.firstResponder === editor)
         XCTAssertTrue(editor.composer === field)
-        XCTAssertEqual(editor.string, text)
+        XCTAssertEqual(editor.string, "existing draft")
         editor.setSelectedRange(NSRange(location: 2, length: 3))
-        fixture.host.rootView = input()
-        try await Task.sleep(for: .milliseconds(80))
+        try await Task.sleep(for: .milliseconds(40))
         XCTAssertEqual(editor.selectedRange(), NSRange(location: 2, length: 3))
-        XCTAssertTrue(fixture.window.makeFirstResponder(nil))
-        XCTAssertFalse(focused)
-        // Request while detached, let that attempt expire, then attach again.
-        let container = try XCTUnwrap(fixture.host.superview)
-        fixture.host.removeFromSuperview()
-        focused = true
-        fixture.host.rootView = input()
-        fixture.host.layoutSubtreeIfNeeded()
+
+        XCTAssertTrue(window.makeFirstResponder(nil))
+        XCTAssertFalse(wantsFocus)
+
+        // Request while detached, then reattach to acquire focus cleanly.
+        field.removeFromSuperview()
+        wantsFocus = true
         try await Task.sleep(for: .milliseconds(80))
         XCTAssertNil(field.window)
-        container.addSubview(fixture.host)
+        container.addSubview(field)
         try await Task.sleep(for: .milliseconds(80))
-        XCTAssertTrue(fixture.window.firstResponder === field.currentEditor())
+        XCTAssertTrue(window.firstResponder === field.currentEditor())
         XCTAssertNotNil(field.currentEditor())
         XCTAssertEqual(field.stringValue, "existing draft")
-        // A pending request must not revive focus once its binding is withdrawn.
-        fixture.window.makeFirstResponder(nil)
-        focused = true
-        fixture.host.rootView = input()
-        fixture.host.layoutSubtreeIfNeeded()
-        focused = false
+
+        // A pending request must not revive focus once withdrawn before attach finishes.
+        XCTAssertTrue(window.makeFirstResponder(nil))
+        field.removeFromSuperview()
+        wantsFocus = true
+        container.addSubview(field)
+        wantsFocus = false
         try await Task.sleep(for: .milliseconds(80))
         XCTAssertNil(field.currentEditor())
     }
@@ -378,26 +382,24 @@ final class TaskEmptyStateTests: XCTestCase {
         ]
         _ = NSApplication.shared
         for (language, title, hint) in samples {
-            for scheme in [ColorScheme.light, .dark] {
+            for (schemeName, appearance, fill) in [("light", NSAppearance.Name.aqua, NSColor.white), ("dark", NSAppearance.Name.darkAqua, NSColor.black)] {
                 for height: CGFloat in [160, 480] {
-                    let view = TaskEmptyStateLayout {
-                        TaskEmptyStateContent(title: title, hint: hint, language: language) {
-                            TaskEmptyAddLabel()
-                        }
-                    }.padding(.horizontal, 16).frame(width: 364, height: height).environment(\.colorScheme, scheme)
-                    let host = NSHostingView(rootView: view)
-                    host.frame = NSRect(x: 0, y: 0, width: 364, height: height)
-                    host.layoutSubtreeIfNeeded()
-                    XCTAssertEqual(host.fittingSize.width, 364, accuracy: 0.5)
-                    XCTAssertEqual(host.fittingSize.height, height, accuracy: 0.5)
-                    let renderer = ImageRenderer(content: view.background(scheme == .light ? Color.white : Color.black))
-                    renderer.scale = 2
-                    let image = try XCTUnwrap(renderer.cgImage)
-                    XCTAssertEqual(image.width, 728)
-                    XCTAssertEqual(image.height, Int(height * 2))
+                    let size = CGSize(width: 364, height: height)
+                    let canvas = BackingCanvas(frame: NSRect(origin: .zero, size: size), fill: fill)
+                    let emptyView = TaskEmptyStateView(frame: CGRect(x: 16, y: 0, width: 332, height: height))
+                    emptyView.configure(
+                        title: title,
+                        hint: hint,
+                        allowsAdding: true,
+                        addAccessibilityLabel: TaskEmptyState.addAccessibilityLabel,
+                        language: language
+                    )
+                    canvas.addSubview(emptyView)
+                    let rep = try XCTUnwrap(renderAppKitView(canvas, size: size, scale: 2, appearance: appearance))
+                    XCTAssertEqual(rep.pixelsWide, 728)
+                    XCTAssertEqual(rep.pixelsHigh, Int(height * 2))
                     if height == 480, let dir = TestArtifacts.optionalDirectory(subdir: "empty-state") {
-                        let rep = NSBitmapImageRep(cgImage: image)
-                        let file = dir.appendingPathComponent("wN2-empty-\(language)-\(scheme == .light ? "light" : "dark").png")
+                        let file = dir.appendingPathComponent("wN2-empty-\(language)-\(schemeName).png")
                         try XCTUnwrap(rep.representation(using: .png, properties: [:])).write(to: file)
                     }
                 }
@@ -406,6 +408,6 @@ final class TaskEmptyStateTests: XCTestCase {
         XCTAssertEqual(TaskEmptyStateLayout.top(height: 480, contentHeight: 80) + 40, 480 * 0.38, accuracy: 0.01)
         XCTAssertEqual(TaskEmptyStateLayout.top(height: 60, contentHeight: 80), 0)
         XCTAssertGreaterThanOrEqual(TaskEmptyStateLayout.top(height: 160, contentHeight: 92, minimumTop: 92), 92,
-                                   "Folded auxiliary section hit boxes must remain unobstructed")
+                                    "Folded auxiliary section hit boxes must remain unobstructed")
     }
 }

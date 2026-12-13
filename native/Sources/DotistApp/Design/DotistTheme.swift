@@ -1,9 +1,9 @@
+import AppKit
 import DotistCore
-import SwiftUI
 
 /// Soft color in the glass material, independent of selection and text colors.
-extension DotistTheme {
-    static func tint(_ color: DotistGroupColor, _ scheme: ColorScheme) -> Color {
+enum DotistTheme {
+    static func tint(_ color: DotistGroupColor, _ scheme: DotistColorScheme) -> NSColor {
         guard color != .none else { return .clear }
         let light: UInt32
         let dark: UInt32
@@ -18,12 +18,14 @@ extension DotistTheme {
         case .purple: (light, dark) = (0xd7cee6, 0x87739e)
         case .pink: (light, dark) = (0xe7ccd9, 0xa0748b)
         }
-        return rgb(scheme == .dark ? dark : light).opacity(scheme == .dark ? 0.18 : 0.24)
+        return rgb(scheme == .dark ? dark : light).withAlphaComponent(scheme == .dark ? 0.18 : 0.24)
     }
 
-    static func tint(_ color: DotistGroupColor, scheme: ColorScheme) -> Color { tint(color, scheme) }
+    static func tint(_ color: DotistGroupColor, scheme: DotistColorScheme) -> NSColor {
+        tint(color, scheme)
+    }
 
-    static func swatch(_ color: DotistGroupColor) -> Color {
+    static func swatch(_ color: DotistGroupColor) -> NSColor {
         let value: UInt32
         switch color {
         case .none: return .clear
@@ -39,9 +41,25 @@ extension DotistTheme {
         return rgb(value)
     }
 
-    private static func rgb(_ value: UInt32) -> Color {
-        Color(red: Double((value >> 16) & 0xff) / 255,
-              green: Double((value >> 8) & 0xff) / 255,
-              blue: Double(value & 0xff) / 255)
+    /// Mix two NSColors in sRGB / device RGB space under the current drawing appearance.
+    static func mix(_ base: NSColor, with overlay: NSColor, by fraction: CGFloat) -> NSColor {
+        let f = min(1, max(0, fraction))
+        let a = base.usingColorSpace(.sRGB) ?? base
+        let b = overlay.usingColorSpace(.sRGB) ?? overlay
+        return NSColor(
+            srgbRed: a.redComponent + (b.redComponent - a.redComponent) * f,
+            green: a.greenComponent + (b.greenComponent - a.greenComponent) * f,
+            blue: a.blueComponent + (b.blueComponent - a.blueComponent) * f,
+            alpha: a.alphaComponent + (b.alphaComponent - a.alphaComponent) * f
+        )
+    }
+
+    private static func rgb(_ value: UInt32) -> NSColor {
+        NSColor(
+            srgbRed: CGFloat((value >> 16) & 0xff) / 255,
+            green: CGFloat((value >> 8) & 0xff) / 255,
+            blue: CGFloat(value & 0xff) / 255,
+            alpha: 1
+        )
     }
 }

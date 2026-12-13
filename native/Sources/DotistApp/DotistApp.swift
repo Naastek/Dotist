@@ -1,7 +1,6 @@
 import AppKit
 import Combine
 import DotistCore
-import SwiftUI
 
 // Opt-in QA diagnostics record event routing without task text or user data.
 func shortcutTrace(_ message: String) {
@@ -56,25 +55,6 @@ final class QuickPanel: NSPanel {
     }
     override var canBecomeKey: Bool { true }
     override func cancelOperation(_ sender: Any?) { orderOut(sender) }
-}
-
-/// Custom SwiftUI button styles must receive the click that activates a window.
-final class DotistHostingView<Content: View>: NSHostingView<Content> {
-    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-}
-
-struct FloatingWindowDragArea: NSViewRepresentable {
-    var onClick: () -> Void = {}
-    func makeNSView(context: Context) -> BubblePointerView { BubblePointerView() }
-    func updateNSView(_ view: BubblePointerView, context: Context) {
-        view.action = onClick
-    }
-}
-
-struct WindowDragArea: View {
-    var body: some View {
-        Color.clear.contentShape(Rectangle()).gesture(WindowDragGesture()).allowsWindowActivationEvents()
-    }
 }
 
 @MainActor
@@ -155,13 +135,34 @@ final class DotistDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, N
         if model.settings.theme == "light" { panel.appearance = NSAppearance(named: .aqua) }
         if model.settings.theme == "dark" { panel.appearance = NSAppearance(named: .darkAqua) }
         motion = PanelMotion(model: model, panel: panel, size: expandedSize, title: { [model] in model!.bubbleTitle }, rememberFrame: { [weak self] in self?.rememberWindowFrame($0) })
-        let container = NSView(frame: NSRect(origin: .zero, size: expandedSize))
-        let hosting = DotistHostingView(rootView: RootWindow(model: model, coordinator: self))
-        hosting.sizingOptions = []
-        hosting.frame = container.bounds
-        hosting.autoresizingMask = [.width, .height]
-        container.addSubview(hosting)
-        panel.contentView = container
+
+        let mainContent = MainPanelView(
+            model: model,
+            state: mainState,
+            showViews: { [weak self] in self?.showViews() },
+            showSearch: { [weak self] in self?.showSearch() },
+            showSettings: { [weak self] in self?.showSettings() },
+            showGroupPanel: { [weak self] id in self?.showGroupPanel(id) },
+            collapse: { [weak self] in self?.toggleBubble() },
+            close: nil,
+            primary: true,
+            isCompactOrAnimating: { [weak self] in self.map { $0.bubble || $0.animationInProgress } ?? false },
+            sideTabDropTarget: { [weak self] point in self?.sideTabs?.updateTaskDrop(at: point) },
+            endSideTabDrop: { [weak self] in self?.sideTabs?.endTaskDrop() }
+        )
+        let hostView = FloatingPanelHostView(
+            model: model,
+            motion: motion,
+            colorState: mainState,
+            title: { [model] in model!.bubbleTitle },
+            groupName: nil,
+            contextMenu: { [weak self] event, view in self?.showBubbleMenu(event, in: view) },
+            content: mainContent
+        )
+        hostView.frame = NSRect(origin: .zero, size: expandedSize)
+        hostView.autoresizingMask = [.width, .height]
+        panel.contentView = hostView
+
         sideTabs = SideTabsController(parent: panel, model: model, state: mainState, motion: motion)
         installMenu()
         appliedLanguage = model.settings.language
@@ -317,9 +318,14 @@ final class DotistDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, N
         UserDefaults.standard.set(panel.frame.minX, forKey: "dotist.native.window.x")
         UserDefaults.standard.set(panel.frame.minY, forKey: "dotist.native.window.y")
     }
+
     func windowDidResignKey(_ notification: Notification) {
-        if let window = notification.object as? NSWindow, window === quickWindow || window === searchWindow { shortcutTrace("resign quick/search"); window.orderOut(nil) }
+        if let window = notification.object as? NSWindow, window === quickWindow || window === searchWindow {
+            shortcutTrace("resign quick/search")
+            window.orderOut(nil)
+        }
     }
+
     func windowWillClose(_ notification: Notification) {
         if let window = notification.object as? NSWindow, window === viewsWindow {
             viewsShadow?.detach()
@@ -641,7 +647,7 @@ final class DotistDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, N
             window.isReleasedWhenClosed = false
             window.appearance = panel.appearance
             window.delegate = self
-            installContent(ViewsWindow(model: model).ignoresSafeArea(), in: window)
+            installAppKitContent(ViewsWindowView(model: model), in: window)
             window.minSize = NSSize(width: 680, height: 480)
             window.center()
             viewsWindow = window
@@ -663,19 +669,26 @@ final class DotistDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, N
             NSApp.activate(ignoringOtherApps: true)
             return
         }
-        let controller = GroupPanelController(model: model, groupID: id, near: groupPanels.last?.window?.frame ?? panel.frame,
-            showViews: { [weak self] in self?.showViews() }, showSearch: { [weak self] in self?.showSearch() },
-            showSettings: { [weak self] in self?.showSettings() }, showGroupPanel: { [weak self] in self?.showGroupPanel($0) },
+        let controller = GroupPanelController(
+            model: model,
+            groupID: id,
+            near: groupPanels.last?.window?.frame ?? panel.frame,
+            showViews: { [weak self] in self?.showViews() },
+            showSearch: { [weak self] in self?.showSearch() },
+            showSettings: { [weak self] in self?.showSettings() },
+            showGroupPanel: { [weak self] in self?.showGroupPanel($0) },
             didClose: { [weak self] closed in
                 self?.groupPanels.removeAll { $0 === closed }
                 self?.syncIdleTimer()
-            })
+            }
+        )
         controller.motion.onIdlePollingChange = { [weak self] in self?.syncIdleTimer() }
         groupPanels.append(controller)
         syncIdleTimer()
         controller.window?.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
     }
+
     func showSettings() {
         if settingsWindow == nil {
             let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 880, height: 660), styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
@@ -688,7 +701,15 @@ final class DotistDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, N
             window.level = .floating
             window.isReleasedWhenClosed = false
             window.appearance = panel.appearance
-            installContent(SettingsWindow(model: model, updater: updater, beginShortcutCapture: beginShortcutCapture, endShortcutCapture: endShortcutCapture, changeShortcutScope: changeShortcutScope, resetWindowSize: resetWindowSize).ignoresSafeArea(), in: window)
+            let settingsView = SettingsWindowView(
+                model: model,
+                updater: updater,
+                beginShortcutCapture: { [weak self] in self?.beginShortcutCapture() },
+                endShortcutCapture: { [weak self] id, value in self?.endShortcutCapture(id: id, value: value) },
+                changeShortcutScope: { [weak self] key, scope in self?.changeShortcutScope(key: key, scope: scope) },
+                resetWindowSize: { [weak self] in self?.resetWindowSize() }
+            )
+            installAppKitContent(settingsView, in: window)
             window.minSize = NSSize(width: 800, height: 540)
             window.center()
             settingsWindow = window
@@ -697,13 +718,19 @@ final class DotistDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, N
         NSApp.activate(ignoringOtherApps: true)
     }
 
-    private func installContent<Content: View>(_ content: Content, in window: NSWindow) {
-        let container = NSView(frame: window.contentView?.bounds ?? .zero)
-        let hosting = DotistHostingView(rootView: ShadowTrackedContent(model: model, content: content))
-        hosting.sizingOptions = []
-        hosting.frame = container.bounds
-        hosting.autoresizingMask = [.width, .height]
-        container.addSubview(hosting)
+    private func installAppKitContent(_ content: NSView, in window: NSWindow) {
+        let bounds = window.contentView?.bounds ?? NSRect(origin: .zero, size: window.frame.size)
+        let container = NSView(frame: bounds)
+        container.autoresizingMask = [.width, .height]
+
+        let shadowTracker = ShadowInvalidationView(frame: bounds)
+        shadowTracker.autoresizingMask = [.width, .height]
+        container.addSubview(shadowTracker)
+
+        content.frame = bounds
+        content.autoresizingMask = [.width, .height]
+        container.addSubview(content)
+
         window.contentView = container
         window.invalidateShadow()
     }
@@ -736,7 +763,10 @@ final class DotistDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, N
         }
         if let window = quickWindow {
             model.error = nil
-            window.contentView = DotistHostingView(rootView: QuickAddWindow(model: model) { [weak window] in window?.orderOut(nil) })
+            let quickView = QuickAddView(model: model) { [weak window] in window?.orderOut(nil) }
+            quickView.frame = NSRect(origin: .zero, size: window.frame.size)
+            quickView.autoresizingMask = [.width, .height]
+            window.contentView = quickView
             window.invalidateShadow()
         }
         if let area = (panel.screen ?? NSScreen.main)?.visibleFrame {
@@ -767,16 +797,24 @@ final class DotistDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, N
         }
         guard let window = searchWindow else { return }
         window.title = model.text("搜索")
-        installContent(CommandPalette(model: model, close: { [weak window] in window?.orderOut(nil) }, reveal: revealTask, revealGroup: revealGroup, showViews: showViews, resize: { [weak window] height in
-            guard let window else { return }
-            var frame = window.frame
-            guard abs(frame.height - height) > 0.5 else { return }
-            let top = frame.maxY
-            shortcutTrace("resize search to \(height)")
-            frame.size.height = height
-            frame.origin.y = top - height
-            window.setFrame(frame, display: true)
-        }), in: window)
+        let palette = CommandPaletteView(
+            model: model,
+            close: { [weak window] in window?.orderOut(nil) },
+            reveal: { [weak self] task in self?.revealTask(task) },
+            revealGroup: { [weak self] group in self?.revealGroup(group) },
+            showViews: { [weak self] in self?.showViews() },
+            resize: { [weak window] height in
+                guard let window else { return }
+                var frame = window.frame
+                guard abs(frame.height - height) > 0.5 else { return }
+                let top = frame.maxY
+                shortcutTrace("resize search to \(height)")
+                frame.size.height = height
+                frame.origin.y = top - height
+                window.setFrame(frame, display: true)
+            }
+        )
+        installAppKitContent(palette, in: window)
         NSApp.activate(ignoringOtherApps: true)
         window.makeKeyAndOrderFront(nil)
         shortcutTrace("search shown visible=\(window.isVisible)")
@@ -809,53 +847,6 @@ final class DotistDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, N
             self?.model.focusId = task.id
             self?.model.focusNavigation += 1
         }
-    }
-}
-
-struct RootWindow: View {
-    @ObservedObject var model: AppModel
-    let coordinator: DotistDelegate
-    var body: some View {
-        FloatingPanelView(model: model, motion: coordinator.motion, colorState: coordinator.mainState, title: model.bubbleTitle,
-            remaining: model.remainingCount, total: model.topLevelTasks.count, groupName: nil,
-            contextMenu: coordinator.showBubbleMenu, content: MainWindowContent(model: model, coordinator: coordinator).equatable())
-    }
-}
-
-/// Window-shape changes do not change task content. MainWindow still observes
-/// AppModel directly, while collapse no longer re-runs dates and task builders.
-private struct MainWindowContent: View, Equatable {
-    let model: AppModel
-    let coordinator: DotistDelegate
-    static func == (lhs: Self, rhs: Self) -> Bool { lhs.model === rhs.model && lhs.coordinator === rhs.coordinator }
-    var body: some View {
-        MainWindow(model: model, state: coordinator.mainState, showViews: coordinator.showViews, showSearch: coordinator.showSearch, showSettings: coordinator.showSettings, showGroupPanel: coordinator.showGroupPanel, collapse: coordinator.toggleBubble, isCompactOrAnimating: { [weak coordinator] in
-            coordinator.map { $0.bubble || $0.animationInProgress } ?? false
-        }, sideTabDropTarget: { [weak coordinator] point in
-            coordinator?.sideTabs?.updateTaskDrop(at: point)
-        }, endSideTabDrop: { [weak coordinator] in
-            coordinator?.sideTabs?.endTaskDrop()
-        })
-    }
-}
-
-struct BubblePointer: NSViewRepresentable {
-    let action: () -> Void
-    let drag: () -> Void
-    let hover: (Bool) -> Void
-    let contextMenu: (NSEvent, NSView) -> Void
-    var dragEnd: () -> Void = {}
-    var preparePress: () -> Void = {}
-    var cancelPress: () -> Void = {}
-    func makeNSView(context: Context) -> BubblePointerView { BubblePointerView() }
-    func updateNSView(_ view: BubblePointerView, context: Context) {
-        view.action = action
-        view.drag = drag
-        view.hover = hover
-        view.contextMenu = contextMenu
-        view.dragEnd = dragEnd
-        view.preparePress = preparePress
-        view.cancelPress = cancelPress
     }
 }
 

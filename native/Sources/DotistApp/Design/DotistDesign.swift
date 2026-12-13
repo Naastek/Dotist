@@ -1,17 +1,33 @@
 import AppKit
+import Combine
 import CoreText
 import DotistCore
-import SwiftUI
+import QuartzCore
 
-/// Optical labels also observe this object when their parent inputs are unchanged.
+/// Post-mutation Combine publisher wrapper so subscribers synchronously observe the updated value.
+@propertyWrapper
+final class PostSetPublished<Value> {
+    private let subject: CurrentValueSubject<Value, Never>
+    var wrappedValue: Value {
+        get { subject.value }
+        set { subject.send(newValue) }
+    }
+    var projectedValue: AnyPublisher<Value, Never> { subject.eraseToAnyPublisher() }
+    init(wrappedValue: Value) {
+        self.subject = CurrentValueSubject(wrappedValue)
+    }
+}
+
+/// Observable typography state for AppKit views reacting to font preference changes.
 final class DotistTypography: ObservableObject {
     static let shared = DotistTypography()
-    @Published var preferences = DotistFontPreferences()
+    @PostSetPublished var preferences = DotistFontPreferences()
 }
 
 enum DotistDesign {
     static let windowCornerRadius: CGFloat = 20
     private static let fonts = NSCache<NSString, NSFont>()
+
     static var fontPreferences: DotistFontPreferences {
         get { DotistTypography.shared.preferences }
         set {
@@ -21,6 +37,7 @@ enum DotistDesign {
         }
     }
     static var fontCacheKey: String { fontPreferences.cacheKey }
+
     static let ink = dynamic(0x1c1c1f, 0xeeeef0)
     static let muted = dynamic(0x5b5b61, 0xc0c0c6, highLight: 0x414147, highDark: 0xd8d8dd)
     static let faint = dynamic(0x76767c, 0x8e8e96, highLight: 0x505056, highDark: 0xc8c8cf)
@@ -28,52 +45,83 @@ enum DotistDesign {
     static let accent = dynamic(0x3f6a56, 0x8dbaa2, highLight: 0x2e5c46, highDark: 0xb4ddc6)
     static let danger = dynamic(0xa63d2f, 0xe5826e, highLight: 0x903024, highDark: 0xf5a18f)
     static let paper = dynamic(0xf5f5f6, 0x1c1c1e)
-    static let rule = Color(NSColor(name: nil) { appearance in
+    static let rule = NSColor(name: nil) { appearance in
         let high = increasedContrast(appearance)
         return appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
-            ? NSColor.white.withAlphaComponent(high ? 0.35 : 0.13) : NSColor.black.withAlphaComponent(high ? 0.32 : 0.12)
-    })
-    static let surface = Color(NSColor(name: nil) { appearance in
+            ? NSColor.white.withAlphaComponent(high ? 0.35 : 0.13)
+            : NSColor.black.withAlphaComponent(high ? 0.32 : 0.12)
+    }
+    static let surface = NSColor(name: nil) { appearance in
         appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
-            ? NSColor.white.withAlphaComponent(0.10) : NSColor.white.withAlphaComponent(0.68)
-    })
+            ? NSColor.white.withAlphaComponent(0.10)
+            : NSColor.white.withAlphaComponent(0.68)
+    }
+
+    static func appearance(for theme: String) -> NSAppearance? {
+        switch theme {
+        case "light": return NSAppearance(named: .aqua)
+        case "dark": return NSAppearance(named: .darkAqua)
+        default: return nil
+        }
+    }
+
+    static func resolve(_ color: NSColor, in appearance: NSAppearance?) -> CGColor {
+        var resolved = color.cgColor
+        (appearance ?? NSApp.effectiveAppearance).performAsCurrentDrawingAppearance {
+            resolved = color.cgColor
+        }
+        return resolved
+    }
 
     private static func rgb(_ hex: Int) -> NSColor {
-        NSColor(srgbRed: CGFloat((hex >> 16) & 255) / 255, green: CGFloat((hex >> 8) & 255) / 255, blue: CGFloat(hex & 255) / 255, alpha: 1)
+        NSColor(
+            srgbRed: CGFloat((hex >> 16) & 255) / 255,
+            green: CGFloat((hex >> 8) & 255) / 255,
+            blue: CGFloat(hex & 255) / 255,
+            alpha: 1
+        )
     }
-    private static func increasedContrast(_ appearance: NSAppearance) -> Bool {
+
+    static func increasedContrast(_ appearance: NSAppearance) -> Bool {
         let match = appearance.bestMatch(from: [.aqua, .darkAqua, .accessibilityHighContrastAqua, .accessibilityHighContrastDarkAqua])
-        return NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast || match == .accessibilityHighContrastAqua || match == .accessibilityHighContrastDarkAqua
+        return NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
+            || match == .accessibilityHighContrastAqua
+            || match == .accessibilityHighContrastDarkAqua
     }
-    private static func dynamic(_ light: Int, _ dark: Int, highLight: Int? = nil, highDark: Int? = nil) -> Color {
-        Color(NSColor(name: nil) { appearance in
+
+    private static func dynamic(_ light: Int, _ dark: Int, highLight: Int? = nil, highDark: Int? = nil) -> NSColor {
+        NSColor(name: nil) { appearance in
             let darkAppearance = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
             let high = increasedContrast(appearance)
             return rgb(darkAppearance ? (high ? highDark ?? dark : dark) : (high ? highLight ?? light : light))
-        })
+        }
     }
+
     /// Registers fonts for this process only; the user's installed fonts are never changed.
     static func registerFonts(in directory: URL? = nil) {
         guard let directory = directory ?? Bundle.main.resourceURL?.appendingPathComponent("Fonts", isDirectory: true) else { return }
         for name in ["Newsreader", "AtkinsonHyperlegibleNext", "ChironSungHK", "SourceSans3", "SourceSerif4", "NotoSansSC", "NotoSansTC", "NotoSansJP", "NotoSerifSC", "NotoSerifTC", "NotoSerifJP", "Figtree", "Rubik", "WorkSans", "PublicSans", "Quicksand", "PlusJakartaSans", "Brygada1918", "PTSerif", "PTSerifBold", "PlayfairDisplay"] {
             let url = directory.appendingPathComponent("\(name).ttf")
-            if FileManager.default.fileExists(atPath: url.path) { CTFontManagerRegisterFontsForURL(url as CFURL, .process, nil) }
+            if FileManager.default.fileExists(atPath: url.path) {
+                CTFontManagerRegisterFontsForURL(url as CFURL, .process, nil)
+            }
         }
-        // Tests and preview hosts may resolve tokens before the app registers its resources.
         fonts.removeAllObjects()
     }
 
     /// Names alone use the serif family; all other interface text uses sans.
-    static func nameFont(_ size: CGFloat, weight: NSFont.Weight = .regular, language: String) -> Font {
-        font(size, weight: weight, serif: true, language: language)
-    }
-    static func textFont(_ size: CGFloat, weight: NSFont.Weight = .regular, language: String) -> Font {
-        font(size, weight: weight, language: language)
+    static func nameFont(_ size: CGFloat, weight: NSFont.Weight = .regular, language: String) -> NSFont {
+        nativeFont(size, weight: weight, serif: true, language: language)
     }
 
-    static func font(_ size: CGFloat, weight: NSFont.Weight = .regular, serif: Bool = false, language: String) -> Font {
-        Font(nativeFont(size, weight: weight, serif: serif, language: language))
+    static func textFont(_ size: CGFloat, weight: NSFont.Weight = .regular, language: String) -> NSFont {
+        nativeFont(size, weight: weight, serif: false, language: language)
     }
+
+    static func font(_ size: CGFloat, weight: NSFont.Weight = .regular, serif: Bool = false, language: String) -> NSFont {
+        nativeFont(size, weight: weight, serif: serif, language: language)
+    }
+
     static func nativeFont(_ size: CGFloat, weight: NSFont.Weight = .regular, serif: Bool = false, language: String, preferences: DotistFontPreferences? = nil) -> NSFont {
         let preferences = preferences ?? fontPreferences
         let region = ["zh-HK", "zh-Hant-HK"].contains(where: { language.hasPrefix($0) }) ? "HK" : ["zh-TW", "zh-Hant"].contains(where: { language.hasPrefix($0) }) ? "TC" : "SC"
@@ -109,8 +157,6 @@ enum DotistDesign {
         let noto = "Noto \(serif ? "Serif" : "Sans") \(region == "HK" ? "TC" : region)"
         let system = serif ? (region == "SC" ? "Songti SC" : "Songti TC") : "PingFang \(region == "JP" ? "TC" : region)"
         let choice = serif ? preferences.serifCjk : preferences.sansCjk
-        // Chiron has an HK glyph set only. Keep the language's native glyph
-        // shapes in simplified Chinese and Japanese instead of substituting HK.
         if serif && choice == "chiron-sung-hk" && ["TC", "HK"].contains(region) { return ["Chiron Sung HK VF", noto, system] }
         if choice == "system" && region != "JP" { return [system, noto] }
         return [noto, region == "JP" ? (serif ? "Hiragino Mincho ProN" : "Hiragino Sans") : system]
@@ -122,8 +168,6 @@ enum DotistDesign {
         return NSFont(descriptor: descriptor, size: size) ?? font
     }
 
-    /// Reject CoreText's silent substitution for unavailable families. Variable
-    /// fonts use explicit OpenType weights, and opsz follows the requested size.
     static func familyFont(_ family: String, size: CGFloat, weight: NSFont.Weight) -> NSFont? {
         let descriptor = NSFontDescriptor(fontAttributes: [.family: family, .traits: [NSFontDescriptor.TraitKey.weight: weight.rawValue]])
         guard let base = NSFont(descriptor: descriptor, size: size), base.familyName == family else { return nil }
@@ -151,103 +195,233 @@ enum DotistDesign {
     }
 }
 
-struct WindowMaterial: View {
-    var material: DotistPanelMaterial = .regular
-    var body: some View {
-        FloatingMaterial(material: material, compact: false)
+/// Pure AppKit flat borderless button with first-mouse activation, keyboard focus accent, and hover callback.
+class DotistPlainButton: NSButton {
+    var onAction: (() -> Void)?
+    var onHoverChange: ((Bool) -> Void)?
+    var normalColor: NSColor = DotistDesign.muted { didSet { refreshColors() } }
+    var hoverColor: NSColor? { didSet { refreshColors() } }
+    var focusedColor: NSColor = DotistDesign.accent { didSet { refreshColors() } }
+    var pressedBackground: NSColor?
+    var pressedCornerRadius: CGFloat = 7
+    private(set) var isHovered = false
+    private var isPressed = false
+    private var trackingArea: NSTrackingArea?
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        isBordered = false
+        bezelStyle = .regularSquare
+        focusRingType = .none
+        setButtonType(.momentaryChange)
+        target = self
+        action = #selector(handleClick)
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override var acceptsFirstResponder: Bool { true }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override var mouseDownCanMoveWindow: Bool { false }
+
+    override func accessibilityPerformPress() -> Bool {
+        guard isEnabled else { return false }
+        handleClick()
+        return true
+    }
+
+    @objc private func handleClick() {
+        onAction?()
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let trackingArea { removeTrackingArea(trackingArea) }
+        let area = NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect], owner: self, userInfo: nil)
+        addTrackingArea(area)
+        trackingArea = area
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        isHovered = true
+        onHoverChange?(true)
+        refreshColors()
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        isHovered = false
+        onHoverChange?(false)
+        refreshColors()
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        guard isEnabled else { return }
+        isPressed = true
+        updatePressedLayer()
+        super.mouseDown(with: event)
+        isPressed = false
+        updatePressedLayer()
+    }
+
+    override func becomeFirstResponder() -> Bool {
+        let ok = super.becomeFirstResponder()
+        refreshColors()
+        return ok
+    }
+
+    override func resignFirstResponder() -> Bool {
+        let ok = super.resignFirstResponder()
+        refreshColors()
+        return ok
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        refreshColors()
+        updatePressedLayer()
+    }
+
+    func refreshColors() {
+        let isFocused = window?.firstResponder === self
+        let tint: NSColor
+        if isFocused {
+            tint = focusedColor
+        } else if isHovered, let hoverColor {
+            tint = hoverColor
+        } else {
+            tint = normalColor
+        }
+        contentTintColor = tint
+        needsDisplay = true
+    }
+
+    private func updatePressedLayer() {
+        guard let pressedBackground else { return }
+        DotistMotion.disableActions {
+            layer?.cornerRadius = pressedCornerRadius
+            layer?.cornerCurve = .continuous
+            layer?.backgroundColor = isPressed ? DotistDesign.resolve(pressedBackground, in: effectiveAppearance) : NSColor.clear.cgColor
+        }
     }
 }
 
-/// The floating window has one continuous glass surface; task rows remain plain.
-struct FloatingMaterial: View {
-    var material: DotistPanelMaterial = .regular
-    let compact: Bool
-    var color: DotistGroupColor = .none
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-    @Environment(\.colorSchemeContrast) private var contrast
-    @Environment(\.colorScheme) private var scheme
+/// Pure AppKit horizontal text tab bar (replaces DotistGlassTabs).
+/// Uses typography weight and ink color without pill/capsule backgrounds.
+@MainActor
+final class DotistTabBarView: FlippedView {
+    var options: [(String, String)] = [] { didSet { rebuild() } }
+    var selection: String = "" { didSet { if selection != oldValue { updateSelectionState() } } }
+    var language: String = "en" { didSet { if language != oldValue { updateSelectionState() } } }
+    var onSelect: ((String) -> Void)?
 
-    var body: some View {
-        FloatingPanelSurface(material: material, compact: compact, color: color,
-                             solid: reduceTransparency || contrast == .increased, scheme: scheme)
-            .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: color)
+    private var buttons: [NSButton] = []
+    private var typographyObserver: AnyCancellable?
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        setAccessibilityElement(false)
+        typographyObserver = DotistTypography.shared.$preferences.dropFirst().sink { [weak self] _ in
+            self?.updateSelectionState()
+        }
     }
-}
 
-struct DotistTheme: ViewModifier {
-    let theme: String
-    func body(content: Content) -> some View {
-        content.preferredColorScheme(theme == "system" ? nil : theme == "dark" ? .dark : .light)
+    required init?(coder: NSCoder) { nil }
+
+    private func rebuild() {
+        buttons.forEach { $0.removeFromSuperview() }
+        buttons.removeAll()
+        for (index, option) in options.enumerated() {
+            let button = DotistTabButton(id: option.0, title: option.1)
+            button.tag = index
+            button.onSelect = { [weak self] id in
+                guard let self else { return }
+                self.selection = id
+                self.onSelect?(id)
+            }
+            button.onMove = { [weak self] delta in
+                self?.moveSelection(by: delta)
+            }
+            addSubview(button)
+            buttons.append(button)
+        }
+        updateSelectionState()
+        needsLayout = true
+        invalidateIntrinsicContentSize()
     }
-}
 
-struct DotistControlTint: ViewModifier {
-    func body(content: Content) -> some View {
-        content.tint(DotistDesign.accent)
+    private func moveSelection(by delta: Int) {
+        guard let index = options.firstIndex(where: { $0.0 == selection }) else { return }
+        let next = index + delta
+        guard options.indices.contains(next) else { return }
+        selection = options[next].0
+        onSelect?(selection)
+        window?.makeFirstResponder(buttons[next])
     }
-}
 
-/// Keyboard focus is expressed through color without a background.
-struct DotistFocusRing: ViewModifier {
-    @FocusState private var focused: Bool
-    func body(content: Content) -> some View {
-        Group {
-            if focused { content.foregroundStyle(DotistDesign.accent) }
-            else { content }
-        }.focused($focused).focusEffectDisabled()
+    private func updateSelectionState() {
+        for (index, button) in buttons.enumerated() where options.indices.contains(index) {
+            let (id, title) = options[index]
+            let isSelected = id == selection
+            let font = DotistDesign.textFont(13, weight: isSelected ? .medium : .regular, language: language)
+            let isFocused = window?.firstResponder === button
+            let color: NSColor = isFocused ? DotistDesign.accent : isSelected ? DotistDesign.ink : DotistDesign.faint
+            button.attributedTitle = NSAttributedString(string: title, attributes: [.font: font, .foregroundColor: color])
+            button.setAccessibilitySelected(isSelected)
+            button.sizeToFit()
+        }
+        needsLayout = true
+        invalidateIntrinsicContentSize()
     }
-}
 
-struct DotistActionStyle: ButtonStyle {
-    var primary = false
-    var icon = false
-    @Environment(\.isEnabled) private var enabled
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .padding(.horizontal, icon ? 0 : 12)
-            .frame(width: icon ? 32 : nil, height: 32)
-            .foregroundColor(primary ? DotistDesign.accent : DotistDesign.ink)
-            .opacity(enabled ? (configuration.isPressed ? 0.6 : 1) : 0.4)
-            .contentShape(Capsule())
+    override func layout() {
+        super.layout()
+        var x: CGFloat = 0
+        for button in buttons {
+            let w = ceil(button.intrinsicContentSize.width)
+            button.frame = CGRect(x: x, y: (bounds.height - 28) / 2, width: w, height: 28)
+            x += w + 16
+        }
     }
-}
 
-struct DotistGlassTabs: View {
-    @ObservedObject private var typography = DotistTypography.shared
-    @Binding var selection: String
-    let options: [(String, String)]
-    let language: String
-    @FocusState private var focused: String?
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    override var intrinsicContentSize: NSSize {
+        let total = buttons.reduce(CGFloat(0)) { $0 + ceil($1.intrinsicContentSize.width) }
+            + CGFloat(max(0, buttons.count - 1)) * 16
+        return NSSize(width: total, height: 28)
+    }
 
-    var body: some View {
-        HStack(spacing: 16) {
-            ForEach(options, id: \.0) { option in
-                Button { focused = option.0; selection = option.0 } label: {
-                    Text(option.1)
-                        .font(DotistDesign.textFont(13, weight: selection == option.0 ? .medium : .regular, language: language))
-                        .foregroundColor(focused == option.0 ? DotistDesign.accent : selection == option.0 ? DotistDesign.ink : DotistDesign.faint)
-                        .lineLimit(1).fixedSize().frame(height: 28).contentShape(Rectangle())
-                }
-                .buttonStyle(.plain).focusable(true).focused($focused, equals: option.0)
-                .modifier(DotistTabFocusDecoration(focused: focused == option.0))
-                .accessibilityAddTraits(selection == option.0 ? .isSelected : [])
-                .onMoveCommand { direction in
-                    guard let index = options.firstIndex(where: { $0.0 == (focused ?? selection) }) else { return }
-                    if direction == .left && index > 0 { focused = options[index - 1].0; selection = options[index - 1].0 }
-                    if direction == .right && index + 1 < options.count { focused = options[index + 1].0; selection = options[index + 1].0 }
-                }
+    private final class DotistTabButton: NSButton {
+        let optionID: String
+        var onSelect: ((String) -> Void)?
+        var onMove: ((Int) -> Void)?
+
+        init(id: String, title: String) {
+            self.optionID = id
+            super.init(frame: .zero)
+            self.title = title
+            isBordered = false
+            focusRingType = .none
+            setButtonType(.momentaryChange)
+            target = self
+            action = #selector(clicked)
+        }
+
+        required init?(coder: NSCoder) { nil }
+        override var acceptsFirstResponder: Bool { true }
+        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+        @objc private func clicked() {
+            window?.makeFirstResponder(self)
+            onSelect?(optionID)
+        }
+
+        override func keyDown(with event: NSEvent) {
+            switch event.keyCode {
+            case 123: onMove?(-1)
+            case 124: onMove?(1)
+            case 36, 49: onSelect?(optionID)
+            default: super.keyDown(with: event)
             }
         }
-        .animation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.9), value: selection)
-        .accessibilityElement(children: .contain)
-    }
-}
-
-private struct DotistTabFocusDecoration: ViewModifier {
-    let focused: Bool
-    func body(content: Content) -> some View {
-        content.focusEffectDisabled()
     }
 }

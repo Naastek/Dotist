@@ -1,38 +1,92 @@
 import AppKit
-import SwiftUI
 import XCTest
 @testable import DotistApp
 
-/// Sample painted pixels, not model frames: AppKit's frame can already be at
-/// the destination while SwiftUI is still presenting the preceding frame.
-@MainActor final class TaskDragFlowTests: XCTestCase {
-    final class State: ObservableObject { @Published var gap: CGFloat = 64 }
-    struct Flow: View {
-        @ObservedObject var state: State
-        var body: some View {
-            VStack(alignment: .leading, spacing: 0) {
-                Color.clear.frame(height: state.gap)
-                GroupCollapseHeader(title: "work", language: "en", collapsed: false, hovered: false, toggle: {})
-                Color.red.frame(height: 32)
-            }.frame(width: 240, height: 200, alignment: .topLeading).background(Color.white)
-                .environment(\.colorScheme, .light)
+/// Sample painted pixels across animated gap frames to verify group heading ink
+/// and the following task row move in lockstep without overlapping.
+@MainActor
+final class TaskDragFlowTests: XCTestCase {
+    private final class SolidView: NSView {
+        let fillColor: NSColor
+        init(color: NSColor) {
+            self.fillColor = color
+            super.init(frame: .zero)
+        }
+        required init?(coder: NSCoder) { nil }
+        override var isOpaque: Bool { true }
+        override func draw(_ dirtyRect: NSRect) {
+            fillColor.setFill()
+            bounds.fill()
         }
     }
+
+    private final class FlowHostView: FlippedView {
+        let header: GroupCollapseHeaderView
+        let taskBar = SolidView(color: NSColor(srgbRed: 1, green: 0, blue: 0, alpha: 1))
+        var gap: CGFloat = 64 { didSet { needsLayout = true; layout() } }
+
+        override init(frame frameRect: NSRect) {
+            header = GroupCollapseHeaderView(title: "work", language: "en", collapsed: false, hovered: false, toggle: {})
+            super.init(frame: frameRect)
+            addSubview(header)
+            addSubview(taskBar)
+        }
+
+        required init?(coder: NSCoder) { nil }
+        override var isOpaque: Bool { true }
+        override func draw(_ dirtyRect: NSRect) {
+            NSColor.white.setFill()
+            bounds.fill()
+        }
+
+        override func layout() {
+            super.layout()
+            header.frame = CGRect(x: 0, y: gap, width: bounds.width, height: 32)
+            taskBar.frame = CGRect(x: 0, y: gap + 32, width: bounds.width, height: 32)
+        }
+    }
+
+    private func capture(_ view: NSView) throws -> NSBitmapImageRep {
+        view.layoutSubtreeIfNeeded()
+        view.displayIfNeeded()
+        let rep = try XCTUnwrap(NSBitmapImageRep(
+            bitmapDataPlanes: nil,
+            pixelsWide: Int(view.bounds.width),
+            pixelsHigh: Int(view.bounds.height),
+            bitsPerSample: 8,
+            samplesPerPixel: 4,
+            hasAlpha: true,
+            isPlanar: false,
+            colorSpaceName: .deviceRGB,
+            bytesPerRow: 0,
+            bitsPerPixel: 0
+        ))
+        rep.size = view.bounds.size
+        view.cacheDisplay(in: view.bounds, to: rep)
+        return rep
+    }
+
     func testHeaderInkAndTaskPixelsShareEveryAnimationFrame() async throws {
         _ = NSApplication.shared
         let repo = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         DotistDesign.registerFonts(in: repo.appendingPathComponent(".cache/native-migration/fonts"))
-        let state = State()
-        let fixture = NativeRenderingFixture(Flow(state: state), size: CGSize(width: 240, height: 200))
-        defer { fixture.close() }
-        _ = try await fixture.capture(scale: 1)
-        try await Task.sleep(for: .milliseconds(60))
-        _ = try await fixture.capture(scale: 1)
-        withAnimation(.linear(duration: 0.4)) { state.gap = 0 }
+
+        let host = FlowHostView(frame: CGRect(x: 0, y: 0, width: 240, height: 200))
+        host.appearance = NSAppearance(named: .aqua)
+        let window = NSWindow(contentRect: host.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.appearance = NSAppearance(named: .aqua)
+        window.contentView = host
+        defer { window.close() }
+
+        _ = try capture(host)
         let evidence = TestArtifacts.optionalDirectory(env: "DOTIST_DRAG_EVIDENCE", subdir: "drag-renderings")
         var samples = ["frame\theaderY\ttaskY"]
-        for index in 0..<24 {
-            let image = try await fixture.capture(scale: 1)
+        let steps = 24
+        for index in 0..<steps {
+            let progress = CGFloat(index) / CGFloat(steps - 1)
+            host.gap = 64 * (1 - progress)
+            let image = try capture(host)
             if let evidence {
                 try image.representation(using: .png, properties: [:])?.write(to: evidence.appendingPathComponent("flow-current.png"))
             }
@@ -50,15 +104,14 @@ import XCTest
             XCTAssertLessThan(bottom, row, "Heading ink must never overlap the following task")
             XCTAssertEqual(CGFloat(top + bottom) / 2, CGFloat(row) - 15.5, accuracy: 1.5,
                            "The heading and task must share their presentation displacement")
-            if index == 2 || index == 12, let evidence {
+            if (index == 2 || index == 12), let evidence {
                 try image.representation(using: .png, properties: [:])?.write(to:
                     evidence.appendingPathComponent("header-flow-\(index).png"))
             }
-            try await Task.sleep(for: .milliseconds(16))
         }
         if let evidence {
             try samples.joined(separator: "\n").write(to: evidence.appendingPathComponent("header-flow.tsv"), atomically: true, encoding: .utf8)
         }
-        XCTAssertFalse(fixture.window.isVisible)
+        XCTAssertFalse(window.isVisible)
     }
 }

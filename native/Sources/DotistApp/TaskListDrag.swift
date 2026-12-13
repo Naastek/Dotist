@@ -1,8 +1,5 @@
 import AppKit
-import Combine
-import CoreText
 import DotistCore
-import SwiftUI
 
 struct TaskListDrag {
     let generation = UUID()

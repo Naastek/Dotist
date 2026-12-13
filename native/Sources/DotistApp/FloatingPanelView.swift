@@ -1,11 +1,11 @@
 import AppKit
+import Combine
 import CoreText
 import DotistCore
-import SwiftUI
+import QuartzCore
 
-/// The content and material share the same animated silhouette, including the
-/// unused transparent area of the already-resized hover window.
-struct FloatingPanelShape: Shape {
+/// Pure CoreGraphics silhouette path shared by content masking and glass surface clipping.
+struct FloatingPanelShape {
     let compact: Bool
     let transitioning: Bool
     let onRight: Bool
@@ -14,17 +14,16 @@ struct FloatingPanelShape: Shape {
     #if DEBUG
     var debug: GlassDebugParameters? = nil
     #endif
-    var animatableData: CGFloat {
-        get { reveal }
-        set { reveal = newValue }
-    }
-    func path(in rect: CGRect) -> Path {
+
+    func cgPath(in rect: CGRect) -> CGPath {
         let width = compact && !transitioning ? base + (rect.width - base) * min(1, max(0, reveal)) : rect.width
         let surface = CGRect(x: rect.minX + (onRight ? rect.width - width : 0), y: rect.minY, width: width, height: rect.height)
         #if DEBUG
         if compact, let debug {
-            if debug.shape == .capsule { return Capsule().path(in: surface) }
-            return RoundedRectangle(cornerRadius: CGFloat(debug.radius.rawValue), style: .continuous).path(in: surface)
+            if debug.shape == .capsule {
+                return DotistContinuousPath.roundedRect(in: surface, cornerRadius: min(surface.width, surface.height) * 0.5)
+            }
+            return DotistContinuousPath.roundedRect(in: surface, cornerRadius: CGFloat(debug.radius.rawValue))
         }
         #endif
         let radius: CGFloat
@@ -34,148 +33,375 @@ struct FloatingPanelShape: Shape {
         } else {
             radius = compact ? 24 : DotistDesign.windowCornerRadius
         }
-        return RoundedRectangle(cornerRadius: radius, style: .continuous).path(in: surface)
+        return DotistContinuousPath.roundedRect(in: surface, cornerRadius: radius)
     }
 }
 
-struct FloatingPanelView<Content: View>: View {
-    #if DEBUG
-    @ObservedObject private var glassDebug = GlassDebugState.shared
-    #endif
-    @ObservedObject var model: AppModel
-    @ObservedObject var motion: PanelMotion
-    @ObservedObject var colorState: TaskPanelState
-    let title: String
-    let remaining: Int
-    let total: Int
+/// Pure AppKit floating panel host coordinating expanded content, compact bubble,
+/// native Liquid Glass surface, hover-strip reveal animation, and continuous-corner masking.
+@MainActor
+final class FloatingPanelHostView: FlippedView {
+    let model: AppModel
+    let motion: PanelMotion
+    let colorState: TaskPanelState
+    let titleProvider: () -> String
     let groupName: String?
-    let contextMenu: (NSEvent, NSView) -> Void
-    let content: Content
-    @State private var hoverReveal: CGFloat = 0
-    var filter: [String] { colorState.filterParts(in: model, includeGroup: groupName == nil) }
-    var bubbleContent: BubbleContent {
-        // groupName controls panel wording, never the selected task scope.
-        BubbleContent(model: model, groupID: colorState.groupID, fallbackTitle: title, state: colorState)
+    let contextMenuHandler: (NSEvent, NSView) -> Void
+    let expandedContentView: NSView
+
+    let surfaceView = FloatingSurfaceView()
+    let bubbleView: FloatingBubbleView
+    private let maskedContainer = FlippedView()
+    private let contentMaskLayer = CAShapeLayer()
+    private let shadowInvalidation = ShadowInvalidationView()
+
+    private var hoverReveal: CGFloat = 0
+    private var hoverTimer: Timer?
+    private var hoverStart: CGFloat = 0
+    private var hoverTarget: CGFloat = 0
+    private var hoverBegan: CFTimeInterval = 0
+    private var lastBubbleState: Bool = false
+    private var subscriptions: Set<AnyCancellable> = []
+    private var workspaceObserver: NSObjectProtocol?
+
+    var filter: [String] {
+        colorState.filterParts(in: model, includeGroup: groupName == nil)
     }
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-    @Environment(\.colorSchemeContrast) private var contrast
-    @Environment(\.colorScheme) private var scheme
-    var body: some View {
-        #if DOTIST_BENCH
-        let _ = BenchPerf.count(.floatingPanelBody)
-        #endif
-        GeometryReader { geometry in
-            let host = motion.transitionHost
-            let fixed = motion.bubble || motion.animationInProgress
-            let expanded = host.map { $0.local($0.expanded) }
-                ?? CGRect(origin: .zero, size: fixed ? motion.transitionSize : geometry.size)
-            let restingCompact = motion.bubble ? CGRect(origin: .zero, size: geometry.size) :
-                CGRect(x: motion.bubbleOnRight ? geometry.size.width - 48 : 0, y: 0, width: 48, height: 48)
-            let compact = host.map { $0.local($0.compact) } ?? restingCompact
-            let extra = motion.filterExtra
-            ZStack(alignment: .topLeading) {
-                content
-                    .frame(width: expanded.width, height: expanded.height)
-                    .offset(x: expanded.minX, y: expanded.minY)
-                    .opacity(motion.bubble ? 0 : 1)
-                    .animation(reduceMotion ? nil : .easeOut(duration: motion.bubble ? 0.08 : 0.14).delay(motion.bubble ? 0 : 0.1), value: motion.bubble)
-                    .allowsHitTesting(!motion.bubble && !motion.animationInProgress)
-                    .accessibilityHidden(motion.bubble || motion.animationInProgress)
-                // Keep the compact content in its final layout throughout the morph.
-                FloatingBubble(model: model, motion: motion,
-                    details: bubbleContent,
-                    groupName: groupName, contextMenu: contextMenu, width: compact.width, reveal: hoverReveal,
-                    extra: extra, filter: filter)
-                    .frame(width: compact.width, height: compact.height,
-                           alignment: motion.bubbleOnRight ? .topTrailing : .topLeading)
-                    .offset(x: compact.minX, y: compact.minY)
-                    .opacity(motion.bubble ? 1 : 0)
-                    .allowsHitTesting(motion.bubble && !motion.animationInProgress)
-                    .accessibilityHidden(!motion.bubble || motion.animationInProgress)
-            }
-            .frame(width: geometry.size.width, height: geometry.size.height, alignment: .topLeading)
-            .mask {
-                #if DEBUG
-                FloatingContentMask(surface: motion.surface, shape: FloatingPanelShape(compact: motion.bubble,
-                    transitioning: motion.animationInProgress, onRight: motion.bubbleOnRight, reveal: hoverReveal,
-                    base: 48 + extra, debug: glassDebug.enabled && !reduceTransparency && contrast != .increased
-                        ? glassDebug.parameters : nil))
-                #else
-                FloatingContentMask(surface: motion.surface, shape: FloatingPanelShape(compact: motion.bubble,
-                    transitioning: motion.animationInProgress, onRight: motion.bubbleOnRight, reveal: hoverReveal,
-                    base: 48 + extra))
-                #endif
-            }
-            .background(alignment: .topLeading) {
-                ObservedFloatingSurface(surface: motion.surface, material: model.settings.resolvedPanelMaterial,
-                    compact: motion.bubble, transitioning: motion.animationInProgress, onRight: motion.bubbleOnRight,
-                    size: geometry.size, reveal: hoverReveal, color: model.themeColor(forGroup: colorState.groupID),
-                    base: 48 + extra)
-            }
-            .background(WindowShadowInvalidation())
+
+    var bubbleContent: BubbleContent {
+        BubbleContent(model: model, groupID: colorState.groupID, fallbackTitle: titleProvider(), state: colorState)
+    }
+
+    init(
+        model: AppModel,
+        motion: PanelMotion,
+        colorState: TaskPanelState,
+        title: @escaping () -> String,
+        groupName: String?,
+        contextMenu: @escaping (NSEvent, NSView) -> Void,
+        content: NSView
+    ) {
+        self.model = model
+        self.motion = motion
+        self.colorState = colorState
+        self.titleProvider = title
+        self.groupName = groupName
+        self.contextMenuHandler = contextMenu
+        self.expandedContentView = content
+        self.bubbleView = FloatingBubbleView(
+            model: model,
+            motion: motion,
+            details: BubbleContent(model: model, groupID: colorState.groupID, fallbackTitle: title(), state: colorState),
+            groupName: groupName,
+            contextMenu: contextMenu
+        )
+        super.init(frame: .zero)
+        wantsLayer = true
+
+        addSubview(shadowInvalidation)
+        addSubview(surfaceView)
+
+        maskedContainer.wantsLayer = true
+        maskedContainer.layer?.mask = contentMaskLayer
+        maskedContainer.addSubview(expandedContentView)
+        maskedContainer.addSubview(bubbleView)
+        addSubview(maskedContainer)
+
+        lastBubbleState = motion.bubble
+        motion.filterState = colorState
+        motion.filterLines = filter
+
+        bindPublishers()
+        applyThemeAppearance()
+        syncPresentation(animatedBubbleFade: false)
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    deinit {
+        hoverTimer?.invalidate()
+        if let workspaceObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(workspaceObserver)
         }
+    }
+
+    private func bindPublishers() {
+        motion.$bubble.dropFirst().sink { [weak self] _ in
+            self?.syncPresentation(animatedBubbleFade: true)
+        }.store(in: &subscriptions)
+
+        motion.$animationInProgress.dropFirst().sink { [weak self] _ in
+            self?.syncPresentation(animatedBubbleFade: false)
+        }.store(in: &subscriptions)
+
+        motion.$bubbleOnRight.dropFirst().sink { [weak self] _ in
+            self?.syncPresentation(animatedBubbleFade: false)
+        }.store(in: &subscriptions)
+
+        motion.$transitionHost.dropFirst().sink { [weak self] _ in
+            self?.syncPresentation(animatedBubbleFade: false)
+        }.store(in: &subscriptions)
+
+        motion.$hovering.dropFirst().sink { [weak self] active in
+            DispatchQueue.main.async { [weak self] in
+                self?.animateHoverReveal(active: active)
+            }
+        }.store(in: &subscriptions)
+
+        motion.surface.$value.dropFirst().sink { [weak self] _ in
+            self?.updateSurfaceAndMaskGeometry()
+        }.store(in: &subscriptions)
+
+        motion.surface.$transitionFrame.dropFirst().sink { [weak self] _ in
+            self?.updateSurfaceAndMaskGeometry()
+        }.store(in: &subscriptions)
+
+        model.$settings.dropFirst().sink { [weak self] _ in
+            guard let self else { return }
+            self.applyThemeAppearance()
+            self.motion.refreshShadow()
+            self.syncPresentation(animatedBubbleFade: false)
+        }.store(in: &subscriptions)
+
+        model.$tasks.dropFirst().sink { [weak self] _ in
+            self?.refreshBubbleDetails()
+        }.store(in: &subscriptions)
+
+        model.$groups.dropFirst().sink { [weak self] _ in
+            self?.motion.refreshShadow()
+            self?.refreshBubbleDetails()
+            self?.syncSurfaceColor()
+        }.store(in: &subscriptions)
+
+        colorState.$groupID.dropFirst().sink { [weak self] _ in
+            DispatchQueue.main.async { [weak self] in self?.handleFilterOrColorChange() }
+        }.store(in: &subscriptions)
+
+        colorState.$scope.dropFirst().sink { [weak self] _ in
+            DispatchQueue.main.async { [weak self] in self?.handleFilterOrColorChange() }
+        }.store(in: &subscriptions)
+
+        colorState.$activeTag.dropFirst().sink { [weak self] _ in
+            DispatchQueue.main.async { [weak self] in self?.handleFilterOrColorChange() }
+        }.store(in: &subscriptions)
+
+        colorState.$customStart.dropFirst().sink { [weak self] _ in
+            DispatchQueue.main.async { [weak self] in self?.handleFilterOrColorChange() }
+        }.store(in: &subscriptions)
+
+        colorState.$customEnd.dropFirst().sink { [weak self] _ in
+            DispatchQueue.main.async { [weak self] in self?.handleFilterOrColorChange() }
+        }.store(in: &subscriptions)
+
         #if DEBUG
-        .environment(\.glassDebugParameters, glassDebug.enabled ? glassDebug.parameters : nil)
+        GlassDebugState.shared.$parameters.dropFirst().sink { [weak self] _ in
+            self?.syncSurfaceColor()
+            self?.updateSurfaceAndMaskGeometry()
+        }.store(in: &subscriptions)
         #endif
-        .onAppear { motion.refreshShadow(); motion.filterState = colorState; motion.filterLines = filter }
-        .onChange(of: filter) { motion.filterLines = filter; motion.refreshBaseWidth() }
-        .onChange(of: model.settings) { motion.refreshShadow() }
-        .onChange(of: model.groups) { motion.refreshShadow() }
-        .onChange(of: colorState.groupID) { motion.refreshShadow() }
-        .onChange(of: title) { motion.refreshShadow() }
-        .onChange(of: scheme) { motion.refreshShadow() }
-        .onChange(of: reduceTransparency) { motion.refreshShadow() }
-        .onChange(of: contrast) { motion.refreshShadow() }
-        .onChange(of: motion.hovering) { _, active in
-            // The window already has its final width. Reveal text and glass in the
-            // same transaction, then shrink the window after both have settled.
-            if reduceMotion {
-                hoverReveal = active ? 1 : 0
-                motion.finishHover(active)
+
+        workspaceObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.motion.refreshShadow()
+                self?.syncSurfaceColor()
+                self?.updateSurfaceAndMaskGeometry()
+            }
+        }
+    }
+
+    private func handleFilterOrColorChange() {
+        let lines = filter
+        motion.filterLines = lines
+        motion.refreshBaseWidth()
+        motion.refreshShadow()
+        refreshBubbleDetails()
+        syncSurfaceColor()
+        updateSurfaceAndMaskGeometry()
+    }
+
+    private func applyThemeAppearance() {
+        appearance = DotistDesign.appearance(for: model.settings.theme)
+    }
+
+    private func refreshBubbleDetails() {
+        bubbleView.details = bubbleContent
+        bubbleView.filter = filter
+        bubbleView.extra = motion.filterExtra
+    }
+
+    private func syncSurfaceColor() {
+        surfaceView.material = model.settings.resolvedPanelMaterial
+        surfaceView.groupColor = model.themeColor(forGroup: colorState.groupID)
+        #if DEBUG
+        let gd = GlassDebugState.shared
+        surfaceView.debugParameters = gd.enabled ? gd.parameters : nil
+        #endif
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        motion.refreshShadow()
+        motion.filterState = colorState
+        motion.filterLines = filter
+        syncPresentation(animatedBubbleFade: false)
+    }
+
+    override func layout() {
+        super.layout()
+        shadowInvalidation.frame = bounds
+        maskedContainer.frame = bounds
+        updateLayoutGeometry()
+    }
+
+    private func syncPresentation(animatedBubbleFade: Bool) {
+        let isBubble = motion.bubble
+        let animating = motion.animationInProgress
+
+        refreshBubbleDetails()
+        syncSurfaceColor()
+        updateLayoutGeometry()
+
+        let targetExpandedAlpha: CGFloat = isBubble ? 0 : 1
+        let targetBubbleAlpha: CGFloat = isBubble ? 1 : 0
+
+        if animatedBubbleFade && !DotistMotion.shouldReduceMotion {
+            let duration: TimeInterval = isBubble ? 0.08 : 0.14
+            let delay: TimeInterval = isBubble ? 0 : 0.1
+            if delay > 0 {
+                DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+                    guard let self, self.motion.bubble == isBubble else { return }
+                    DotistMotion.animate(duration: duration, timing: .easeOut) {
+                        self.expandedContentView.animator().alphaValue = targetExpandedAlpha
+                    }
+                }
             } else {
-                withAnimation(.easeInOut(duration: 0.26), completionCriteria: .removed) {
-                    hoverReveal = active ? 1 : 0
-                } completion: {
-                    motion.finishHover(active)
+                DotistMotion.animate(duration: duration, timing: .easeOut) {
+                    self.expandedContentView.animator().alphaValue = targetExpandedAlpha
+                }
+            }
+            bubbleView.alphaValue = targetBubbleAlpha
+        } else {
+            expandedContentView.alphaValue = targetExpandedAlpha
+            bubbleView.alphaValue = targetBubbleAlpha
+        }
+
+        expandedContentView.isHidden = false
+        bubbleView.isHidden = !isBubble && !animating && targetBubbleAlpha == 0
+        bubbleView.setAccessibilityHidden(!isBubble || animating)
+        expandedContentView.setAccessibilityHidden(isBubble || animating)
+        lastBubbleState = isBubble
+    }
+
+    private func updateLayoutGeometry() {
+        let size = bounds.size
+        guard size.width > 0, size.height > 0 else { return }
+
+        let host = motion.transitionHost
+        let fixed = motion.bubble || motion.animationInProgress
+        let expanded = host.map { $0.local($0.expanded) }
+            ?? CGRect(origin: .zero, size: fixed ? motion.transitionSize : size)
+        let restingCompact = motion.bubble
+            ? CGRect(origin: .zero, size: size)
+            : CGRect(x: motion.bubbleOnRight ? size.width - 48 : 0, y: 0, width: 48, height: 48)
+        let compact = host.map { $0.local($0.compact) } ?? restingCompact
+
+        expandedContentView.frame = expanded
+        bubbleView.frame = compact
+        bubbleView.extra = motion.filterExtra
+        bubbleView.reveal = hoverReveal
+        bubbleView.updateLayout()
+
+        updateSurfaceAndMaskGeometry()
+    }
+
+    private func updateSurfaceAndMaskGeometry() {
+        let size = bounds.size
+        guard size.width > 0, size.height > 0 else { return }
+
+        let extra = motion.filterExtra
+        let frame = motion.surface.transitionFrame ?? CGRect(origin: .zero, size: size)
+
+        surfaceView.frame = frame
+        surfaceView.compact = motion.bubble
+        surfaceView.transitioning = motion.animationInProgress
+        surfaceView.onRight = motion.bubbleOnRight
+        surfaceView.reveal = hoverReveal
+        surfaceView.baseWidth = 48 + extra
+        surfaceView.frameInsets = motion.surface.value
+        surfaceView.syncAll()
+
+        let solid = NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
+            || DotistDesign.increasedContrast(effectiveAppearance)
+        #if DEBUG
+        let gd = GlassDebugState.shared
+        let shape = FloatingPanelShape(
+            compact: motion.bubble,
+            transitioning: motion.animationInProgress,
+            onRight: motion.bubbleOnRight,
+            reveal: hoverReveal,
+            base: 48 + extra,
+            debug: gd.enabled && !solid ? gd.parameters : nil
+        )
+        #else
+        let shape = FloatingPanelShape(
+            compact: motion.bubble,
+            transitioning: motion.animationInProgress,
+            onRight: motion.bubbleOnRight,
+            reveal: hoverReveal,
+            base: 48 + extra
+        )
+        #endif
+
+        DotistMotion.disableActions {
+            contentMaskLayer.frame = bounds
+            var transform = CGAffineTransform(translationX: frame.minX, y: frame.minY)
+            contentMaskLayer.path = shape.cgPath(in: CGRect(origin: .zero, size: frame.size)).copy(using: &transform)
+        }
+    }
+
+    private func animateHoverReveal(active: Bool) {
+        hoverTimer?.invalidate()
+        hoverTimer = nil
+        let target: CGFloat = active ? 1 : 0
+        if DotistMotion.shouldReduceMotion {
+            hoverReveal = target
+            updateLayoutGeometry()
+            motion.finishHover(active)
+            return
+        }
+        hoverStart = hoverReveal
+        hoverTarget = target
+        hoverBegan = CACurrentMediaTime()
+        let duration: TimeInterval = 0.26
+        let timer = Timer(timeInterval: 1.0 / 60.0, repeats: true) { [weak self] timer in
+            MainActor.assumeIsolated {
+                guard let self else { timer.invalidate(); return }
+                let t = min(1.0, max(0.0, (CACurrentMediaTime() - self.hoverBegan) / duration))
+                let eased = CGFloat(DotistUnitCurve.easeInOut(t))
+                self.hoverReveal = self.hoverStart + (self.hoverTarget - self.hoverStart) * eased
+                self.updateLayoutGeometry()
+                if t >= 1.0 {
+                    timer.invalidate()
+                    self.hoverTimer = nil
+                    self.motion.finishHover(active)
                 }
             }
         }
-        .modifier(DotistTheme(theme: model.settings.theme))
+        hoverTimer = timer
+        RunLoop.main.add(timer, forMode: .common)
     }
-}
 
-private struct FloatingContentMask: View {
-    @ObservedObject var surface: PanelSurfaceState
-    let shape: FloatingPanelShape
-
-    var body: some View {
-        GeometryReader { geometry in
-            let frame = surface.transitionFrame ?? CGRect(origin: .zero, size: geometry.size)
-            shape.fill(.white)
-                .frame(width: frame.width, height: frame.height)
-                .offset(x: frame.minX, y: frame.minY)
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        let local = convert(point, from: superview)
+        guard bounds.contains(local) else { return nil }
+        if motion.animationInProgress { return nil }
+        if motion.bubble {
+            return bubbleView.hitTest(convert(local, to: bubbleView.superview))
         }
+        return expandedContentView.hitTest(convert(local, to: expandedContentView.superview))
     }
 }
-
-private struct ObservedFloatingSurface: View {
-    @ObservedObject var surface: PanelSurfaceState
-    let material: DotistPanelMaterial
-    let compact: Bool
-    let transitioning: Bool
-    let onRight: Bool
-    let size: CGSize
-    let reveal: CGFloat
-    let color: DotistGroupColor
-    let base: CGFloat
-
-    var body: some View {
-        let frame = surface.transitionFrame ?? CGRect(origin: .zero, size: size)
-        FloatingSurface(material: material, compact: compact, transitioning: transitioning,
-            onRight: onRight, size: frame.size, reveal: reveal, color: color, base: base,
-            frameInsets: surface.value)
-            .offset(x: frame.minX, y: frame.minY)
-    }
-}
-

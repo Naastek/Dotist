@@ -1,6 +1,5 @@
 import AppKit
 import DotistCore
-import SwiftUI
 import XCTest
 @testable import DotistApp
 
@@ -30,7 +29,7 @@ final class BubbleDragVisibilityTests: XCTestCase {
         area: NSRect,
         hoverExpand: Bool = false,
         groupID: String? = nil
-    ) throws -> (AppModel, DotistPanel, PanelMotion, DotistHostingView<FloatingPanelView<Color>>) {
+    ) throws -> (AppModel, DotistPanel, PanelMotion, FloatingPanelHostView) {
         _ = NSApplication.shared
         let model = try makeModel(hoverExpand: hoverExpand, groupID: groupID)
         let panel = DotistPanel(
@@ -59,21 +58,17 @@ final class BubbleDragVisibilityTests: XCTestCase {
             title: { model.bubbleTitle },
             environment: environment
         )
-        let host = DotistHostingView(
-            rootView: FloatingPanelView(
-                model: model,
-                motion: motion,
-                colorState: state,
-                title: model.bubbleTitle,
-                remaining: 1,
-                total: 1,
-                groupName: groupID == nil ? nil : "Work",
-                contextMenu: { _, _ in },
-                content: Color.clear
-            )
+        let host = FloatingPanelHostView(
+            model: model,
+            motion: motion,
+            colorState: state,
+            title: { model.bubbleTitle },
+            groupName: groupID == nil ? nil : "Work",
+            contextMenu: { _, _ in },
+            content: NSView()
         )
-        host.sizingOptions = []
         host.frame = NSRect(origin: .zero, size: initialFrame.size)
+        host.autoresizingMask = [.width, .height]
         panel.contentView = host
         addTeardownBlock {
             motion.stop()

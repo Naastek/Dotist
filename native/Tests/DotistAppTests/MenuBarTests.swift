@@ -1,6 +1,5 @@
 import AppKit
 import DotistCore
-import SwiftUI
 import XCTest
 @testable import DotistApp
 
@@ -26,8 +25,8 @@ final class MenuBarTests: XCTestCase {
         XCTAssertEqual(MenuBarImage.todayCount(tasks: tasks, groupID: nil, now: calendar.date(byAdding: .day, value: 1, to: date)!, calendar: calendar), 4)
     }
 
-    private var artifacts: URL {
-        URL(fileURLWithPath: ProcessInfo.processInfo.environment["DOTIST_MENUBAR_ARTIFACTS"] ?? FileManager.default.temporaryDirectory.path)
+    private var artifacts: URL? {
+        TestArtifacts.optionalDirectory(env: "DOTIST_MENUBAR_ARTIFACTS", subdir: "menubar")
     }
 
     private func render(_ count: Int?, scale: Int) throws -> NSBitmapImageRep {
@@ -39,8 +38,9 @@ final class MenuBarTests: XCTestCase {
         NSColor.clear.set(); NSRect(origin: .zero, size: image.size).fill(using: .copy)
         image.draw(in: NSRect(origin: .zero, size: image.size))
         NSGraphicsContext.restoreGraphicsState()
-        try FileManager.default.createDirectory(at: artifacts, withIntermediateDirectories: true)
-        try XCTUnwrap(rep.representation(using: .png, properties: [:])).write(to: artifacts.appendingPathComponent("template-\(count.map(String.init) ?? "icon")-\(scale)x.png"))
+        if let artifacts {
+            try XCTUnwrap(rep.representation(using: .png, properties: [:])).write(to: artifacts.appendingPathComponent("template-\(count.map(String.init) ?? "icon")-\(scale)x.png"))
+        }
         return rep
     }
 
@@ -136,8 +136,9 @@ final class MenuBarTests: XCTestCase {
                         }
                     }
                     XCTAssertGreaterThan(contrastPixels, 40 * scale * scale, "Template must contrast with \(theme) background")
-                    try FileManager.default.createDirectory(at: artifacts, withIntermediateDirectories: true)
-                    try XCTUnwrap(rep.representation(using: .png, properties: [:])).write(to: artifacts.appendingPathComponent("button-\(theme)-\(count.map(String.init) ?? "icon")-\(scale)x.png"))
+                    if let artifacts {
+                        try XCTUnwrap(rep.representation(using: .png, properties: [:])).write(to: artifacts.appendingPathComponent("button-\(theme)-\(count.map(String.init) ?? "icon")-\(scale)x.png"))
+                    }
                 }
             }
         }
@@ -195,6 +196,7 @@ final class MenuBarTests: XCTestCase {
         XCTAssertEqual(button.accessibilityLabel(), expected(2))
         XCTAssertEqual(button.title, "")
     }
+
     func testStatusItemLifecycleModesGroupsAndFullAccessibilityCount() async throws {
         guard NSScreen.main != nil else { throw XCTSkip("No WindowServer display; cannot verify native status item") }
         _ = NSApplication.shared
@@ -265,28 +267,31 @@ final class MenuBarTests: XCTestCase {
         var patch = DotistSettingsPatch(); patch.showMenubar = true; patch.showDock = false; patch.language = "zh-CN"
         _ = try store.updateSettings(patch)
         let model = try AppModel(store: store)
-        let host = NSHostingView(rootView: SettingsWindow(model: model, updater: NativeUpdater(model: model), beginShortcutCapture: {}, endShortcutCapture: { _, _ in }, resetWindowSize: {}, initialModule: .general).frame(width: 800, height: 540))
+        let host = SettingsWindowView(
+            model: model,
+            updater: NativeUpdater(model: model),
+            beginShortcutCapture: {},
+            endShortcutCapture: { _, _ in },
+            resetWindowSize: {},
+            initialModule: .general
+        )
         host.frame = NSRect(x: 0, y: 0, width: 800, height: 540)
         let window = NSWindow(contentRect: host.frame, styleMask: [.borderless], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false; window.contentView = host
         defer { window.close() }
-        // SwiftUI AX nodes expose selectors without conforming to the full
-        // NSAccessibilityProtocol; traverse the public element protocol instead.
         func elements(_ node: Any, depth: Int = 0) -> [(NSObject, any NSAccessibilityElementProtocol)] {
             guard depth < 30, let object = node as? NSObject else { return [] }
             var result: [(NSObject, any NSAccessibilityElementProtocol)] = []
             if let element = object as? any NSAccessibilityElementProtocol { result.append((object, element)) }
-            let selector = #selector(NSAccessibilityProtocol.accessibilityChildren)
-            if object.responds(to: selector), let children = object.perform(selector)?.takeUnretainedValue() as? [Any] {
-                result += children.flatMap { elements($0, depth: depth + 1) }
+            if let view = object as? NSView {
+                result += view.subviews.flatMap { elements($0, depth: depth + 1) }
             }
             return result
         }
         for enabled in [false, true] {
             try await Task.sleep(for: .milliseconds(150)); host.layoutSubtreeIfNeeded()
             let toggle = try XCTUnwrap(elements(host).first { object, _ in
-                let selector = #selector(NSAccessibilityProtocol.accessibilityLabel)
-                return object.responds(to: selector) && object.perform(selector)?.takeUnretainedValue() as? String == model.text("显示在菜单栏")
+                object is NSSwitch && (object as? NSView)?.accessibilityLabel() == model.text("显示在菜单栏")
             })
             let frame = host.convert(window.convertFromScreen(toggle.1.accessibilityFrame()), from: nil)
             XCTAssertGreaterThan(frame.width, 0)
@@ -303,5 +308,4 @@ final class MenuBarTests: XCTestCase {
         }
         XCTAssertFalse(window.isVisible, "Never order the test window onto the desktop")
     }
-
 }

@@ -1,6 +1,7 @@
 import AppKit
+import Combine
 import DotistCore
-import SwiftUI
+import QuartzCore
 
 enum CommandPaletteVisibility {
     enum Action { case show, hide }
@@ -59,113 +60,506 @@ struct CommandPaletteSections: Identifiable {
     }
 }
 
-struct CommandPalette: View {
-    @ObservedObject var model: AppModel
-    let close: () -> Void
-    let reveal: (DotistTask) -> Void
-    let revealGroup: (DotistGroup) -> Void
-    let showViews: () -> Void
-    var resize: (CGFloat) -> Void = { _ in }
-    @State private var query = ""
-    @State private var selectedID: String?
-    @State private var scrollRequest: String?
-    @State private var pointerAtKeyMove: NSPoint?
-    @FocusState private var focused: Bool
-
-    private var sections: [CommandPaletteSections] {
-        CommandPaletteSections.build(query: query, tasks: model.ordered(model.tasks), groups: model.visibleGroups, viewsTitle: model.text("任务视图"))
+/// Pure AppKit command palette with Liquid Glass backdrop, NSTableView cell reuse,
+/// keyboard navigation, and hover selection without filled selection plates.
+@MainActor
+final class CommandPaletteView: FlippedView, NSTableViewDataSource, NSTableViewDelegate {
+    private enum Entry {
+        case header(String)
+        case item(PaletteItem)
+        case spacer
     }
-    private var results: [PaletteItem] { sections.flatMap(\.items) }
-    private var metricsHeight: CGFloat { PaletteMetrics.height(sectionCounts: sections.map(\.items.count)) }
 
-    var body: some View {
-        VStack(spacing: 0) {
-            SearchRow(text: $query, placeholder: model.text("搜索任务、分组或视图"), language: model.language, size: 16, iconSize: 14, focusOnAppear: true, commit: openSelected, navigate: { direction in move(direction); return true }, cancel: close)
-                .accessibilityIdentifier("command-search")
-                .frame(height: PaletteMetrics.searchRow)
-                .overlay(alignment: .bottom) { Rectangle().fill(DotistDesign.rule).frame(height: 0.5) }
-                .padding(.horizontal, 20)
-            if results.isEmpty {
-                Text(model.text("没有找到匹配的内容")).font(DotistDesign.font(13, language: model.language)).foregroundColor(DotistDesign.faint)
-                    .frame(maxWidth: .infinity, minHeight: PaletteMetrics.emptyContent, maxHeight: .infinity)
-            } else {
-            ScrollViewReader { proxy in
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 0) {
-                        ForEach(sections) { section in
-                            Text(model.text(section.title)).font(DotistDesign.font(12, weight: .medium, language: model.language)).foregroundColor(DotistDesign.muted)
-                                .frame(height: PaletteMetrics.headerLine, alignment: .bottomLeading)
-                                .padding(.leading, 20).padding(.top, PaletteMetrics.headerTop).padding(.bottom, PaletteMetrics.headerBottom)
-                            ForEach(section.items) { result in
-                                Button { selectedID = result.id; openSelected() } label: {
-                                    row(result).padding(.horizontal, 20).frame(height: PaletteMetrics.row).contentShape(Rectangle())
-                                        .overlay(alignment: .bottom) {
-                                            if selectedID == result.id { Rectangle().fill(DotistDesign.accent).frame(height: 2).padding(.horizontal, 20) }
-                                        }
-                                }.buttonStyle(.plain)
-                                    .onHover { hovering in
-                                        if hovering && NSEvent.mouseLocation != pointerAtKeyMove { selectedID = result.id }
-                                    }.id(result.id)
-                            }
-                        }
-                    }
-                    Color.clear.frame(height: PaletteMetrics.listBottom)
-                }.onChange(of: scrollRequest) { id in if let id { proxy.scrollTo(id) } }
+    let model: AppModel
+    private let close: () -> Void
+    private let reveal: (DotistTask) -> Void
+    private let revealGroup: (DotistGroup) -> Void
+    private let showViews: () -> Void
+    private let resize: (CGFloat) -> Void
+
+    private let surfaceView = FloatingSurfaceView()
+    private let dragHandle = WindowDragHandleView()
+    private let searchRow: SearchRowView
+    private let dividerLayer = CALayer()
+    private let emptyLabel = NSTextField(labelWithString: "")
+    private let scrollView = NSScrollView()
+    private let tableView = CommandPaletteTableView()
+
+    private var query = ""
+    private var sections: [CommandPaletteSections] = []
+    private var entries: [Entry] = []
+    private var results: [PaletteItem] = []
+    private var selectedID: String?
+    private var pointerAtKeyMove: NSPoint?
+    private var lastReportedHeight: CGFloat = 0
+    private var cancellables: Set<AnyCancellable> = []
+
+    init(
+        model: AppModel,
+        close: @escaping () -> Void,
+        reveal: @escaping (DotistTask) -> Void,
+        revealGroup: @escaping (DotistGroup) -> Void,
+        showViews: @escaping () -> Void,
+        resize: @escaping (CGFloat) -> Void = { _ in }
+    ) {
+        self.model = model
+        self.close = close
+        self.reveal = reveal
+        self.revealGroup = revealGroup
+        self.showViews = showViews
+        self.resize = resize
+        self.searchRow = SearchRowView(
+            placeholder: model.text("搜索任务、分组或视图"),
+            language: model.language,
+            size: 16,
+            iconSize: 14,
+            identifier: "command-search"
+        )
+        super.init(frame: NSRect(x: 0, y: 0, width: PaletteMetrics.width, height: PaletteMetrics.height(sectionCounts: [])))
+
+        wantsLayer = true
+        setAccessibilityElement(false)
+        setAccessibilityIdentifier("search-drag-handle")
+
+        surfaceView.compact = false
+        surfaceView.material = .regular
+        surfaceView.groupColor = .none
+        addSubview(surfaceView)
+
+        addSubview(dragHandle)
+
+        searchRow.onTextChange = { [weak self] text in
+            guard let self else { return }
+            self.query = text
+            self.rebuildSections(resetSelection: true)
+        }
+        searchRow.onCommit = { [weak self] in self?.openSelected() }
+        searchRow.onNavigate = { [weak self] delta in
+            self?.move(delta)
+            return true
+        }
+        searchRow.onCancel = { [weak self] in self?.close() }
+        addSubview(searchRow)
+
+        layer?.addSublayer(dividerLayer)
+
+        emptyLabel.alignment = .center
+        emptyLabel.lineBreakMode = .byTruncatingTail
+        emptyLabel.isHidden = true
+        addSubview(emptyLabel)
+
+        let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("palette"))
+        column.resizingMask = .autoresizingMask
+        tableView.addTableColumn(column)
+        tableView.headerView = nil
+        tableView.backgroundColor = .clear
+        tableView.intercellSpacing = .zero
+        tableView.selectionHighlightStyle = .none
+        tableView.style = .plain
+        tableView.floatsGroupRows = false
+        tableView.dataSource = self
+        tableView.delegate = self
+        tableView.onActivateRow = { [weak self] row in
+            self?.activateEntry(at: row)
+        }
+        tableView.onHoverRow = { [weak self] row in
+            self?.hoverEntry(at: row)
+        }
+
+        scrollView.documentView = tableView
+        scrollView.drawsBackground = false
+        scrollView.hasVerticalScroller = true
+        scrollView.hasHorizontalScroller = false
+        scrollView.autohidesScrollers = true
+        scrollView.borderType = .noBorder
+        addSubview(scrollView)
+
+        model.objectWillChange
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                self?.syncFromModel()
             }
+            .store(in: &cancellables)
+
+        DotistTypography.shared.$preferences
+            .dropFirst()
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                self?.syncFromModel()
+            }
+            .store(in: &cancellables)
+
+        syncFromModel(resetSelection: true)
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    var currentQuery: String { query }
+    var currentSelectedID: String? { selectedID }
+
+    func focusSearch() {
+        searchRow.focusField()
+    }
+
+    func setQuery(_ text: String) {
+        query = text
+        searchRow.text = text
+        rebuildSections(resetSelection: true)
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        guard window != nil else { return }
+        applyTheme()
+        rebuildSections(resetSelection: selectedID == nil)
+        focusSearch()
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateColors()
+        tableView.reloadData()
+    }
+
+    override func keyDown(with event: NSEvent) {
+        switch event.keyCode {
+        case 125: move(1)
+        case 126: move(-1)
+        case 36, 76: openSelected()
+        case 53: close()
+        default: super.keyDown(with: event)
+        }
+    }
+
+    override func cancelOperation(_ sender: Any?) {
+        close()
+    }
+
+    override func layout() {
+        super.layout()
+        surfaceView.frame = bounds
+        dragHandle.frame = CGRect(x: 0, y: 0, width: bounds.width, height: PaletteMetrics.searchRow)
+        searchRow.frame = CGRect(x: 20, y: 0, width: max(0, bounds.width - 40), height: PaletteMetrics.searchRow)
+
+        DotistMotion.disableActions {
+            dividerLayer.frame = CGRect(x: 20, y: PaletteMetrics.searchRow - 0.5, width: max(0, bounds.width - 40), height: 0.5)
+        }
+
+        let contentY = PaletteMetrics.searchRow
+        let contentH = max(0, bounds.height - contentY)
+        let contentRect = CGRect(x: 0, y: contentY, width: bounds.width, height: contentH)
+        scrollView.frame = contentRect
+        if let col = tableView.tableColumns.first {
+            col.width = max(0, bounds.width)
+        }
+        emptyLabel.sizeToFit()
+        emptyLabel.frame = CGRect(
+            x: 20,
+            y: contentY + max(0, (contentH - emptyLabel.bounds.height) / 2),
+            width: max(0, bounds.width - 40),
+            height: emptyLabel.bounds.height
+        )
+    }
+
+    private func applyTheme() {
+        appearance = DotistDesign.appearance(for: model.settings.theme)
+        updateColors()
+    }
+
+    private func updateColors() {
+        surfaceView.needsLayout = true
+        DotistMotion.disableActions {
+            dividerLayer.backgroundColor = DotistDesign.resolve(DotistDesign.rule, in: effectiveAppearance)
+        }
+        emptyLabel.font = DotistDesign.font(13, language: model.language)
+        emptyLabel.textColor = DotistDesign.faint
+    }
+
+    private func syncFromModel(resetSelection: Bool = false) {
+        applyTheme()
+        searchRow.configure(placeholder: model.text("搜索任务、分组或视图"), language: model.language)
+        emptyLabel.stringValue = model.text("没有找到匹配的内容")
+        rebuildSections(resetSelection: resetSelection)
+    }
+
+    private func rebuildSections(resetSelection: Bool) {
+        sections = CommandPaletteSections.build(
+            query: query,
+            tasks: model.ordered(model.tasks),
+            groups: model.visibleGroups,
+            viewsTitle: model.text("任务视图")
+        )
+        results = sections.flatMap(\.items)
+        entries.removeAll(keepingCapacity: true)
+        for section in sections {
+            entries.append(.header(model.text(section.title)))
+            for item in section.items {
+                entries.append(.item(item))
             }
         }
-        .accessibilityIdentifier("search-drag-handle")
-        .foregroundColor(DotistDesign.ink)
-        .background(WindowMaterial(material: .regular))
-        .containerShape(.rect(cornerRadius: DotistDesign.windowCornerRadius, style: .continuous))
-        .clipShape(RoundedRectangle(cornerRadius: DotistDesign.windowCornerRadius, style: .continuous))
-        .modifier(DotistTheme(theme: model.settings.theme))
-        .onAppear {
+        if !entries.isEmpty {
+            entries.append(.spacer)
+        }
+
+        if resetSelection || !results.contains(where: { $0.id == selectedID }) {
             selectedID = results.first?.id
-            resize(metricsHeight)
-            DispatchQueue.main.async { focused = true }
         }
-        .onChange(of: query) { _ in selectedID = results.first?.id }
-        .onChange(of: metricsHeight) { height in resize(height) }
-        .onChange(of: model.tasks) { _ in if !results.contains(where: { $0.id == selectedID }) { selectedID = results.first?.id } }
-        .onKeyPress(.downArrow) { move(1); return .handled }
-        .onKeyPress(.upArrow) { move(-1); return .handled }
-        .onExitCommand(perform: close)
+
+        emptyLabel.isHidden = !results.isEmpty
+        scrollView.isHidden = results.isEmpty
+        tableView.reloadData()
+
+        let height = PaletteMetrics.height(sectionCounts: sections.map(\.items.count))
+        if abs(height - lastReportedHeight) > 0.5 {
+            lastReportedHeight = height
+            resize(height)
+        }
+        needsLayout = true
     }
-    private func row(_ result: PaletteItem) -> some View {
-        let title: String
-        let metadata: String
-        switch result {
-        case .task(let task):
-            title = task.title
-            metadata = [model.group(for: task)?.name, task.dueDate.map(model.dueLabel)].compactMap { $0 }.joined(separator: " · ")
-        case .group(let group):
-            title = group.name
-            let open = model.tasks.filter { $0.category == group.id && !$0.completed }.count
-            metadata = open == 0 ? "" : "\(open) \(model.text("项"))"
-        case .views: title = model.text("任务视图"); metadata = [model.text("日历"), model.text("看板"), model.text("甘特")].joined(separator: " · ")
-        }
-        return HStack(spacing: 12) {
-            Text(title).font(DotistDesign.font(14, weight: selectedID == result.id ? .semibold : .regular, language: model.language))
-                .foregroundColor(DotistDesign.ink).lineLimit(1)
-            Spacer(minLength: 12)
-            Text(metadata).font(DotistDesign.font(12, language: model.language)).foregroundColor(DotistDesign.muted).lineLimit(1)
-        }
-    }
-    private func move(_ delta: Int) {
+
+    func move(_ delta: Int) {
         guard !results.isEmpty else { return }
         let current = results.firstIndex(where: { $0.id == selectedID }) ?? -1
-        selectedID = results[min(max(current + delta, 0), results.count - 1)].id
-        scrollRequest = selectedID
+        let nextIndex = min(max(current + delta, 0), results.count - 1)
+        let nextID = results[nextIndex].id
         pointerAtKeyMove = NSEvent.mouseLocation
+        selectItem(id: nextID, scrollToVisible: true)
     }
-    private func openSelected() {
+
+    func openSelected() {
         guard let selected = results.first(where: { $0.id == selectedID }) else { return }
         close()
         switch selected {
         case .task(let task): reveal(task)
         case .group(let group): revealGroup(group)
         case .views: showViews()
+        }
+    }
+
+    private func selectItem(id: String, scrollToVisible: Bool) {
+        let oldID = selectedID
+        guard oldID != id else { return }
+        selectedID = id
+        var affected = IndexSet()
+        for (row, entry) in entries.enumerated() {
+            if case .item(let item) = entry, item.id == oldID || item.id == id {
+                affected.insert(row)
+            }
+        }
+        if !affected.isEmpty {
+            tableView.reloadData(forRowIndexes: affected, columnIndexes: IndexSet(integer: 0))
+        }
+        if scrollToVisible, let row = entries.firstIndex(where: {
+            if case .item(let item) = $0 { return item.id == id }
+            return false
+        }) {
+            tableView.scrollRowToVisible(row)
+        }
+    }
+
+    private func activateEntry(at row: Int) {
+        guard entries.indices.contains(row), case .item(let item) = entries[row] else { return }
+        selectedID = item.id
+        openSelected()
+    }
+
+    private func hoverEntry(at row: Int) {
+        guard entries.indices.contains(row), case .item(let item) = entries[row] else { return }
+        if NSEvent.mouseLocation != pointerAtKeyMove {
+            selectItem(id: item.id, scrollToVisible: false)
+        }
+    }
+
+    // MARK: - NSTableViewDataSource / Delegate
+
+    func numberOfRows(in tableView: NSTableView) -> Int { entries.count }
+
+    func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {
+        switch entries[row] {
+        case .header:
+            return PaletteMetrics.headerTop + PaletteMetrics.headerLine + PaletteMetrics.headerBottom
+        case .item:
+            return PaletteMetrics.row
+        case .spacer:
+            return PaletteMetrics.listBottom
+        }
+    }
+
+    func tableView(_ tableView: NSTableView, shouldSelectRow row: Int) -> Bool { false }
+
+    func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
+        switch entries[row] {
+        case .header(let title):
+            let id = NSUserInterfaceItemIdentifier("PaletteHeaderCell")
+            let cell = (tableView.makeView(withIdentifier: id, owner: nil) as? PaletteHeaderCellView) ?? {
+                let v = PaletteHeaderCellView()
+                v.identifier = id
+                return v
+            }()
+            cell.configure(title: title, language: model.language)
+            return cell
+
+        case .item(let item):
+            let id = NSUserInterfaceItemIdentifier("PaletteItemCell")
+            let cell = (tableView.makeView(withIdentifier: id, owner: nil) as? PaletteItemCellView) ?? {
+                let v = PaletteItemCellView()
+                v.identifier = id
+                return v
+            }()
+            let (title, metadata) = rowContent(for: item)
+            cell.configure(
+                title: title,
+                metadata: metadata,
+                selected: selectedID == item.id,
+                language: model.language
+            )
+            return cell
+
+        case .spacer:
+            return NSView(frame: .zero)
+        }
+    }
+
+    private func rowContent(for result: PaletteItem) -> (String, String) {
+        switch result {
+        case .task(let task):
+            let metadata = [model.group(for: task)?.name, task.dueDate.map(model.dueLabel)]
+                .compactMap { $0 }
+                .joined(separator: " · ")
+            return (task.title, metadata)
+        case .group(let group):
+            let open = model.tasks.filter { $0.category == group.id && !$0.completed }.count
+            return (group.name, open == 0 ? "" : "\(open) \(model.text("项"))")
+        case .views:
+            let metadata = [model.text("日历"), model.text("看板"), model.text("甘特")].joined(separator: " · ")
+            return (model.text("任务视图"), metadata)
+        }
+    }
+}
+
+private final class CommandPaletteTableView: NSTableView {
+    var onActivateRow: ((Int) -> Void)?
+    var onHoverRow: ((Int) -> Void)?
+    private var tracking: NSTrackingArea?
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let tracking { removeTrackingArea(tracking) }
+        let area = NSTrackingArea(
+            rect: bounds,
+            options: [.mouseMoved, .mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        tracking = area
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        let point = convert(event.locationInWindow, from: nil)
+        let row = self.row(at: point)
+        if row >= 0 { onHoverRow?(row) }
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        let point = convert(event.locationInWindow, from: nil)
+        let row = self.row(at: point)
+        if row >= 0 { onActivateRow?(row) }
+    }
+}
+
+private final class PaletteHeaderCellView: FlippedView {
+    private let label = NSTextField(labelWithString: "")
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        label.lineBreakMode = .byTruncatingTail
+        addSubview(label)
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    func configure(title: String, language: String) {
+        label.stringValue = title
+        label.font = DotistDesign.font(12, weight: .medium, language: language)
+        label.textColor = DotistDesign.muted
+        needsLayout = true
+    }
+
+    override func layout() {
+        super.layout()
+        label.sizeToFit()
+        let y = bounds.height - PaletteMetrics.headerBottom - label.bounds.height
+        label.frame = CGRect(x: 20, y: max(0, y), width: max(0, bounds.width - 40), height: label.bounds.height)
+    }
+}
+
+private final class PaletteItemCellView: FlippedView {
+    private let titleLabel = NSTextField(labelWithString: "")
+    private let metadataLabel = NSTextField(labelWithString: "")
+    private let accentBar = CALayer()
+    private var isSelectedRow = false
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        titleLabel.lineBreakMode = .byTruncatingTail
+        titleLabel.maximumNumberOfLines = 1
+        metadataLabel.lineBreakMode = .byTruncatingTail
+        metadataLabel.maximumNumberOfLines = 1
+        metadataLabel.alignment = .right
+        addSubview(titleLabel)
+        addSubview(metadataLabel)
+        accentBar.isHidden = true
+        layer?.addSublayer(accentBar)
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    func configure(title: String, metadata: String, selected: Bool, language: String) {
+        isSelectedRow = selected
+        titleLabel.stringValue = title
+        titleLabel.font = DotistDesign.font(14, weight: selected ? .semibold : .regular, language: language)
+        titleLabel.textColor = DotistDesign.ink
+
+        metadataLabel.stringValue = metadata
+        metadataLabel.font = DotistDesign.font(12, language: language)
+        metadataLabel.textColor = DotistDesign.muted
+
+        updateAccentLayer()
+        needsLayout = true
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateAccentLayer()
+    }
+
+    private func updateAccentLayer() {
+        DotistMotion.disableActions {
+            accentBar.isHidden = !isSelectedRow
+            accentBar.backgroundColor = DotistDesign.resolve(DotistDesign.accent, in: effectiveAppearance)
+        }
+    }
+
+    override func layout() {
+        super.layout()
+        let padding: CGFloat = 20
+        let contentW = max(0, bounds.width - padding * 2)
+        titleLabel.sizeToFit()
+        metadataLabel.sizeToFit()
+
+        let metaW = metadataLabel.stringValue.isEmpty ? 0 : min(contentW * 0.45, ceil(metadataLabel.bounds.width))
+        let spacing: CGFloat = metaW > 0 ? 12 : 0
+        let titleW = max(0, contentW - metaW - spacing)
+
+        let titleH = ceil(titleLabel.bounds.height)
+        let metaH = ceil(metadataLabel.bounds.height)
+        titleLabel.frame = CGRect(x: padding, y: (bounds.height - titleH) / 2, width: titleW, height: titleH)
+        metadataLabel.frame = CGRect(x: bounds.width - padding - metaW, y: (bounds.height - metaH) / 2, width: metaW, height: metaH)
+
+        DotistMotion.disableActions {
+            accentBar.frame = CGRect(x: padding, y: bounds.height - 2, width: contentW, height: 2)
         }
     }
 }

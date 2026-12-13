@@ -1,22 +1,19 @@
 import AppKit
 import DotistCore
-import SwiftUI
 import XCTest
 @testable import DotistApp
 
 @MainActor
 final class GroupHeaderDeviceScaleTests: XCTestCase {
-    private var evidence: URL {
+    private var fontsDirectory: URL {
         URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent().deletingLastPathComponent()
-            .appendingPathComponent(".cache/font-pixel-fix/evidence")
+            .appendingPathComponent(".cache/native-migration/fonts")
     }
 
     override func setUp() async throws {
         _ = NSApplication.shared
-        try FileManager.default.createDirectory(at: evidence, withIntermediateDirectories: true)
-        DotistDesign.registerFonts(in: evidence.deletingLastPathComponent().deletingLastPathComponent()
-            .appendingPathComponent("native-migration/fonts"))
+        DotistDesign.registerFonts(in: fontsDirectory)
     }
 
     // Observe the actual cached image without adding diagnostic API to production.
@@ -46,8 +43,9 @@ final class GroupHeaderDeviceScaleTests: XCTestCase {
     }
 
     private func save(_ image: NSBitmapImageRep, _ name: String) throws {
+        guard let dir = TestArtifacts.optionalDirectory(subdir: "group-header-device-scale") else { return }
         try XCTUnwrap(image.representation(using: .png, properties: [:]))
-            .write(to: evidence.appendingPathComponent(name + ".png"))
+            .write(to: dir.appendingPathComponent(name + ".png"))
     }
 
     private func pixels(_ image: CGImage) throws -> Data {
@@ -74,14 +72,12 @@ final class GroupHeaderDeviceScaleTests: XCTestCase {
     }
 
     func testSearchGlyphUsesDestinationDeviceResolutionOnBothAxes() async throws {
-        let fixture = NativeRenderingFixture(
-            SearchRow(text: .constant(""), placeholder: "Search", language: "en"),
-            size: CGSize(width: 240, height: 24))
+        let searchRow = SearchRowView(placeholder: "Search", language: "en")
+        let fixture = NativeRenderingFixture(searchRow, size: CGSize(width: 240, height: 24))
         defer { fixture.close() }
         await Task.yield()
         fixture.host.layoutSubtreeIfNeeded()
-        func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
-        let icon = try XCTUnwrap(descendants(fixture.host).first { String(describing: type(of: $0)) == "NativeSearchIconView" })
+        let icon = searchRow.iconView
         let image = try draw(icon, x: 1, y: 2)
         let ink = try raster(icon, property: "raster")
         try save(image, "search-device-1x-2y")
@@ -95,11 +91,15 @@ final class GroupHeaderDeviceScaleTests: XCTestCase {
         defer { DotistDesign.fontPreferences = saved }
         var records = ["title,step,font,simulatedWindowBacking,destinationScale,rasterScale,pixelsWide,pixelsHigh,titleCenter,arrowCenter"]
         for title in ["work", "life", "工作 Work"] {
+            let headerRow = GroupCollapseHeaderView(title: title, language: "zh-CN", collapsed: false, hovered: true, empty: false, toggle: {})
             let fixture = NativeRenderingFixture(
-                GroupHeaderInkLabel(title: title, language: "zh-CN", collapsed: false, showsChevron: true, empty: false),
+                headerRow,
                 // Simulate Retina layout metadata while explicitly drawing at
                 // both scales. This must not force 1x exports to become 2x.
-                size: CGSize(width: 220, height: 30), simulatedBackingScale: 2)
+                size: CGSize(width: 220, height: 30),
+                simulatedBackingScale: 2,
+                appearance: .aqua
+            )
             defer { fixture.close() }
             let original = try XCTUnwrap(fixture.descendants(GroupHeaderInkView.self).first)
             for (step, choice) in ["newsreader", "source-serif-4", "pt-serif", "system", "source-serif-4", "newsreader"].enumerated() {
@@ -117,8 +117,9 @@ final class GroupHeaderDeviceScaleTests: XCTestCase {
                     let image = try draw(header, x: scale, y: scale)
                     let ink = try raster(header)
                     let fresh = GroupHeaderInkView(frame: header.bounds)
+                    fresh.appearance = NSAppearance(named: .aqua)
                     fresh.configure(title: title, font: actualFont, symbol: "chevron.down", showsChevron: true,
-                                    titleColor: NSColor(DotistDesign.ink))
+                                    titleColor: DotistDesign.ink)
                     _ = try draw(fresh, x: scale, y: scale)
                     let expected = try raster(fresh)
                     XCTAssertEqual(ink.image.width, expected.image.width)
@@ -136,12 +137,16 @@ final class GroupHeaderDeviceScaleTests: XCTestCase {
                 }
             }
         }
-        try records.joined(separator: "\n").write(to: evidence.appendingPathComponent("font-switch-scales.csv"), atomically: true, encoding: .utf8)
+        if let dir = TestArtifacts.optionalDirectory(subdir: "group-header-device-scale") {
+            try records.joined(separator: "\n").write(to: dir.appendingPathComponent("font-switch-scales.csv"), atomically: true, encoding: .utf8)
+        }
     }
 
     func testNativeRetinaWindowKeepsTitleDeviceResolutionAcrossFontChanges() async throws {
         let description = "screens=\(NSScreen.screens.count), scales=\(NSScreen.screens.map(\.backingScaleFactor))"
-        try description.write(to: evidence.appendingPathComponent("native-window-environment.txt"), atomically: true, encoding: .utf8)
+        if let dir = TestArtifacts.optionalDirectory(subdir: "group-header-device-scale") {
+            try description.write(to: dir.appendingPathComponent("native-window-environment.txt"), atomically: true, encoding: .utf8)
+        }
         guard let screen = NSScreen.screens.first(where: { $0.backingScaleFactor == 2 }) else {
             throw XCTSkip("No real Retina screen is available; explicit bitmap tests are not desktop evidence. " + description)
         }
@@ -150,21 +155,18 @@ final class GroupHeaderDeviceScaleTests: XCTestCase {
         let panel = NSPanel(contentRect: CGRect(x: screen.visibleFrame.minX + 24, y: screen.visibleFrame.minY + 24, width: 240, height: 30),
                             styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false, screen: screen)
         panel.isReleasedWhenClosed = false
-        let host = NSHostingView(rootView: GroupHeaderInkLabel(title: "work", language: "en", collapsed: false, showsChevron: true, empty: false))
-        host.frame = CGRect(x: 0, y: 0, width: 240, height: 30)
-        panel.contentView = host
+        let headerRow = GroupCollapseHeaderView(title: "work", language: "en", collapsed: false, hovered: true, empty: false, toggle: {})
+        headerRow.frame = CGRect(x: 0, y: 0, width: 240, height: 30)
+        panel.contentView = headerRow
         defer { panel.close() }
         panel.orderFrontRegardless()
         for choice in ["newsreader", "source-serif-4", "newsreader"] {
             DotistDesign.fontPreferences = .init(serifLatin: choice)
             try await Task.sleep(for: .milliseconds(40))
-            host.layoutSubtreeIfNeeded()
-            func find(_ view: NSView) -> GroupHeaderInkView? {
-                (view as? GroupHeaderInkView) ?? view.subviews.lazy.compactMap(find).first
-            }
-            let header = try XCTUnwrap(find(host))
+            headerRow.layoutSubtreeIfNeeded()
+            let header = headerRow.inkView
             header.needsDisplay = true
-            host.displayIfNeeded()
+            headerRow.displayIfNeeded()
             let ink = try raster(header)
             XCTAssertEqual(CGFloat(ink.image.width) / ink.size.width, 2, "Native window: \(choice), \(description)")
         }

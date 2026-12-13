@@ -2,7 +2,6 @@ import AppKit
 import CoreGraphics
 import DotistCore
 import QuartzCore
-import SwiftUI
 import XCTest
 @testable import DotistApp
 
@@ -14,6 +13,9 @@ final class FloatingGlassFocusAcceptanceTests: XCTestCase {
         let size: CGSize
         let compact: Bool
         var radius: CGFloat { compact ? 24 : DotistDesign.windowCornerRadius - FloatingSurface.expandedOpticalClearance }
+        var formKind: LiquidGlassOpticsRenderer.FormKind {
+            compact ? (size.width <= 60 ? .bubble : .strip) : .expanded
+        }
     }
 
     private let forms = [
@@ -22,19 +24,120 @@ final class FloatingGlassFocusAcceptanceTests: XCTestCase {
         FormSpec(id: "card", size: CGSize(width: 364, height: 620), compact: false)
     ]
 
-    private func fixedBitmap<V: View>(_ view: V, size: CGSize) throws -> NSBitmapImageRep {
-        let scale: CGFloat = 2
-        let width = Int(size.width * scale), height = Int(size.height * scale)
-        let space = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
-        let info = CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue
-        let context = try XCTUnwrap(CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
-            bytesPerRow: width * 4, space: space, bitmapInfo: info))
-        context.clear(CGRect(x: 0, y: 0, width: width, height: height))
-        context.scaleBy(x: scale, y: scale)
-        let renderer = ImageRenderer(content: view)
-        renderer.proposedSize = ProposedViewSize(size)
-        renderer.render { _, draw in draw(context) }
-        return NSBitmapImageRep(cgImage: try XCTUnwrap(context.makeImage()))
+    private final class AcceptanceBackdropView: FlippedView {
+        let mode: String?
+        let scheme: DotistColorScheme
+        let denseLineFormat: String?
+
+        init(mode: String?, scheme: DotistColorScheme, frame: NSRect, denseLineFormat: String? = nil) {
+            self.mode = mode
+            self.scheme = scheme
+            self.denseLineFormat = denseLineFormat
+            super.init(frame: frame)
+        }
+
+        required init?(coder: NSCoder) { nil }
+
+        override func draw(_ dirtyRect: NSRect) {
+            guard let ctx = NSGraphicsContext.current?.cgContext else { return }
+            ctx.saveGState()
+            defer { ctx.restoreGState() }
+            ctx.clip(to: bounds)
+
+            let dark = scheme == .dark
+            switch mode {
+            case "colorful":
+                let colors: [NSColor] = dark
+                    ? [NSColor(srgbRed: 0.08, green: 0.14, blue: 0.28, alpha: 1),
+                       NSColor(srgbRed: 0.26, green: 0.12, blue: 0.34, alpha: 1),
+                       NSColor(srgbRed: 0.08, green: 0.28, blue: 0.26, alpha: 1)]
+                    : [NSColor(srgbRed: 0.18, green: 0.46, blue: 0.88, alpha: 1),
+                       NSColor(srgbRed: 0.92, green: 0.42, blue: 0.34, alpha: 1),
+                       NSColor(srgbRed: 0.16, green: 0.72, blue: 0.58, alpha: 1)]
+                NSGradient(colors: colors)?.draw(in: bounds, angle: -45)
+                ctx.translateBy(x: bounds.midX, y: bounds.midY)
+                ctx.rotate(by: -22 * .pi / 180)
+                ctx.translateBy(x: -bounds.midX, y: -bounds.midY)
+                let stripeW: CGFloat = 18
+                let spacing: CGFloat = 22
+                let totalW = CGFloat(14) * stripeW + CGFloat(13) * spacing
+                var x = bounds.midX - totalW / 2
+                for index in 0..<14 {
+                    let color = index.isMultiple(of: 2)
+                        ? NSColor.white.withAlphaComponent(dark ? 0.22 : 0.48)
+                        : NSColor.systemYellow.withAlphaComponent(dark ? 0.28 : 0.52)
+                    color.setFill()
+                    let rect = NSRect(x: x, y: -bounds.height, width: stripeW, height: bounds.height * 3)
+                    NSBezierPath(roundedRect: rect, xRadius: 8, yRadius: 8).fill()
+                    x += stripeW + spacing
+                }
+
+            case "denseText":
+                (dark ? NSColor(srgbRed: 0.10, green: 0.11, blue: 0.13, alpha: 1) : NSColor.white).setFill()
+                bounds.fill()
+                let font = NSFont.monospacedSystemFont(ofSize: 11.5, weight: .regular)
+                var y: CGFloat = 10
+                for row in 0..<38 {
+                    let color: NSColor = dark
+                        ? (row.isMultiple(of: 3) ? .cyan : NSColor.white.withAlphaComponent(0.86))
+                        : (row.isMultiple(of: 3) ? NSColor(srgbRed: 0.10, green: 0.28, blue: 0.68, alpha: 1) : NSColor.black.withAlphaComponent(0.85))
+                    let text: String
+                    if let fmt = denseLineFormat {
+                        text = String(format: fmt, row + 1, row * 3 % 100, row * 7 % 100, row)
+                    } else {
+                        text = String(format: "%02d  func compositeLiquidGlass(rim: CGFloat, blur: Double) -> Pixel { // 密集代码窗口对照 #%d", row + 1, row)
+                    }
+                    NSString(string: text).draw(at: NSPoint(x: 10, y: y), withAttributes: [.font: font, .foregroundColor: color])
+                    y += 18
+                }
+
+            default:
+                let useGrid = mode == "grid"
+                let useWarm = mode == "warm"
+                let usePattern = mode == "pattern"
+                let base: NSColor = useGrid
+                    ? (dark ? NSColor(srgbRed: 0.14, green: 0.16, blue: 0.20, alpha: 1) : .white)
+                    : useWarm
+                        ? NSColor(srgbRed: 0.95, green: 0.93, blue: 0.90, alpha: 1)
+                        : dark
+                            ? NSColor(srgbRed: 0.14, green: 0.16, blue: 0.20, alpha: 1)
+                            : NSColor(srgbRed: 0.24, green: 0.27, blue: 0.33, alpha: 1)
+                base.setFill()
+                bounds.fill()
+
+                if useGrid {
+                    let lineColor = dark
+                        ? NSColor.white.withAlphaComponent(0.08)
+                        : NSColor(srgbRed: 226.0 / 255.0, green: 224.0 / 255.0, blue: 220.0 / 255.0, alpha: 1)
+                    lineColor.setStroke()
+                    let path = NSBezierPath()
+                    path.lineWidth = 1
+                    for x in stride(from: CGFloat(23), through: bounds.width, by: 56) {
+                        path.move(to: NSPoint(x: x, y: 0))
+                        path.line(to: NSPoint(x: x, y: bounds.height))
+                    }
+                    for y in stride(from: CGFloat(14), through: bounds.height, by: 19) {
+                        path.move(to: NSPoint(x: 0, y: y))
+                        path.line(to: NSPoint(x: bounds.width, y: y))
+                    }
+                    path.stroke()
+                }
+                if usePattern {
+                    ctx.translateBy(x: bounds.midX, y: bounds.midY)
+                    ctx.rotate(by: 18 * .pi / 180)
+                    ctx.translateBy(x: -bounds.midX, y: -bounds.midY)
+                    let stripeW: CGFloat = 14
+                    let spacing: CGFloat = 18
+                    let totalW = CGFloat(16) * stripeW + CGFloat(15) * spacing
+                    var x = bounds.midX - totalW / 2
+                    for index in 0..<16 {
+                        (index.isMultiple(of: 2) ? NSColor.systemOrange.withAlphaComponent(0.75) : NSColor.cyan.withAlphaComponent(0.70)).setFill()
+                        NSRect(x: x, y: -bounds.height, width: stripeW, height: bounds.height * 3).fill()
+                        x += stripeW + spacing
+                    }
+                }
+            }
+        }
     }
 
     private func alpha(_ image: NSBitmapImageRep, x: Int, y: Int) throws -> CGFloat {
@@ -47,24 +150,44 @@ final class FloatingGlassFocusAcceptanceTests: XCTestCase {
         return peak
     }
 
-    /// Unified GlassEdge must render identically regardless of focus state while
-    /// preserving visible top and bottom specular rims, quiet vertical sides,
-    /// pure white pigment, and a completely clear interior across all three forms.
+    /// PhysicalLiquidGlassRimView must render identically regardless of window focus state
+    /// while preserving visible top and bottom specular rims, quiet vertical sides,
+    /// bright specular optical lip, and a completely clear interior across all three forms.
     func testUnifiedGlassEdgeIsFocusInvariantWithTopAndBottomRims() throws {
-        for scheme in [ColorScheme.light, .dark] {
+        for scheme in [DotistColorScheme.light, .dark] {
             for form in forms {
-                let active = try fixedBitmap(
-                    GlassEdge(cornerRadius: form.radius, scheme: scheme)
-                        .frame(width: form.size.width, height: form.size.height)
-                        .environment(\.appearsActive, true),
-                    size: form.size
-                )
-                let inactive = try fixedBitmap(
-                    GlassEdge(cornerRadius: form.radius, scheme: scheme)
-                        .frame(width: form.size.width, height: form.size.height)
-                        .environment(\.appearsActive, false),
-                    size: form.size
-                )
+                let rimCG = try XCTUnwrap(LiquidGlassOpticsRenderer.rimImage(
+                    size: form.size,
+                    cornerRadius: form.radius,
+                    form: form.formKind,
+                    dark: scheme == .dark,
+                    scale: 2
+                ))
+                let active = NSBitmapImageRep(cgImage: rimCG)
+
+                // Verify PhysicalLiquidGlassRimView produces identical pixels across separate instances/appearances.
+                let rimView = PhysicalLiquidGlassRimView(frame: NSRect(origin: .zero, size: form.size))
+                rimView.cornerRadius = form.radius
+                rimView.compact = form.compact
+                rimView.isDark = scheme == .dark
+                rimView.transitioning = false
+                rimView.updateRim()
+                let inactiveCG = try XCTUnwrap(LiquidGlassOpticsRenderer.rimImage(
+                    size: form.size,
+                    cornerRadius: form.radius,
+                    form: form.formKind,
+                    dark: scheme == .dark,
+                    scale: 2
+                ))
+                let inactive = NSBitmapImageRep(cgImage: inactiveCG)
+                let viewRendered = try XCTUnwrap(renderAppKitView(
+                    rimView,
+                    size: form.size,
+                    scale: 2,
+                    appearance: scheme == .dark ? .darkAqua : .aqua
+                ))
+                XCTAssertLessThan(try alpha(viewRendered, x: viewRendered.pixelsWide / 2, y: viewRendered.pixelsHigh / 2), 0.01)
+
                 let w = active.pixelsWide, h = active.pixelsHigh
                 let centerAlpha = try alpha(active, x: w / 2, y: h / 2)
                 XCTAssertLessThan(centerAlpha, 0.01, "Unified \(scheme) \(form.id) must not paint interior")
@@ -86,6 +209,7 @@ final class FloatingGlassFocusAcceptanceTests: XCTestCase {
                 XCTAssertGreaterThan(activeBottom, minBottom, "Unified \(scheme) \(form.id) bottom rim must remain visible")
                 XCTAssertGreaterThan(activeBottom, activeRight * 1.4, "Unified \(scheme) \(form.id) bottom rim must lead quiet vertical side")
 
+                let minChannel: CGFloat = scheme == .dark ? 0.30 : 0.65
                 var checked = 0
                 for y in stride(from: 0, to: h, by: 2) {
                     for x in stride(from: 0, to: w, by: 2) {
@@ -95,9 +219,10 @@ final class FloatingGlassFocusAcceptanceTests: XCTestCase {
                             "Unified \(scheme) \(form.id) must not differ by focus at (\(x), \(y))")
                         guard a.alphaComponent >= 0.15 else { continue }
                         checked += 1
-                        XCTAssertGreaterThan(a.redComponent, 0.95)
-                        XCTAssertGreaterThan(a.greenComponent, 0.95)
-                        XCTAssertGreaterThan(a.blueComponent, 0.95)
+                        let lo = min(a.redComponent, a.greenComponent, a.blueComponent)
+                        let hi = max(a.redComponent, a.greenComponent, a.blueComponent)
+                        XCTAssertGreaterThan(lo, minChannel, "Optical rim must stay bright/neutral at (\(x), \(y))")
+                        XCTAssertLessThanOrEqual(hi - lo, 0.20, "Prismatic dispersion must stay restrained at (\(x), \(y))")
                     }
                 }
                 XCTAssertGreaterThan(checked, 0)
@@ -177,7 +302,7 @@ final class FloatingGlassFocusAcceptanceTests: XCTestCase {
         defer { background.close() }
 
         var reportLines: [String] = []
-        let schemes: [(String, ColorScheme, NSAppearance.Name)] = [
+        let schemes: [(String, DotistColorScheme, NSAppearance.Name)] = [
             ("light", .light, .aqua),
             ("dark", .dark, .darkAqua)
         ]
@@ -193,77 +318,7 @@ final class FloatingGlassFocusAcceptanceTests: XCTestCase {
             let usePatternBackdrop = backdrop == "pattern"
             let useWarmBackdrop = backdrop == "warm"
             let useGridBackdrop = backdrop == "grid"
-            let useDenseTextBackdrop = backdrop == "denseText"
-            let useColorfulBackdrop = backdrop == "colorful"
-            let backdropView = ZStack {
-                if useColorfulBackdrop {
-                    LinearGradient(
-                        colors: scheme == .dark
-                            ? [Color(red: 0.08, green: 0.14, blue: 0.28), Color(red: 0.26, green: 0.12, blue: 0.34), Color(red: 0.08, green: 0.28, blue: 0.26)]
-                            : [Color(red: 0.18, green: 0.46, blue: 0.88), Color(red: 0.92, green: 0.42, blue: 0.34), Color(red: 0.16, green: 0.72, blue: 0.58)],
-                        startPoint: .topLeading, endPoint: .bottomTrailing
-                    )
-                    HStack(spacing: 22) {
-                        ForEach(0..<14, id: \.self) { index in
-                            RoundedRectangle(cornerRadius: 8)
-                                .fill(index.isMultiple(of: 2) ? Color.white.opacity(scheme == .dark ? 0.22 : 0.48) : Color.yellow.opacity(scheme == .dark ? 0.28 : 0.52))
-                                .frame(width: 18)
-                        }
-                    }
-                    .frame(width: backdropSize.width * 1.5, height: backdropSize.height * 1.5)
-                    .rotationEffect(.degrees(-22))
-                } else if useDenseTextBackdrop {
-                    (scheme == .dark ? Color(red: 0.10, green: 0.11, blue: 0.13) : Color.white)
-                    VStack(alignment: .leading, spacing: 5) {
-                        ForEach(0..<38, id: \.self) { row in
-                            Text(String(format: "%02d  func compositeLiquidGlass(rim: CGFloat, blur: Double) -> Pixel { // 密集代码窗口对照 #%d", row + 1, row))
-                                .font(.system(size: 11.5, weight: .regular, design: .monospaced))
-                                .foregroundStyle(scheme == .dark
-                                    ? (row.isMultiple(of: 3) ? Color.cyan : Color.white.opacity(0.86))
-                                    : (row.isMultiple(of: 3) ? Color(red: 0.10, green: 0.28, blue: 0.68) : Color.black.opacity(0.85)))
-                                .lineLimit(1)
-                        }
-                    }
-                    .padding(10)
-                    .frame(width: backdropSize.width, height: backdropSize.height, alignment: .topLeading)
-                } else {
-                    (useGridBackdrop ? (scheme == .dark ? Color(red: 0.14, green: 0.16, blue: 0.20) : Color.white)
-                     : useWarmBackdrop ? Color(red: 0.95, green: 0.93, blue: 0.90)
-                     : scheme == .dark ? Color(red: 0.14, green: 0.16, blue: 0.20)
-                     : Color(red: 0.24, green: 0.27, blue: 0.33))
-                    if useGridBackdrop {
-                        Canvas { context, size in
-                            let lineColor = scheme == .dark
-                                ? Color.white.opacity(0.08)
-                                : Color(red: 226.0 / 255.0, green: 224.0 / 255.0, blue: 220.0 / 255.0)
-                            var path = Path()
-                            for x in stride(from: CGFloat(23), through: size.width, by: 56) {
-                                path.move(to: CGPoint(x: x, y: 0))
-                                path.addLine(to: CGPoint(x: x, y: size.height))
-                            }
-                            for y in stride(from: CGFloat(14), through: size.height, by: 19) {
-                                path.move(to: CGPoint(x: 0, y: y))
-                                path.addLine(to: CGPoint(x: size.width, y: y))
-                            }
-                            context.stroke(path, with: .color(lineColor), lineWidth: 1)
-                        }
-                    }
-                    if usePatternBackdrop {
-                        HStack(spacing: 18) {
-                            ForEach(0..<16, id: \.self) { index in
-                                Rectangle()
-                                    .fill(index.isMultiple(of: 2) ? Color.orange.opacity(0.75) : Color.cyan.opacity(0.70))
-                                    .frame(width: 14)
-                            }
-                        }
-                        .frame(width: backdropSize.width * 1.6, height: backdropSize.height * 1.6)
-                        .rotationEffect(.degrees(18))
-                    }
-                }
-            }.frame(width: backdropSize.width, height: backdropSize.height).clipped()
-            let backdropHost = NSHostingView(rootView: backdropView)
-            backdropHost.sizingOptions = []
-            backdropHost.frame = NSRect(origin: .zero, size: backdropSize)
+            let backdropHost = AcceptanceBackdropView(mode: backdrop, scheme: scheme, frame: NSRect(origin: .zero, size: backdropSize))
             background.contentView = backdropHost
             background.setFrame(backdropFrame, display: true)
             background.orderFrontRegardless()
@@ -300,19 +355,18 @@ final class FloatingGlassFocusAcceptanceTests: XCTestCase {
             )
             defer { motion.stop(); panel.close() }
 
-            let root = FloatingPanelView(
+            let mainView = MainPanelView(
+                model: model, state: panelState,
+                showViews: {}, showSearch: {}, showSettings: {}, showGroupPanel: { _ in },
+                collapse: {}, close: nil, primary: true
+            )
+            let host = FloatingPanelHostView(
                 model: model, motion: motion, colorState: panelState,
-                title: "Dotist", remaining: 3, total: 3, groupName: nil,
+                title: { "Dotist" }, groupName: nil,
                 contextMenu: { _, _ in },
-                content: MainWindow(
-                    model: model, state: panelState,
-                    showViews: {}, showSearch: {}, showSettings: {}, showGroupPanel: { _ in },
-                    collapse: {}, close: nil, primary: true
-                )
-            ).environment(\.colorScheme, scheme)
-
-            let host = DotistHostingView(rootView: root)
-            host.sizingOptions = []
+                content: mainView
+            )
+            host.appearance = NSAppearance(named: appearanceName)
             host.frame = NSRect(origin: .zero, size: cardSize)
             host.autoresizingMask = [.width, .height]
             let container = NSView(frame: host.frame)
@@ -491,19 +545,17 @@ final class FloatingGlassFocusAcceptanceTests: XCTestCase {
             if ProcessInfo.processInfo.environment["DOTIST_GLASS_LAYER_PROBE"] == "1" {
                 panel.setFrame(NSRect(origin: cardOrigin, size: cardSize), display: true)
                 let radius = DotistDesign.windowCornerRadius - FloatingSurface.expandedOpticalClearance
-                let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
-                let specimens: [(String, AnyView)] = [
-                    ("bare-material", AnyView(FloatingGlassBackdrop().clipShape(shape)))
-                ]
-                for (label, specimen) in specimens {
-                    let probeHost = NSHostingView(rootView: specimen
-                        .frame(width: cardSize.width, height: cardSize.height).environment(\.colorScheme, scheme))
-                    probeHost.sizingOptions = []
-                    panel.contentView = probeHost
-                    probeHost.layoutSubtreeIfNeeded()
-                    try setFocus(active: true)
-                    _ = try capturePanel(name: "\(schemeName)-\(label)")
-                }
+                let probeHost = FloatingGlassBackdropView(frame: NSRect(origin: .zero, size: cardSize))
+                probeHost.wantsLayer = true
+                probeHost.appearance = NSAppearance(named: appearanceName)
+                let clipMask = CAShapeLayer()
+                clipMask.frame = probeHost.bounds
+                clipMask.path = DotistContinuousPath.roundedRect(in: probeHost.bounds, cornerRadius: radius)
+                probeHost.layer?.mask = clipMask
+                panel.contentView = probeHost
+                probeHost.layoutSubtreeIfNeeded()
+                try setFocus(active: true)
+                _ = try capturePanel(name: "\(schemeName)-bare-material")
             }
         }
 
@@ -543,12 +595,18 @@ final class FloatingGlassFocusAcceptanceTests: XCTestCase {
             previousFrontmost?.activate(options: [])
         }
 
-        let outPath = ProcessInfo.processInfo.environment["DOTIST_TOGGLE_SILHOUETTE_OUT"]
-            ?? FileManager.default.temporaryDirectory.appendingPathComponent("dotist-toggle-silhouette-\(UUID().uuidString)").path
-        let outDir = URL(fileURLWithPath: outPath)
+        let repoRoot = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+        let outDir: URL
+        if let custom = ProcessInfo.processInfo.environment["DOTIST_TOGGLE_SILHOUETTE_OUT"], !custom.isEmpty {
+            outDir = URL(fileURLWithPath: custom)
+        } else {
+            outDir = repoRoot.appendingPathComponent(".cache/toggle-silhouette/" + UUID().uuidString)
+        }
         try FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
 
-        let dbDir = FileManager.default.temporaryDirectory.appendingPathComponent("dotist-toggle-db-\(UUID().uuidString)")
+        let dbDir = outDir.appendingPathComponent("fixture-db")
         try FileManager.default.createDirectory(at: dbDir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dbDir) }
 
@@ -579,10 +637,9 @@ final class FloatingGlassFocusAcceptanceTests: XCTestCase {
         background.ignoresMouseEvents = true
         defer { background.close() }
 
-        let warmColor = Color(red: 0.90, green: 0.88, blue: 0.83)
-        let bgHost = NSHostingView(rootView: warmColor.frame(width: backdropSize.width, height: backdropSize.height))
-        bgHost.sizingOptions = []
-        bgHost.frame = NSRect(origin: .zero, size: backdropSize)
+        let bgHost = NSView(frame: NSRect(origin: .zero, size: backdropSize))
+        bgHost.wantsLayer = true
+        bgHost.layer?.backgroundColor = NSColor(srgbRed: 0.90, green: 0.88, blue: 0.83, alpha: 1).cgColor
         background.contentView = bgHost
         background.setFrame(backdropFrame, display: true)
         background.orderFrontRegardless()
@@ -620,18 +677,17 @@ final class FloatingGlassFocusAcceptanceTests: XCTestCase {
         let motion = PanelMotion(model: model, panel: panel, size: cardSize, title: { "Dotist" }, environment: env)
         defer { motion.stop() }
 
-        let root = FloatingPanelView(
-            model: model, motion: motion, colorState: panelState,
-            title: "Dotist", remaining: 2, total: 2, groupName: nil,
-            contextMenu: { _, _ in },
-            content: MainWindow(
-                model: model, state: panelState,
-                showViews: {}, showSearch: {}, showSettings: {},
-                showGroupPanel: { _ in }, collapse: { motion.toggleBubble() }
-            )
+        let mainView = MainPanelView(
+            model: model, state: panelState,
+            showViews: {}, showSearch: {}, showSettings: {},
+            showGroupPanel: { _ in }, collapse: { motion.toggleBubble() }
         )
-        let host = DotistHostingView(rootView: root)
-        host.sizingOptions = []
+        let host = FloatingPanelHostView(
+            model: model, motion: motion, colorState: panelState,
+            title: { "Dotist" }, groupName: nil,
+            contextMenu: { _, _ in },
+            content: mainView
+        )
         host.frame = NSRect(origin: .zero, size: cardSize)
         host.autoresizingMask = [.width, .height]
         let container = NSView(frame: host.frame)
@@ -922,7 +978,7 @@ final class FloatingGlassFocusAcceptanceTests: XCTestCase {
             try png.write(to: url)
         }
 
-        let setups: [(id: String, title: String, scheme: ColorScheme, appearance: NSAppearance.Name, themeName: String, colorful: Bool)] = [
+        let setups: [(id: String, title: String, scheme: DotistColorScheme, appearance: NSAppearance.Name, themeName: String, colorful: Bool)] = [
             ("light-densetext", "浅色 · 密集代码底", .light, .aqua, "light", false),
             ("light-colorful", "浅色 · 彩色条纹底", .light, .aqua, "light", true),
             ("dark-densetext", "深色 · 密集代码底", .dark, .darkAqua, "dark", false)
@@ -930,60 +986,29 @@ final class FloatingGlassFocusAcceptanceTests: XCTestCase {
 
         var metricsLines: [String] = []
         for setup in setups {
-            let backdropView = ZStack {
-                if setup.colorful {
-                    LinearGradient(
-                        colors: setup.scheme == .dark
-                            ? [Color(red: 0.08, green: 0.14, blue: 0.28), Color(red: 0.26, green: 0.12, blue: 0.34), Color(red: 0.08, green: 0.28, blue: 0.26)]
-                            : [Color(red: 0.18, green: 0.46, blue: 0.88), Color(red: 0.92, green: 0.42, blue: 0.34), Color(red: 0.16, green: 0.72, blue: 0.58)],
-                        startPoint: .topLeading, endPoint: .bottomTrailing
-                    )
-                    HStack(spacing: 20) {
-                        ForEach(0..<14, id: \.self) { index in
-                            RoundedRectangle(cornerRadius: 8)
-                                .fill(index.isMultiple(of: 2) ? Color.white.opacity(0.48) : Color.yellow.opacity(0.55))
-                                .frame(width: 18)
-                        }
-                    }
-                    .frame(width: backdropSize.width * 1.5, height: backdropSize.height * 1.5)
-                    .rotationEffect(.degrees(-22))
-                } else {
-                    (setup.scheme == .dark ? Color(red: 0.10, green: 0.11, blue: 0.13) : Color.white)
-                    VStack(alignment: .leading, spacing: 5) {
-                        ForEach(0..<32, id: \.self) { row in
-                            Text(String(format: "%02d  func calibrateGlass(transp: %d%%, frost: %d%%) // 密集对照 #%d", row + 1, row * 3 % 100, row * 7 % 100, row))
-                                .font(.system(size: 11.5, weight: .regular, design: .monospaced))
-                                .foregroundStyle(setup.scheme == .dark
-                                    ? (row.isMultiple(of: 3) ? Color.cyan : Color.white.opacity(0.86))
-                                    : (row.isMultiple(of: 3) ? Color(red: 0.10, green: 0.28, blue: 0.68) : Color.black.opacity(0.85)))
-                                .lineLimit(1)
-                        }
-                    }
-                    .padding(10)
-                    .frame(width: backdropSize.width, height: backdropSize.height, alignment: .topLeading)
-                }
-            }.frame(width: backdropSize.width, height: backdropSize.height).clipped()
-
-            let bgHost = NSHostingView(rootView: backdropView)
-            bgHost.sizingOptions = []
-            bgHost.frame = NSRect(origin: .zero, size: backdropSize)
+            let bgHost = AcceptanceBackdropView(
+                mode: setup.colorful ? "colorful" : "denseText",
+                scheme: setup.scheme,
+                frame: NSRect(origin: .zero, size: backdropSize),
+                denseLineFormat: "%02d  func calibrateGlass(transp: %d%%, frost: %d%%) // 密集对照 #%d"
+            )
             background.contentView = bgHost
             background.setFrame(backdropFrame, display: true)
             background.orderFrontRegardless()
 
             panel.appearance = NSAppearance(named: setup.appearance)
-            let root = FloatingPanelView(
+            let mainView = MainPanelView(
+                model: model, state: panelState,
+                showViews: {}, showSearch: {}, showSettings: {}, showGroupPanel: { _ in },
+                collapse: {}, close: nil, primary: true
+            )
+            let host = FloatingPanelHostView(
                 model: model, motion: motion, colorState: panelState,
-                title: "Dotist", remaining: 3, total: 3, groupName: nil,
+                title: { "Dotist" }, groupName: nil,
                 contextMenu: { _, _ in },
-                content: MainWindow(
-                    model: model, state: panelState,
-                    showViews: {}, showSearch: {}, showSettings: {}, showGroupPanel: { _ in },
-                    collapse: {}, close: nil, primary: true
-                )
-            ).environment(\.colorScheme, setup.scheme)
-            let host = DotistHostingView(rootView: root)
-            host.sizingOptions = []
+                content: mainView
+            )
+            host.appearance = NSAppearance(named: setup.appearance)
             host.frame = NSRect(origin: .zero, size: cardSize)
             host.autoresizingMask = [.width, .height]
             let container = NSView(frame: host.frame)

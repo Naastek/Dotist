@@ -1,8 +1,5 @@
 import AppKit
-import Combine
-import CoreText
 import DotistCore
-import SwiftUI
 
 /// Collapsed groups accept a complete subtree as a new final root.
 enum TaskCollapsedGroupDrop {

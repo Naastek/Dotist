@@ -1,5 +1,37 @@
+import AppKit
 import Foundation
 import XCTest
+
+/// Renders any AppKit `NSView` into an offscreen `NSBitmapImageRep` at the requested backing scale and appearance.
+@MainActor
+func renderAppKitView(
+    _ view: NSView,
+    size: CGSize,
+    scale: CGFloat = 2,
+    appearance: NSAppearance.Name = .aqua
+) -> NSBitmapImageRep? {
+    _ = NSApplication.shared
+    view.frame = NSRect(origin: .zero, size: size)
+    view.appearance = NSAppearance(named: appearance)
+    view.layoutSubtreeIfNeeded()
+    let pixelsWide = max(1, Int(ceil(size.width * scale)))
+    let pixelsHigh = max(1, Int(ceil(size.height * scale)))
+    guard let rep = NSBitmapImageRep(
+        bitmapDataPlanes: nil,
+        pixelsWide: pixelsWide,
+        pixelsHigh: pixelsHigh,
+        bitsPerSample: 8,
+        samplesPerPixel: 4,
+        hasAlpha: true,
+        isPlanar: false,
+        colorSpaceName: .deviceRGB,
+        bytesPerRow: 0,
+        bitsPerPixel: 0
+    ) else { return nil }
+    rep.size = size
+    view.cacheDisplay(in: view.bounds, to: rep)
+    return rep
+}
 
 extension XCTestCase {
     /// Creates an isolated `UserDefaults` suite and removes both its persistent domain

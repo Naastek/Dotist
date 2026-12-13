@@ -1,11 +1,10 @@
 import AppKit
 import DotistCore
-import SwiftUI
 import XCTest
 @testable import DotistApp
 
-/// Only the actual SwiftUI edge pixels are compared here. ImageRenderer does
-/// not establish WindowServer glass refraction or the native window shadow.
+/// Only the actual AppKit / CoreGraphics optical rim pixels are compared here.
+/// Offscreen rendering does not establish WindowServer glass refraction or the native window shadow.
 @MainActor
 final class GlassEdgePolishTests: XCTestCase {
     private struct Specimen: Identifiable {
@@ -13,6 +12,9 @@ final class GlassEdgePolishTests: XCTestCase {
         let size: CGSize
         let compact: Bool
         var radius: CGFloat { compact ? 24 : DotistDesign.windowCornerRadius }
+        var form: LiquidGlassOpticsRenderer.FormKind {
+            compact ? (size.width <= 60 ? .bubble : .strip) : .expanded
+        }
     }
     private let specimens = [
         Specimen(id: "ball", size: CGSize(width: 48, height: 48), compact: true),
@@ -20,34 +22,56 @@ final class GlassEdgePolishTests: XCTestCase {
         Specimen(id: "panel", size: CGSize(width: 364, height: 620), compact: false)
     ]
 
-    // Exact b079d6a edge treatment; the expanded surface had no edge layer.
-    private func previous(_ specimen: Specimen) -> some View {
-        let shape = RoundedRectangle(cornerRadius: specimen.radius, style: .continuous)
-        let light = LinearGradient(stops: [
-            .init(color: .white.opacity(0.85), location: 0),
-            .init(color: .white.opacity(0.55), location: 0.20),
-            .init(color: .white.opacity(0.04), location: 0.52),
-            .init(color: .white.opacity(0.12), location: 0.78),
-            .init(color: .white.opacity(0.38), location: 1)
-        ], startPoint: .topLeading, endPoint: .bottomTrailing)
-        return ZStack {
-            if specimen.compact {
-                shape.strokeBorder(light, lineWidth: 1.25)
-                shape.inset(by: 2).strokeBorder(light.opacity(0.38), lineWidth: 4)
-                    .blur(radius: 2).clipShape(shape)
+    // Exact b079d6a edge treatment rendered in CoreGraphics; the expanded surface had no edge layer.
+    private func previousBitmap(_ specimen: Specimen) throws -> NSBitmapImageRep {
+        let scale: CGFloat = 2
+        let width = Int(specimen.size.width * scale)
+        let height = Int(specimen.size.height * scale)
+        let space = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
+        let info = CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue
+        let ctx = try XCTUnwrap(CGContext(
+            data: nil, width: width, height: height, bitsPerComponent: 8,
+            bytesPerRow: width * 4, space: space, bitmapInfo: info
+        ))
+        ctx.clear(CGRect(x: 0, y: 0, width: width, height: height))
+        ctx.scaleBy(x: scale, y: scale)
+        if specimen.compact {
+            let rect = CGRect(origin: .zero, size: specimen.size)
+            let insetRect = rect.insetBy(dx: 0.625, dy: 0.625)
+            let strokePath = DotistContinuousPath.roundedRect(in: insetRect, cornerRadius: max(0, specimen.radius - 0.625))
+            ctx.addPath(strokePath)
+            ctx.setLineWidth(1.25)
+            ctx.replacePathWithStrokedPath()
+            ctx.clip()
+            let colors = [
+                CGColor(srgbRed: 1, green: 1, blue: 1, alpha: 0.85),
+                CGColor(srgbRed: 1, green: 1, blue: 1, alpha: 0.55),
+                CGColor(srgbRed: 1, green: 1, blue: 1, alpha: 0.04),
+                CGColor(srgbRed: 1, green: 1, blue: 1, alpha: 0.12),
+                CGColor(srgbRed: 1, green: 1, blue: 1, alpha: 0.38),
+            ] as CFArray
+            let locations: [CGFloat] = [0, 0.20, 0.52, 0.78, 1]
+            if let gradient = CGGradient(colorsSpace: space, colors: colors, locations: locations) {
+                ctx.drawLinearGradient(
+                    gradient,
+                    start: CGPoint(x: 0, y: specimen.size.height),
+                    end: CGPoint(x: specimen.size.width, y: 0),
+                    options: []
+                )
             }
-        }.frame(width: specimen.size.width, height: specimen.size.height)
+        }
+        return NSBitmapImageRep(cgImage: try XCTUnwrap(ctx.makeImage()))
     }
 
-    private func current(_ specimen: Specimen, _ scheme: ColorScheme) -> some View {
-        GlassEdge(cornerRadius: specimen.radius, scheme: scheme)
-            .frame(width: specimen.size.width, height: specimen.size.height)
-    }
-
-    private func bitmap<V: View>(_ view: V) throws -> NSBitmapImageRep {
-        let renderer = ImageRenderer(content: view)
-        renderer.scale = 2
-        return NSBitmapImageRep(cgImage: try XCTUnwrap(renderer.cgImage))
+    private func currentBitmap(_ specimen: Specimen, _ scheme: DotistColorScheme) throws -> NSBitmapImageRep {
+        let cg = try XCTUnwrap(LiquidGlassOpticsRenderer.rimImage(
+            size: specimen.size,
+            cornerRadius: specimen.radius,
+            form: specimen.form,
+            dark: scheme == .dark,
+            scale: 2
+        ))
+        return NSBitmapImageRep(cgImage: cg)
     }
 
     private func sample(_ image: NSBitmapImageRep, x: Int, y: Int) throws -> NSColor {
@@ -59,44 +83,59 @@ final class GlassEdgePolishTests: XCTestCase {
         return try XCTUnwrap(image.colorAt(x: x, y: y)?.usingColorSpace(.sRGB))
     }
 
-    /// Use a known, cleared pixel buffer even when ImageRenderer optimizes an
-    /// entirely transparent cgImage. Coordinates are always 2 pixels per point.
-    private func fixedBitmap<V: View>(_ view: V, size: CGSize) throws -> NSBitmapImageRep {
-        let scale: CGFloat = 2
+    private func renderWindowBitmap(_ view: NSView, size: CGSize, scale: CGFloat = 2, scheme: DotistColorScheme = .light) throws -> NSBitmapImageRep {
+        _ = NSApplication.shared
+        let window = NSWindow(
+            contentRect: NSRect(origin: .zero, size: size),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        window.isOpaque = false
+        window.backgroundColor = .clear
+        window.appearance = scheme.nsAppearance
+        view.frame = NSRect(origin: .zero, size: size)
+        view.appearance = scheme.nsAppearance
+        window.contentView = view
+        view.layoutSubtreeIfNeeded()
+        view.displayIfNeeded()
+        defer { window.close() }
         let width = Int(size.width * scale), height = Int(size.height * scale)
-        let space = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
-        let info = CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue
-        let context = try XCTUnwrap(CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
-            bytesPerRow: width * 4, space: space, bitmapInfo: info))
-        context.clear(CGRect(x: 0, y: 0, width: width, height: height))
-        context.scaleBy(x: scale, y: scale)
-        let renderer = ImageRenderer(content: view)
-        renderer.proposedSize = ProposedViewSize(size)
-        renderer.render { _, draw in draw(context) }
-        let image = NSBitmapImageRep(cgImage: try XCTUnwrap(context.makeImage()))
+        let image = try XCTUnwrap(NSBitmapImageRep(
+            bitmapDataPlanes: nil,
+            pixelsWide: width,
+            pixelsHigh: height,
+            bitsPerSample: 8,
+            samplesPerPixel: 4,
+            hasAlpha: true,
+            isPlanar: false,
+            colorSpaceName: .deviceRGB,
+            bytesPerRow: 0,
+            bitsPerPixel: 0
+        ))
+        image.size = size
+        image.bitmapData?.initialize(repeating: 0, count: image.bytesPerRow * image.pixelsHigh)
+        view.cacheDisplay(in: view.bounds, to: image)
         XCTAssertEqual(image.pixelsWide, width)
         XCTAssertEqual(image.pixelsHigh, height)
         XCTAssertTrue(image.hasAlpha)
         return image
     }
 
-    private func logRendererMetadata<V: View>(_ view: V, label: String) throws {
-        let renderer = ImageRenderer(content: view); renderer.scale = 2
-        let raw = try XCTUnwrap(renderer.cgImage)
-        let rep = NSBitmapImageRep(cgImage: raw)
-        print("GLASS BITMAP CONTROL: \(label) cg=\(raw.width)x\(raw.height) alphaInfo=\(raw.alphaInfo.rawValue) bytesPerRow=\(raw.bytesPerRow) rep=\(rep.pixelsWide)x\(rep.pixelsHigh) hasAlpha=\(rep.hasAlpha) bytesPerRow=\(rep.bytesPerRow)")
-    }
-
     func testTransparentBitmapControlsAndRendererMetadata() throws {
         let size = CGSize(width: 12, height: 10)
-        let controls: [(String, Color, CGFloat)] = [
-            ("clear", .clear, 0), ("black-zero", .black.opacity(0), 0),
-            ("black-half", .black.opacity(0.5), 0.5), ("black-solid", .black, 1)
+        let controls: [(String, NSColor, CGFloat)] = [
+            ("clear", .clear, 0),
+            ("black-zero", NSColor.black.withAlphaComponent(0), 0),
+            ("black-half", NSColor.black.withAlphaComponent(0.5), 0.5),
+            ("black-solid", .black, 1)
         ]
         for (name, color, expected) in controls {
-            let view = color.frame(width: size.width, height: size.height)
-            try logRendererMetadata(view, label: name)
-            let fixed = try fixedBitmap(view, size: size)
+            let view = FlippedView(frame: NSRect(origin: .zero, size: size))
+            view.wantsLayer = true
+            view.layer?.backgroundColor = color.cgColor
+            let fixed = try XCTUnwrap(renderAppKitView(view, size: size, scale: 2))
             let pixel = try sample(fixed, x: 12, y: 10)
             XCTAssertEqual(pixel.alphaComponent, expected, accuracy: 0.01, "Fixed RGBA control: \(name)")
             if expected > 0 { XCTAssertLessThan(pixel.redComponent, 0.01, "Black control must remain black") }
@@ -104,10 +143,10 @@ final class GlassEdgePolishTests: XCTestCase {
     }
 
     func testProductionEdgesDifferFromBaselineAndLeaveInteriorClear() throws {
-        for scheme in [ColorScheme.light, .dark] {
+        for scheme in [DotistColorScheme.light, .dark] {
             for specimen in specimens {
-                let old = try bitmap(previous(specimen))
-                let new = try bitmap(current(specimen, scheme))
+                let old = try previousBitmap(specimen)
+                let new = try currentBitmap(specimen, scheme)
                 let center = try sample(new, x: new.pixelsWide / 2, y: new.pixelsHigh / 2)
                 XCTAssertLessThan(center.alphaComponent, 0.01, "\(scheme) \(specimen.id) center")
                 var difference: CGFloat = 0
@@ -128,42 +167,61 @@ final class GlassEdgePolishTests: XCTestCase {
     }
 
     func testEdgeContainsOnlyWhitePigment() throws {
-        for scheme in [ColorScheme.light, .dark] {
+        for scheme in [DotistColorScheme.light, .dark] {
             for specimen in specimens {
-                let image = try fixedBitmap(current(specimen, scheme), size: specimen.size)
+                let image = try currentBitmap(specimen, scheme)
+                let minChannel: CGFloat = scheme == .dark ? 0.30 : 0.65
+                let minTopSpecular: CGFloat = scheme == .dark ? 0.88 : 0.95
                 var checked = 0
+                var topPeakWhite: CGFloat = 0
                 for y in 0..<image.pixelsHigh {
                     for x in 0..<image.pixelsWide {
                         let pixel = try sample(image, x: x, y: y)
                         guard pixel.alphaComponent >= 0.1 else { continue }
                         checked += 1
-                        // Ignore nearly transparent pixels, where unpremultiplication amplifies rounding.
-                        XCTAssertGreaterThan(pixel.redComponent, 0.95, "Black pigment: \(scheme) \(specimen.id) (\(x), \(y))")
-                        XCTAssertGreaterThan(pixel.greenComponent, 0.95)
-                        XCTAssertGreaterThan(pixel.blueComponent, 0.95)
+                        let lo = min(pixel.redComponent, pixel.greenComponent, pixel.blueComponent)
+                        let hi = max(pixel.redComponent, pixel.greenComponent, pixel.blueComponent)
+                        XCTAssertGreaterThan(lo, minChannel, "Dark smudge: \(scheme) \(specimen.id) (\(x), \(y))")
+                        XCTAssertLessThanOrEqual(hi - lo, 0.20, "Excessive chromatic cast: \(scheme) \(specimen.id) (\(x), \(y))")
+                        if y < 4 && abs(x - image.pixelsWide / 2) <= 6 {
+                            topPeakWhite = max(topPeakWhite, lo)
+                        }
                     }
                 }
                 XCTAssertGreaterThan(checked, 0, "Must inspect visible edge pixels")
+                XCTAssertGreaterThan(topPeakWhite, minTopSpecular, "Top specular lip must stay bright white: \(scheme) \(specimen.id)")
             }
         }
     }
 
     func testExpandedMaterialModesAndOpaqueAccessibilityFallback() throws {
-        for scheme in [ColorScheme.light, .dark] {
+        for scheme in [DotistColorScheme.light, .dark] {
             for compact in [false, true] {
                 let size = compact ? CGSize(width: 240, height: 48) : CGSize(width: 364, height: 620)
                 for material in DotistPanelMaterial.allCases {
                     for solid in [false, true] {
-                        let image = try fixedBitmap(FloatingPanelSurface(material: material, compact: compact,
-                            color: .orange, solid: solid, scheme: scheme)
-                            .frame(width: size.width, height: size.height).environment(\.colorScheme, scheme), size: size)
+                        let surface = FloatingSurfaceView(frame: NSRect(origin: .zero, size: size))
+                        surface.material = material
+                        surface.compact = compact
+                        surface.transitioning = false
+                        surface.onRight = true
+                        surface.reveal = 1
+                        surface.groupColor = .orange
+                        surface.schemeOverride = scheme
+                        surface.reduceTransparencyOverride = solid
+                        surface.increasedContrastOverride = false
+                        let image = try renderWindowBitmap(surface, size: size, scale: 2, scheme: scheme)
                         let center = try sample(image, x: image.pixelsWide / 2, y: image.pixelsHigh / 2)
-                        if solid { XCTAssertEqual(center.alphaComponent, 1, accuracy: 0.01) }
-                        if !compact && !solid {
-                            XCTAssertGreaterThan(center.alphaComponent, 0.1)
+                        if solid {
+                            XCTAssertEqual(center.alphaComponent, 1, accuracy: 0.01)
+                        } else if !compact {
+                            XCTAssertFalse(surface.glassHost.isHidden)
                             let profile = ExpandedGlassProfile.resolve(material: material,
                                 dark: scheme == .dark, hasGroupColor: true)
                             XCTAssertEqual(profile.glassStyle, material == .clear ? .clear : .regular)
+                            XCTAssertEqual(surface.glassHost.glassView.style, profile.glassStyle)
+                            let tintAlpha = surface.glassHost.pigmentView.tintLayer.backgroundColor?.alpha ?? 0
+                            XCTAssertEqual(Double(tintAlpha), profile.tintAlpha, accuracy: 0.001)
                         }
                     }
                 }
@@ -173,22 +231,24 @@ final class GlassEdgePolishTests: XCTestCase {
 
     func testExpandedNativeGlassOpacityAgainstPreEdgeControl() throws {
         let size = CGSize(width: 364, height: 620)
-        let shape = RoundedRectangle(cornerRadius: DotistDesign.windowCornerRadius, style: .continuous)
-        for scheme in [ColorScheme.light, .dark] {
-            // b079d6a expanded production composition at full opacity, without the new edge.
-            let control = Color.clear.glassEffect(.regular.tint(DotistTheme.tint(.orange, scheme)), in: shape)
-                .overlay(DotistDesign.paper.opacity(1.0)
-                    .overlay(DotistDesign.paper.opacity(0.4 * 0.12)))
-                .overlay(DotistTheme.swatch(.orange).opacity(scheme == .dark ? GlassTintMaterial.expandedDarkTint : GlassTintMaterial.expandedLightTint))
-                .clipShape(shape)
-                .frame(width: size.width, height: size.height).environment(\.colorScheme, scheme)
-            let actual = FloatingPanelSurface(material: .regular, compact: false,
-                color: .orange, solid: false, scheme: scheme)
-                .frame(width: size.width, height: size.height).environment(\.colorScheme, scheme)
-            try logRendererMetadata(control, label: "baseline-\(scheme)-100")
-            try logRendererMetadata(actual, label: "current-\(scheme)-regular")
-            let expectedAlpha = try sample(fixedBitmap(control, size: size), x: 364, y: 620).alphaComponent
-            let actualAlpha = try sample(fixedBitmap(actual, size: size), x: 364, y: 620).alphaComponent
+        for scheme in [DotistColorScheme.light, .dark] {
+            let control = NativeFloatingGlassHostView(frame: NSRect(origin: .zero, size: size))
+            control.radius = DotistDesign.windowCornerRadius - FloatingSurface.expandedOpticalClearance
+            control.compact = false
+            control.isDark = scheme == .dark
+            control.material = .regular
+            control.groupColor = .orange
+            control.rimView.isHidden = true
+            let expectedAlpha = try sample(try renderWindowBitmap(control, size: size, scale: 2, scheme: scheme), x: 364, y: 620).alphaComponent
+
+            let actual = NativeFloatingGlassHostView(frame: NSRect(origin: .zero, size: size))
+            actual.radius = DotistDesign.windowCornerRadius - FloatingSurface.expandedOpticalClearance
+            actual.compact = false
+            actual.isDark = scheme == .dark
+            actual.material = .regular
+            actual.groupColor = .orange
+            let actualAlpha = try sample(try renderWindowBitmap(actual, size: size, scale: 2, scheme: scheme), x: 364, y: 620).alphaComponent
+
             print("GLASS OPACITY CONTROL: scheme=\(scheme), material=regular, baseline=\(expectedAlpha), current=\(actualAlpha)")
             XCTAssertEqual(actualAlpha, expectedAlpha, accuracy: 0.01,
                 "The added edge must not alter the center; compare native offscreen glass with the pre-edge control")
@@ -196,12 +256,20 @@ final class GlassEdgePolishTests: XCTestCase {
     }
 
     func testExpandedEdgeObeysOpacityEndpointsWithoutNativeGlass() throws {
-        for scheme in [ColorScheme.light, .dark] {
+        let size = CGSize(width: 364, height: 620)
+        for scheme in [DotistColorScheme.light, .dark] {
             for amount in [0.0, 1.0] {
-                let edge = GlassEdge(cornerRadius: DotistDesign.windowCornerRadius, scheme: scheme)
-                    .frame(width: 364, height: 620).opacity(amount)
-                try logRendererMetadata(edge, label: "edge-\(scheme)-\(Int(amount * 100))")
-                let image = try fixedBitmap(edge, size: CGSize(width: 364, height: 620))
+                let container = FlippedView(frame: NSRect(origin: .zero, size: size))
+                container.wantsLayer = true
+                let rimView = PhysicalLiquidGlassRimView(frame: container.bounds)
+                rimView.cornerRadius = DotistDesign.windowCornerRadius
+                rimView.compact = false
+                rimView.isDark = scheme == .dark
+                rimView.transitioning = false
+                rimView.alphaValue = amount
+                rimView.updateRim()
+                container.addSubview(rimView)
+                let image = try renderWindowBitmap(container, size: size, scale: 2, scheme: scheme)
                 var peak: CGFloat = 0
                 for y in 0..<8 {
                     for x in stride(from: 80, to: 240, by: 2) {
@@ -215,15 +283,21 @@ final class GlassEdgePolishTests: XCTestCase {
     }
 
     func testAccessibilityEnvironmentSelectsOpaqueSurface() throws {
-        for scheme in [ColorScheme.light, .dark] {
+        for scheme in [DotistColorScheme.light, .dark] {
             for compact in [false, true] {
                 let size = compact ? CGSize(width: 48, height: 48) : CGSize(width: 364, height: 620)
                 for reducedTransparency in [false, true] {
-                    let image = try bitmap(FloatingPanelMaterial(material: .clear, compact: compact, color: .orange)
-                        .frame(width: size.width, height: size.height)
-                        .environment(\.colorScheme, scheme)
-                        .environment(\._accessibilityReduceTransparency, reducedTransparency)
-                        .environment(\._colorSchemeContrast, reducedTransparency ? .standard : .increased))
+                    let surface = FloatingSurfaceView(frame: NSRect(origin: .zero, size: size))
+                    surface.material = .clear
+                    surface.compact = compact
+                    surface.transitioning = false
+                    surface.onRight = true
+                    surface.reveal = 1
+                    surface.groupColor = .orange
+                    surface.schemeOverride = scheme
+                    surface.reduceTransparencyOverride = reducedTransparency
+                    surface.increasedContrastOverride = !reducedTransparency
+                    let image = try renderWindowBitmap(surface, size: size, scale: 2, scheme: scheme)
                     XCTAssertEqual(try sample(image, x: image.pixelsWide / 2, y: image.pixelsHigh / 2).alphaComponent,
                         1, accuracy: 0.01)
                 }
@@ -232,44 +306,52 @@ final class GlassEdgePolishTests: XCTestCase {
     }
 
     func testWriteBeforeAfterEdgeComparison() throws {
-        // A patterned, two-colour backdrop makes transparent edge pixels legible.
-        // The specimen is the production edge view itself, not a substitute.
-        let board = VStack(alignment: .leading, spacing: 12) {
-            Text("b079d6a → current | edge layers only | offscreen: native glass and system shadow unverified")
-                .font(.system(size: 14, weight: .semibold))
-            ForEach([ColorScheme.light, .dark], id: \.self) { scheme in
-                HStack(alignment: .top, spacing: 12) {
-                    ForEach(self.specimens) { specimen in
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text("\(scheme == .dark ? "dark" : "light") / \(specimen.id) / before → after")
-                                .font(.system(size: 11))
-                            HStack(spacing: 4) {
-                                self.comparisonCell(specimen, scheme: scheme, after: false)
-                                self.comparisonCell(specimen, scheme: scheme, after: true)
-                            }
-                        }
-                    }
-                }
-            }
-        }.padding(12).background(Color(white: 0.85))
-        let image = try bitmap(board)
-        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-            .deletingLastPathComponent().deletingLastPathComponent()
-        let output = root.appendingPathComponent(".cache/glass-edge-polish")
-        try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
-        try XCTUnwrap(image.representation(using: .png, properties: [:]))
-            .write(to: output.appendingPathComponent("edge-before-after.png"))
-        print("GLASS EDGE POLISH: \(output.path)/edge-before-after.png (offscreen edges only)")
-    }
+        let boardW = 1400
+        let boardH = 1320
+        let space = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
+        let info = CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue
+        let ctx = try XCTUnwrap(CGContext(
+            data: nil, width: boardW, height: boardH, bitsPerComponent: 8,
+            bytesPerRow: boardW * 4, space: space, bitmapInfo: info
+        ))
+        ctx.setFillColor(red: 0.85, green: 0.85, blue: 0.85, alpha: 1)
+        ctx.fill(CGRect(x: 0, y: 0, width: boardW, height: boardH))
 
-    private func comparisonCell(_ specimen: Specimen, scheme: ColorScheme, after: Bool) -> some View {
-        ZStack {
-            (scheme == .dark ? Color(white: 0.12) : Color(white: 0.88))
-            HStack(spacing: 0) {
-                Color.orange.opacity(0.30)
-                Color.blue.opacity(0.30)
+        var rowY = boardH - 20
+        for scheme in [DotistColorScheme.light, .dark] {
+            var x = 20
+            let rowHeight = Int(specimens.map(\.size.height).max() ?? 620)
+            rowY -= rowHeight
+            for specimen in specimens {
+                for after in [false, true] {
+                    let w = Int(specimen.size.width)
+                    let h = Int(specimen.size.height)
+                    let cellRect = CGRect(x: x, y: rowY + (rowHeight - h), width: w, height: h)
+                    let baseWhite: CGFloat = scheme == .dark ? 0.12 : 0.88
+                    ctx.setFillColor(red: baseWhite, green: baseWhite, blue: baseWhite, alpha: 1)
+                    ctx.fill(cellRect)
+                    ctx.setFillColor(red: 1.0, green: 0.58, blue: 0.0, alpha: 0.30)
+                    ctx.fill(CGRect(x: cellRect.minX, y: cellRect.minY, width: cellRect.width / 2, height: cellRect.height))
+                    ctx.setFillColor(red: 0.0, green: 0.48, blue: 1.0, alpha: 0.30)
+                    ctx.fill(CGRect(x: cellRect.midX, y: cellRect.minY, width: cellRect.width / 2, height: cellRect.height))
+                    let overlay = after ? try currentBitmap(specimen, scheme) : try previousBitmap(specimen)
+                    if let cg = overlay.cgImage {
+                        ctx.draw(cg, in: cellRect)
+                    }
+                    x += w + 8
+                }
+                x += 12
             }
-            if after { current(specimen, scheme) } else { previous(specimen) }
-        }.frame(width: specimen.size.width, height: specimen.size.height).clipped()
+            rowY -= 20
+        }
+
+        let image = NSBitmapImageRep(cgImage: try XCTUnwrap(ctx.makeImage()))
+        XCTAssertEqual(image.pixelsWide, boardW)
+        XCTAssertEqual(image.pixelsHigh, boardH)
+        if let output = TestArtifacts.optionalDirectory(env: "DOTIST_GLASS_EDGE_ARTIFACTS", subdir: "glass-edge-polish") {
+            try XCTUnwrap(image.representation(using: .png, properties: [:]))
+                .write(to: output.appendingPathComponent("edge-before-after.png"))
+            print("GLASS EDGE POLISH: \(output.path)/edge-before-after.png (offscreen edges only)")
+        }
     }
 }

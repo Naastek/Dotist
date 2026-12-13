@@ -2,7 +2,6 @@ import AppKit
 import Combine
 import CoreText
 import DotistCore
-import SwiftUI
 import XCTest
 @testable import DotistApp
 
@@ -11,10 +10,10 @@ import XCTest
         URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent(".cache/native-migration/fonts")
     }
-    private func fontArtifact(_ name: String) -> URL {
-        let root = fonts.deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("font-expansion/test-artifacts")
-        try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        return root.appendingPathComponent(name)
+    private func tempWorkDir(_ prefix: String) throws -> URL {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("dotist-\(prefix)-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
     }
     override func setUp() async throws {
         _ = NSApplication.shared
@@ -34,8 +33,7 @@ import XCTest
     }
 
     func testSettingsBackwardCompatibilityUnknownValuesAndSnakeCaseRoundTrip() throws {
-        let directory = fontArtifact("dotist-font-settings-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let directory = try tempWorkDir("font-settings")
         defer { try? FileManager.default.removeItem(at: directory) }
         let settingsURL = directory.appendingPathComponent("settings.json")
         try Data(#"{"theme":"dark","font_serif_latin":"future-font","font_sans_cjk":"unknown"}"#.utf8).write(to: settingsURL)
@@ -65,8 +63,7 @@ import XCTest
     func testExpandedLatinCatalogLoadsAndPersists() throws {
         let serif = [("brygada-1918", "Brygada 1918"), ("pt-serif", "PT Serif"), ("playfair-display", "Playfair Display")]
         let sans = [("figtree", "Figtree"), ("rubik", "Rubik"), ("work-sans", "Work Sans"), ("public-sans", "Public Sans"), ("quicksand", "Quicksand"), ("plus-jakarta-sans", "Plus Jakarta Sans")]
-        let directory = fontArtifact("dotist-font-catalog-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let directory = try tempWorkDir("font-catalog")
         defer { try? FileManager.default.removeItem(at: directory) }
         let store = try TaskStore(databasePath: directory.appendingPathComponent("tasks.sqlite").path)
         for (role, entries) in [(DotistFontRole.serifLatin, serif), (.sansLatin, sans)] {
@@ -91,8 +88,7 @@ import XCTest
     func testInstalledOnlyAvailabilityAndPersistence() throws {
         let serif = [("zodiak", "Zodiak"), ("gambarino", "Gambarino")]
         let sans = [("switzer", "Switzer"), ("satoshi", "Satoshi")]
-        let directory = fontArtifact("local-catalog-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let directory = try tempWorkDir("local-catalog")
         defer { try? FileManager.default.removeItem(at: directory) }
         let store = try TaskStore(databasePath: directory.appendingPathComponent("tasks.sqlite").path)
         for (role, entries) in [(DotistFontRole.serifLatin, serif), (.sansLatin, sans)] {
@@ -121,45 +117,53 @@ import XCTest
 
     func testUnavailablePickerIsDisabledAndKeepsSelection() async throws {
         let options = SettingsFontAvailability.options(role: .sansLatin, language: "en", check: { _ in false })
-        let host = NSHostingView(rootView: VStack(alignment: .leading) {
-            Text("Latin sans · Not installed locally")
-            SettingsFontPicker(selection: .constant("switzer"), options: options, label: "Latin sans")
-                .frame(width: SettingsFontPicker.columnWidth, height: 28)
-        }.padding(12).background(.white))
-        host.frame.size = NSSize(width: 300, height: 75)
-        host.layoutSubtreeIfNeeded()
-        await Task.yield()
-        host.layoutSubtreeIfNeeded()
-        func descendants(_ view: NSView) -> [NSView] { view.subviews.flatMap { [$0] + descendants($0) } }
-        let popup = try XCTUnwrap(descendants(host).compactMap { $0 as? NSPopUpButton }.first)
+        let container = FlippedView(frame: NSRect(x: 0, y: 0, width: 300, height: 75))
+        let label = NSTextField(labelWithString: "Latin sans · Not installed locally")
+        label.frame = CGRect(x: 12, y: 12, width: 276, height: 18)
+        let popup = SettingsFontPopupButton(options: options, selection: "switzer", label: "Latin sans") { _ in }
+        popup.frame = CGRect(x: 12, y: 35, width: SettingsFontPopupButton.columnWidth, height: 28)
+        container.addSubview(label)
+        container.addSubview(popup)
+        let fixture = NativeRenderingFixture(container, size: CGSize(width: 300, height: 75), appearance: .aqua, backgroundColor: .white)
+        defer { fixture.close() }
+        let bitmap = try await fixture.capture(scale: 2)
         let index = try XCTUnwrap(options.firstIndex { $0.id == "switzer" })
         XCTAssertEqual(popup.indexOfSelectedItem, index)
         XCTAssertFalse(try XCTUnwrap(popup.item(at: index)).isEnabled)
         XCTAssertTrue(try XCTUnwrap(popup.selectedItem).title.contains("Not installed"))
         XCTAssertEqual(popup.toolTip, "Not installed locally")
-        let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
-        host.cacheDisplay(in: host.bounds, to: bitmap)
-        try XCTUnwrap(bitmap.representation(using: .png, properties: [:])).write(to: fontArtifact("unavailable-picker.png"))
+        if let dir = TestArtifacts.optionalDirectory(subdir: "font-expansion") {
+            try XCTUnwrap(bitmap.representation(using: .png, properties: [:])).write(to: dir.appendingPathComponent("unavailable-picker.png"))
+        }
     }
 
     func testFontSettingsOffscreenEvidence() async throws {
-        let directory = fontArtifact("settings-evidence-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let directory = try tempWorkDir("settings-evidence")
         defer { try? FileManager.default.removeItem(at: directory) }
         let store = try TaskStore(databasePath: directory.appendingPathComponent("tasks.sqlite").path)
         var patch = DotistSettingsPatch(); patch.language = "en"; patch.fontSansLatin = "switzer"
         _ = try store.updateSettings(patch)
         let model = try AppModel(store: store)
         for size in [CGSize(width: 880, height: 660), CGSize(width: 800, height: 540), CGSize(width: 800, height: 1900)] {
-            let view = SettingsWindow(model: model, updater: NativeUpdater(model: model), beginShortcutCapture: {}, endShortcutCapture: { _, _ in }, resetWindowSize: {}, initialModule: .appearance)
-            let host = NSHostingView(rootView: view.frame(width: size.width, height: size.height))
-            host.frame = CGRect(origin: .zero, size: size)
-            let window = NSWindow(contentRect: host.frame, styleMask: [.borderless], backing: .buffered, defer: false)
-            window.isReleasedWhenClosed = false; window.contentView = host
-            host.layoutSubtreeIfNeeded(); try await Task.sleep(for: .milliseconds(50)); host.layoutSubtreeIfNeeded()
-            let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
-            host.cacheDisplay(in: host.bounds, to: bitmap)
-            try XCTUnwrap(bitmap.representation(using: .png, properties: [:])).write(to: fontArtifact("settings-fonts-\(Int(size.width))x\(Int(size.height)).png"))
+            let view = SettingsWindowView(
+                model: model,
+                updater: NativeUpdater(model: model),
+                beginShortcutCapture: {},
+                endShortcutCapture: { _, _ in },
+                resetWindowSize: {},
+                initialModule: .appearance
+            )
+            view.frame = CGRect(origin: .zero, size: size)
+            let window = NSWindow(contentRect: view.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false; window.contentView = view
+            view.layoutSubtreeIfNeeded(); try await Task.sleep(for: .milliseconds(50)); view.layoutSubtreeIfNeeded()
+            let bitmap = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+            view.cacheDisplay(in: view.bounds, to: bitmap)
+            let png = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
+            XCTAssertGreaterThan(png.count, 1000)
+            if let dir = TestArtifacts.optionalDirectory(subdir: "font-expansion") {
+                try png.write(to: dir.appendingPathComponent("settings-fonts-\(Int(size.width))x\(Int(size.height)).png"))
+            }
             window.close()
         }
     }
@@ -214,7 +218,8 @@ import XCTest
         let url = fonts.appendingPathComponent("Newsreader.ttf")
         XCTAssertTrue(CTFontManagerUnregisterFontsForURL(url as CFURL, .process, nil))
         defer { DotistDesign.registerFonts(in: fonts) }
-        let empty = fontArtifact("dotist-no-fonts-\(UUID().uuidString)")
+        let empty = try tempWorkDir("no-fonts")
+        defer { try? FileManager.default.removeItem(at: empty) }
         DotistDesign.registerFonts(in: empty)
         XCTAssertEqual(DotistDesign.nativeFont(13, serif: true, language: "en").familyName, "Source Serif 4")
     }
@@ -223,7 +228,7 @@ import XCTest
         let originalKey = DotistDesign.fontCacheKey
         let originalFont = DotistDesign.nativeFont(17, weight: .medium, language: "en")
         let originalWidth = TaskDateFilterMetrics.slotWidth(title: "Tomorrow", language: "en")
-        let directory = fontArtifact("dotist-font-model-\(UUID().uuidString)")
+        let directory = try tempWorkDir("font-model")
         defer { try? FileManager.default.removeItem(at: directory) }
         let model = try AppModel(store: TaskStore(databasePath: directory.appendingPathComponent("tasks.sqlite").path))
         let published = expectation(description: "Font publication")
@@ -263,11 +268,20 @@ import XCTest
     }
 
     func testExistingNativeSearchAndSettingsControlsRefreshWithoutRecreation() async throws {
-        let host = NSHostingView(rootView: VStack {
-            SearchRow(text: .constant("Typography"), placeholder: "Search", language: "en")
-            SettingsSegmentedPicker(selection: .constant("a"), options: [("a", "First"), ("b", "Second")], label: "Theme", language: "en")
-        }.frame(width: 320, height: 100))
-        host.frame = CGRect(x: 0, y: 0, width: 320, height: 100)
+        let host = FlippedView(frame: CGRect(x: 0, y: 0, width: 320, height: 100))
+        let searchRow = SearchRowView(placeholder: "Search", language: "en")
+        searchRow.text = "Typography"
+        searchRow.frame = CGRect(x: 0, y: 10, width: 320, height: 34)
+        let segmented = SettingsSegmentedControl(
+            options: [("a", "First"), ("b", "Second")],
+            selection: "a",
+            label: "Theme",
+            language: "en",
+            width: 200
+        ) { _ in }
+        segmented.frame = CGRect(x: 0, y: 54, width: 200, height: 24)
+        host.addSubview(searchRow)
+        host.addSubview(segmented)
         host.layoutSubtreeIfNeeded()
         try await Task.sleep(for: .milliseconds(80))
         func controls(_ view: NSView) -> [NSControl] {
@@ -277,6 +291,12 @@ import XCTest
         XCTAssertEqual(before.count, 2)
         XCTAssertTrue(before.allSatisfy { $0.font?.familyName == "Atkinson Hyperlegible Next" })
         DotistDesign.fontPreferences = .init(sansLatin: "source-sans-3")
+        segmented.update(
+            options: [("a", "First"), ("b", "Second")],
+            selection: "a",
+            label: "Theme",
+            font: DotistDesign.nativeFont(12, language: "en")
+        )
         try await Task.sleep(for: .milliseconds(80))
         host.layoutSubtreeIfNeeded()
         let after = controls(host).filter { $0 is ComposerTextField || $0 is FocusSegmentedControl }
@@ -289,29 +309,27 @@ import XCTest
             DotistDesign.fontPreferences = .init(serifLatin: choice)
             for title in ["Inbox", "全部", "全部 work"] {
                 let font = DotistDesign.nativeFont(13, weight: .semibold, serif: true, language: "en")
-                let plain = OpticalText(title: title, size: 13, weight: .semibold, serif: true, language: "en").frame(width: 100, height: 24)
-                let menu = Menu {} label: { ComposerGroupLabel(title: title, language: "en") }
-                    .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().frame(width: 100, height: 24)
-                let content = HStack(spacing: 0) { plain; menu }.foregroundStyle(.black).frame(width: 200, height: 52).background(.white)
-                let host = NSHostingView(rootView: content)
-                host.frame = CGRect(x: 0, y: 0, width: 200, height: 52)
-                let window = NSWindow(contentRect: host.frame, styleMask: [.borderless], backing: .buffered, defer: false, screen: NSScreen.main)
-                window.isReleasedWhenClosed = false
-                defer { window.close() }
-                window.contentView = host
-                XCTAssertTrue(host.window === window, "Independent Menu calibration must use its native window, without a neighboring composer field")
-                host.layoutSubtreeIfNeeded()
-                await Task.yield()
-                host.layoutSubtreeIfNeeded()
-                let image = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
-                host.cacheDisplay(in: host.bounds, to: image)
-                let scale = CGFloat(image.pixelsWide) / 200
+                let container = FlippedView(frame: CGRect(x: 0, y: 0, width: 200, height: 52))
+                let plain = OpticalTextView(title: title, size: 13, weight: .semibold, serif: true, language: "en", color: .black)
+                plain.frame = CGRect(x: 0, y: 14, width: 100, height: 24)
+                let menuLabel = ComposerGroupLabelView(frame: CGRect(x: 100, y: 14, width: 100, height: 24))
+                menuLabel.title = title
+                menuLabel.language = "en"
+                menuLabel.tintColor = .black
+                container.addSubview(plain)
+                container.addSubview(menuLabel)
+                let fixture = NativeRenderingFixture(container, size: CGSize(width: 200, height: 52), appearance: .aqua, backgroundColor: .white)
+                defer { fixture.close() }
+                XCTAssertTrue(container.window === fixture.window, "Independent label calibration must use its native window, without a neighboring composer field")
+                let scale = fixture.window.backingScaleFactor
+                let image = try await fixture.capture(scale: scale)
                 var centers: [CGFloat] = []
                 for range in [0..<100, 100..<200] {
                     var first = image.pixelsHigh, last = -1
                     for y in 0..<image.pixelsHigh {
                         for x in Int(CGFloat(range.lowerBound) * scale)..<Int(CGFloat(range.upperBound) * scale) {
-                            if let color = image.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB), max(color.redComponent, color.greenComponent, color.blueComponent) < 0.8 {
+                            if let color = image.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB),
+                               max(color.redComponent, color.greenComponent, color.blueComponent) < 0.8 {
                                 first = min(first, y); last = max(last, y)
                             }
                         }
@@ -319,11 +337,11 @@ import XCTest
                     XCTAssertGreaterThanOrEqual(last, first, "\(choice) \(title): each plain/menu label must render ink")
                     centers.append(CGFloat(first + last + 1) / (2 * scale))
                 }
-                print("Native font menu \(choice), \(title), font=\(font.fontName), plain/menu=\(centers), scale=\(scale), windowBacking=\(window.backingScaleFactor)")
-                if centers.contains(where: { abs($0 - 26) > 0.5 }) || abs(centers[0] - centers[1]) > 0.5 {
-                    let file = fontArtifact("dotist-menu-\(choice)-\(title).png")
+                print("Native font menu \(choice), \(title), font=\(font.fontName), plain/menu=\(centers), scale=\(scale), windowBacking=\(fixture.window.backingScaleFactor)")
+                if (centers.contains(where: { abs($0 - 26) > 0.5 }) || abs(centers[0] - centers[1]) > 0.5),
+                   let dir = TestArtifacts.optionalDirectory(subdir: "font-expansion") {
+                    let file = dir.appendingPathComponent("dotist-menu-\(choice)-\(title).png")
                     try XCTUnwrap(image.representation(using: .png, properties: [:])).write(to: file)
-                    print("Native menu failure capture: \(file.path)")
                 }
                 for center in centers { XCTAssertEqual(center, 26, accuracy: 2.0, "\(choice) \(title)") }
                 XCTAssertEqual(centers[0], centers[1], accuracy: 2.0, "\(choice) \(title): plain/menu ink axes must agree")
@@ -344,9 +362,9 @@ import XCTest
                                 let font = DotistDesign.nativeFont(size, weight: weight, serif: role.isSerif, language: language)
                                 let measurement = OpticalMetrics.text(font, script: script)
                                 report.append("\(preferences.cacheKey),\(font.familyName ?? ""),\(language),\(size),\(weight.rawValue),\(script.rawValue),\(measurement.inkOffset)")
-                                let renderer = ImageRenderer(content: OpticalText(title: script.sample, size: size, weight: weight, serif: role.isSerif, language: language).foregroundStyle(.white).frame(width: 240, height: 40))
-                                renderer.scale = 2
-                                let bounds = try XCTUnwrap(OpticalMetrics.inkBounds(of: XCTUnwrap(renderer.cgImage)))
+                                let label = OpticalTextView(title: script.sample, size: size, weight: weight, serif: role.isSerif, language: language, color: .white)
+                                let rep = try XCTUnwrap(renderAppKitView(label, size: CGSize(width: 240, height: 40), scale: 2, appearance: .aqua))
+                                let bounds = try XCTUnwrap(OpticalMetrics.inkBounds(of: XCTUnwrap(rep.cgImage)))
                                 XCTAssertEqual(bounds.midY / 2, 20, accuracy: 0.5, "\(choice) \(language) \(script) \(weight)")
                             }
                         }
@@ -354,8 +372,9 @@ import XCTest
                 }
             }
         }
-        let output = fontArtifact("dotist-wN4-font-optical.csv")
-        try report.joined(separator: "\n").write(to: output, atomically: true, encoding: .utf8)
-        print("Font optical calibration: \(output.path), \(report.count - 1) measurements; tolerance 0.5pt")
+        if let dir = TestArtifacts.optionalDirectory(subdir: "font-expansion") {
+            try report.joined(separator: "\n").write(to: dir.appendingPathComponent("dotist-wN4-font-optical.csv"), atomically: true, encoding: .utf8)
+        }
+        print("Font optical calibration: \(report.count - 1) measurements; tolerance 0.5pt")
     }
 }

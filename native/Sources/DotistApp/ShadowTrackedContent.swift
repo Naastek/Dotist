@@ -1,24 +1,10 @@
 import AppKit
 import CoreText
 import DotistCore
-import SwiftUI
+import QuartzCore
 
-/// Refresh AppKit's alpha-derived shadow after SwiftUI commits and throughout
-/// its longest surface/frame animation. This view draws no pixels and owns no window.
-struct ShadowTrackedContent<Content: View>: View {
-    @ObservedObject var model: AppModel
-    let content: Content
-    var body: some View {
-        content.background(WindowShadowInvalidation(settings: model.settings))
-    }
-}
-
-struct WindowShadowInvalidation: NSViewRepresentable {
-    var settings: DotistSettings? = nil
-    func makeNSView(context: Context) -> ShadowInvalidationView { ShadowInvalidationView() }
-    func updateNSView(_ view: ShadowInvalidationView, context: Context) { view.refresh() }
-    static func dismantleNSView(_ view: ShadowInvalidationView, coordinator: ()) { view.stop() }
-}
+/// Refresh AppKit's alpha-derived shadow throughout surface/frame animations.
+/// This view draws no pixels and owns no window.
 
 final class ShadowInvalidationView: NSView {
     private var timer: Timer?

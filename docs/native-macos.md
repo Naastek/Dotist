@@ -1,6 +1,6 @@
 # macOS 原生应用
 
-Dotist 的界面、任务服务与 MCP 使用 Swift。SwiftUI 实现任务、日历、看板、甘特、设置、搜索和快速添加；AppKit 管理悬浮窗口、菜单栏、焦点与快捷键。GRDB 管理 SQLite 事务与变更观察。当前应用不再链接 Rust/C ABI、Tauri 或网页运行时。
+Dotist 的界面、任务服务与 MCP 使用 Swift。全部界面（主面板、任务列表、日历、看板、甘特、设置、搜索、快速添加、悬浮气泡与侧边标签）均由纯原生 AppKit + Core Animation 实现，不再依赖 SwiftUI；GRDB 管理 SQLite 事务与变更观察。当前应用不再链接 Rust/C ABI、Tauri、网页运行时或 SwiftUI.framework。
 
 数据库为 ~/Library/Application Support/com.dotist.app/tasks.sqlite，偏好设置为同目录的 settings.json。原生基线直接读取当前 schema v5，不重建任务 ID，不重写已有记录，不提供更早版本的升级链。删除按批次恢复；日期和状态在同一任务服务验证。Android 与 CloudKit 同步没有实现。
 

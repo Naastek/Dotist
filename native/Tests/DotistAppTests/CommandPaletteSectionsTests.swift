@@ -1,5 +1,4 @@
 import AppKit
-import SwiftUI
 import XCTest
 import DotistCore
 @testable import DotistApp
@@ -39,6 +38,7 @@ final class CommandPaletteSectionsTests: XCTestCase {
     }
 
     @MainActor func testPaletteRendersAtItsComputedHeight() async throws {
+        _ = NSApplication.shared
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("dotist-palette-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: directory) }
         let store = try TaskStore(databasePath: directory.appendingPathComponent("tasks.sqlite").path)
@@ -46,25 +46,20 @@ final class CommandPaletteSectionsTests: XCTestCase {
         _ = try store.addTask(title: "整理会议记录")
         _ = try store.addGroup(name: "Palette A")
         let model = try AppModel(store: store)
-        let sections = CommandPaletteSections.build(query: "", tasks: model.ordered(model.tasks), groups: model.groups, viewsTitle: "任务视图")
+        let sections = CommandPaletteSections.build(query: "", tasks: model.ordered(model.tasks), groups: model.visibleGroups, viewsTitle: "任务视图")
         let height = PaletteMetrics.height(sectionCounts: sections.map(\.items.count))
         XCTAssertLessThan(height, PaletteMetrics.maxHeight)
-        let host = NSHostingView(rootView: CommandPalette(model: model, close: {}, reveal: { _ in }, revealGroup: { _ in }, showViews: {})
-            .frame(width: PaletteMetrics.width, height: height)
-            .background(Color.white)
-            .environment(\.colorScheme, .light))
-        host.frame = CGRect(x: 0, y: 0, width: PaletteMetrics.width, height: height)
-        let window = NSWindow(contentRect: host.frame, styleMask: [.borderless], backing: .buffered, defer: false)
-        window.isReleasedWhenClosed = false
-        window.contentView = host
-        window.orderBack(nil)
-        defer { window.close() }
-        host.layoutSubtreeIfNeeded()
-        try await Task.sleep(for: .milliseconds(200))
-        host.layoutSubtreeIfNeeded()
-        guard let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds) else { throw XCTSkip("no bitmap") }
-        host.cacheDisplay(in: host.bounds, to: rep)
-        guard let png = rep.representation(using: .png, properties: [:]) else { throw XCTSkip("no png") }
+        let palette = CommandPaletteView(model: model, close: {}, reveal: { _ in }, revealGroup: { _ in }, showViews: {})
+        let fixture = NativeRenderingFixture(
+            palette,
+            size: CGSize(width: PaletteMetrics.width, height: height),
+            appearance: .aqua,
+            backgroundColor: .white
+        )
+        defer { fixture.close() }
+        let rep = try await fixture.capture(scale: 2)
+        let png = try XCTUnwrap(rep.representation(using: .png, properties: [:]))
+        XCTAssertGreaterThan(png.count, 0)
         if let dir = TestArtifacts.optionalDirectory(subdir: "command-palette") {
             try png.write(to: dir.appendingPathComponent("palette-compact.png"))
         }

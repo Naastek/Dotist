@@ -1,30 +1,70 @@
 import AppKit
 import DotistCore
-import SwiftUI
 import XCTest
 @testable import DotistApp
 
 @MainActor
 final class NativeFloatingGlassTests: XCTestCase {
+    private func descendants<T: NSView>(_ type: T.Type, in root: NSView) -> [T] {
+        ((root as? T).map { [$0] } ?? []) + root.subviews.flatMap { descendants(type, in: $0) }
+    }
+
+    private func capture(_ view: NSView, scale: CGFloat) throws -> NSBitmapImageRep {
+        view.layoutSubtreeIfNeeded()
+        view.displayIfNeeded()
+        let rep = try XCTUnwrap(NSBitmapImageRep(
+            bitmapDataPlanes: nil,
+            pixelsWide: max(1, Int(ceil(view.bounds.width * scale))),
+            pixelsHigh: max(1, Int(ceil(view.bounds.height * scale))),
+            bitsPerSample: 8,
+            samplesPerPixel: 4,
+            hasAlpha: true,
+            isPlanar: false,
+            colorSpaceName: .deviceRGB,
+            bytesPerRow: 0,
+            bitsPerPixel: 0
+        ))
+        rep.size = view.bounds.size
+        rep.bitmapData?.initialize(repeating: 0, count: rep.bytesPerRow * rep.pixelsHigh)
+        view.cacheDisplay(in: view.bounds, to: rep)
+        return rep
+    }
+
     func testPanelReusesSystemGlassAcrossAllThreeForms() async throws {
+        _ = NSApplication.shared
         let size = CGSize(width: 364, height: 440)
-        func surface(_ size: CGSize, material: DotistPanelMaterial, compact: Bool, reveal: CGFloat, transitioning: Bool = false) -> some View {
-            FloatingSurface(material: material, compact: compact, transitioning: transitioning,
-                onRight: true, size: size, reveal: reveal, color: .orange)
-            .frame(width: size.width, height: size.height)
-            .environment(\._accessibilityReduceTransparency, false)
-            .environment(\._colorSchemeContrast, .standard)
-        }
-        let fixture = NativeRenderingFixture(surface(size, material: .regular, compact: false, reveal: 0), size: size)
-        defer { fixture.close() }
+        let window = NSWindow(
+            contentRect: NSRect(origin: .zero, size: size),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        window.isOpaque = false
+        window.backgroundColor = .clear
+        defer { window.close() }
+
+        let surface = FloatingSurfaceView(frame: NSRect(origin: .zero, size: size))
+        surface.material = .regular
+        surface.compact = false
+        surface.transitioning = false
+        surface.onRight = true
+        surface.reveal = 0
+        surface.groupColor = .orange
+        surface.reduceTransparencyOverride = false
+        surface.increasedContrastOverride = false
+        surface.schemeOverride = .light
+        window.contentView = surface
+        surface.syncAll()
 
         func installedGlass() throws -> NSGlassEffectView {
-            let views = fixture.descendants(NSGlassEffectView.self)
+            let views = descendants(NSGlassEffectView.self, in: surface)
             XCTAssertEqual(views.count, 1)
             return try XCTUnwrap(views.first)
         }
 
-        _ = try await fixture.capture(scale: 1)
+        await Task.yield()
+        _ = try capture(surface, scale: 1)
         let glass = try installedGlass()
         XCTAssertEqual(glass.style, .regular)
         XCTAssertNotNil(glass.tintColor)
@@ -44,8 +84,15 @@ final class NativeFloatingGlassTests: XCTestCase {
             (size, .clear, false, 0, false, .clear),
         ]
         for (bounds, material, compact, reveal, transitioning, expectedStyle) in forms {
-            fixture.host.rootView = surface(bounds, material: material, compact: compact, reveal: reveal, transitioning: transitioning)
-            _ = try await fixture.capture(scale: 1)
+            window.setContentSize(bounds)
+            surface.frame = NSRect(origin: .zero, size: bounds)
+            surface.material = material
+            surface.compact = compact
+            surface.reveal = reveal
+            surface.transitioning = transitioning
+            surface.syncAll()
+            await Task.yield()
+            _ = try capture(surface, scale: 1)
             XCTAssertTrue(try installedGlass() === glass)
             XCTAssertEqual(glass.style, expectedStyle)
             XCTAssertEqual(glass.bounds.width, bounds.width - 4, accuracy: 0.5)
@@ -54,14 +101,34 @@ final class NativeFloatingGlassTests: XCTestCase {
     }
 
     func testCalendarKeepsItsOpaquePaperWithoutPanelGlass() async throws {
+        _ = NSApplication.shared
         let model = try AppModel(store: TaskStore(databasePath: ":memory:"))
-        let calendar = RangeCalendar(model: model, start: "2026-11-23", end: "2026-11-23",
-            choose: { _, _ in }, close: {})
-        let fixture = NativeRenderingFixture(calendar, size: CGSize(width: 344, height: 360))
-        defer { fixture.close() }
+        let controller = RangeCalendarViewController(
+            model: model,
+            start: "2026-11-23",
+            end: "2026-11-23",
+            choose: { _, _ in },
+            close: {}
+        )
+        let size = CGSize(width: 344, height: 360)
+        let calendarView = controller.view
+        calendarView.frame = NSRect(origin: .zero, size: size)
 
-        let image = try await fixture.capture(scale: 1)
-        XCTAssertTrue(fixture.descendants(NSGlassEffectView.self).isEmpty)
+        let window = NSWindow(
+            contentRect: NSRect(origin: .zero, size: size),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        window.isOpaque = false
+        window.backgroundColor = .clear
+        window.contentView = calendarView
+        defer { window.close() }
+
+        await Task.yield()
+        let image = try capture(calendarView, scale: 1)
+        XCTAssertTrue(descendants(NSGlassEffectView.self, in: calendarView).isEmpty)
         for x in [4, 340] {
             XCTAssertEqual(try XCTUnwrap(image.colorAt(x: x, y: image.pixelsHigh / 2)).alphaComponent,
                 1, accuracy: 0.01)

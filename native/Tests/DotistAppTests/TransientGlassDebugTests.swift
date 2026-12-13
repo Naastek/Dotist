@@ -1,6 +1,6 @@
+#if DEBUG
 import AppKit
 import DotistCore
-import SwiftUI
 import XCTest
 @testable import DotistApp
 
@@ -66,10 +66,20 @@ final class TransientGlassDebugTests: XCTestCase {
         XCTAssertTrue(first.hasShadow)
     }
 
-    private func bitmap<V: View>(_ view: V) throws -> NSBitmapImageRep {
-        let renderer = ImageRenderer(content: view)
-        renderer.scale = 2
-        return NSBitmapImageRep(cgImage: try XCTUnwrap(renderer.cgImage))
+    private func renderSurface(
+        size: CGSize = CGSize(width: 160, height: 48),
+        scheme: DotistColorScheme,
+        configure: (FloatingSurfaceView) -> Void
+    ) throws -> NSBitmapImageRep {
+        let view = FloatingSurfaceView(frame: CGRect(origin: .zero, size: size))
+        configure(view)
+        view.syncAll()
+        return try XCTUnwrap(renderAppKitView(
+            view,
+            size: size,
+            scale: 2,
+            appearance: scheme == .dark ? .darkAqua : .aqua
+        ))
     }
 
     func testCompactDebugOverridesRespectBothAccessibilityFallbacksAndExpandedSurface() throws {
@@ -78,18 +88,28 @@ final class TransientGlassDebugTests: XCTestCase {
         parameters.tintLayer = .heavy
         parameters.radius = .small
         parameters.hasShadow = false
-        for scheme in [ColorScheme.light, .dark] {
+        for scheme in [DotistColorScheme.light, .dark] {
             for protection in 0...2 {
                 for compact in [false, true] where protection > 0 || !compact {
-                    let surface = FloatingSurface(material: .regular, compact: compact,
-                        transitioning: false, onRight: true, size: CGSize(width: 160, height: 48),
-                        reveal: 0.4, color: .orange)
-                        .frame(width: 160, height: 48)
-                        .environment(\.colorScheme, scheme)
-                        .environment(\._accessibilityReduceTransparency, protection == 1)
-                        .environment(\._colorSchemeContrast, protection == 2 ? .increased : .standard)
-                    let baseline = try bitmap(surface)
-                    let debug = try bitmap(surface.environment(\.glassDebugParameters, parameters))
+                    let configureBase: (FloatingSurfaceView) -> Void = { view in
+                        view.material = .regular
+                        view.compact = compact
+                        view.transitioning = false
+                        view.onRight = true
+                        view.reveal = 0.4
+                        view.groupColor = .orange
+                        view.schemeOverride = scheme
+                        view.reduceTransparencyOverride = protection == 1
+                        view.increasedContrastOverride = protection == 2
+                    }
+                    let baseline = try renderSurface(scheme: scheme) { view in
+                        configureBase(view)
+                        view.debugParameters = nil
+                    }
+                    let debug = try renderSurface(scheme: scheme) { view in
+                        configureBase(view)
+                        view.debugParameters = parameters
+                    }
                     XCTAssertEqual(baseline.pixelsWide, debug.pixelsWide)
                     for y in 0..<baseline.pixelsHigh {
                         for x in 0..<baseline.pixelsWide {
@@ -107,33 +127,59 @@ final class TransientGlassDebugTests: XCTestCase {
     }
 
     func testTintLayerReachesCompactSurfaceAndRequiresGroupColor() throws {
+        let size = CGSize(width: 160, height: 48)
         var parameters = GlassDebugParameters()
         parameters.tint = .none
+
         func render(_ color: DotistGroupColor, _ layer: GlassDebugParameters.TintLayer) throws -> NSBitmapImageRep {
             var options = parameters
             options.tintLayer = layer
-            return try bitmap(FloatingPanelSurface(material: .clear, compact: true,
-                color: color, solid: false, scheme: .light)
-                .frame(width: 160, height: 48).environment(\.glassDebugParameters, options))
+            return try renderSurface(size: size, scheme: .light) { view in
+                view.material = .clear
+                view.compact = true
+                view.transitioning = false
+                view.onRight = true
+                view.reveal = 1
+                view.groupColor = color
+                view.reduceTransparencyOverride = false
+                view.increasedContrastOverride = false
+                view.schemeOverride = .light
+                view.debugParameters = options
+            }
         }
+
         func center(_ image: NSBitmapImageRep) throws -> NSColor {
             try XCTUnwrap(image.colorAt(x: 160, y: 48)?.usingColorSpace(.sRGB))
         }
+
         var defaultOptions = GlassDebugParameters()
         defaultOptions.tintLayer = .none
-        let zero = try center(bitmap(FloatingPanelSurface(material: .clear, compact: true,
-            color: .orange, solid: false, scheme: .light).frame(width: 160, height: 48)
-            .environment(\.glassDebugParameters, defaultOptions)))
+        let zero = try center(renderSurface(size: size, scheme: .light) { view in
+            view.material = .clear
+            view.compact = true
+            view.transitioning = false
+            view.onRight = true
+            view.reveal = 1
+            view.groupColor = .orange
+            view.reduceTransparencyOverride = false
+            view.increasedContrastOverride = false
+            view.schemeOverride = .light
+            view.debugParameters = defaultOptions
+        })
         // The debug default remains the historical regular-glass experiment;
-        // production compact controls now use a lighter tint and noninteractive glass.
-        let legacy = try center(bitmap(Color.clear.frame(width: 160, height: 48)
-            .glassEffect(.regular.tint(DotistTheme.tint(.orange, .light)).interactive(), in: .rect(cornerRadius: 24))))
+        // compare its center pixel against a bare regular tinted NSGlassEffectView.
+        let bareGlass = NSGlassEffectView(frame: CGRect(origin: .zero, size: size))
+        bareGlass.style = .regular
+        bareGlass.tintColor = DotistTheme.tint(.orange, .light)
+        bareGlass.cornerRadius = 24
+        let legacy = try center(try XCTUnwrap(renderAppKitView(bareGlass, size: size, scale: 2, appearance: .aqua)))
         XCTAssertEqual(legacy.alphaComponent, zero.alphaComponent, accuracy: 0.001)
         for (a, b) in [(legacy.redComponent, zero.redComponent),
                        (legacy.greenComponent, zero.greenComponent),
                        (legacy.blueComponent, zero.blueComponent)] {
             XCTAssertEqual(a * legacy.alphaComponent, b * zero.alphaComponent, accuracy: 0.001)
         }
+
         let baseline = try center(render(.orange, .none))
         let tinted = try center(render(.orange, .heavy))
         let differences = [(tinted.redComponent, baseline.redComponent),
@@ -142,6 +188,7 @@ final class TransientGlassDebugTests: XCTestCase {
             abs(tintedChannel * tinted.alphaComponent - baselineChannel * baseline.alphaComponent)
         }
         XCTAssertGreaterThan(try XCTUnwrap(differences.max()), 0.05)
+
         let noColor = try center(render(.none, .none))
         for layer in GlassDebugParameters.TintLayer.allCases {
             let noColorTinted = try center(render(.none, layer))
@@ -154,3 +201,4 @@ final class TransientGlassDebugTests: XCTestCase {
         }
     }
 }
+#endif

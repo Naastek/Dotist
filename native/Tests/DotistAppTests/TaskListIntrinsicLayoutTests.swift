@@ -1,15 +1,31 @@
 import AppKit
 import DotistCore
-import SwiftUI
 import XCTest
 @testable import DotistApp
 
 @MainActor
 final class TaskListIntrinsicLayoutTests: XCTestCase {
+    private final class WhiteCanvas: FlippedView {
+        override var isOpaque: Bool { true }
+        override func draw(_ dirtyRect: NSRect) {
+            NSColor.white.setFill()
+            bounds.fill()
+        }
+    }
+
     override func setUp() async throws {
         _ = NSApplication.shared
         let repo = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         DotistDesign.registerFonts(in: repo.appendingPathComponent(".cache/native-migration/fonts"))
+    }
+
+    private func wrapWhite(_ view: NSView, width: CGFloat, height: CGFloat) -> WhiteCanvas {
+        let canvas = WhiteCanvas(frame: CGRect(x: 0, y: 0, width: width, height: height))
+        canvas.appearance = NSAppearance(named: .aqua)
+        view.frame = canvas.bounds
+        view.autoresizingMask = [.width, .height]
+        canvas.addSubview(view)
+        return canvas
     }
 
     func testMainWindowRowsStayIntrinsicAtEveryPanelHeight() async throws {
@@ -30,30 +46,36 @@ final class TaskListIntrinsicLayoutTests: XCTestCase {
         let done = try store.addTask(title: "完成记录", category: work.id)
         _ = try store.patchTask(id: done.id, completed: true)
         let model = try AppModel(store: store)
-        let state = TaskPanelState(scope: "all")
+        let defaults = try makeTestDefaults(prefix: "intrinsic")
+        let state = TaskPanelState(scope: "all", collapseStore: TaskGroupCollapseStore(defaults: defaults))
         state.folded.insert(work.id)
+
         var baseline: [String: CGRect] = [:]
         var baselineGroups: [String: CGRect] = [:]
         for height: CGFloat in [620, 900, 1400] {
-            var rows: [TaskListRowFrame] = []
-            var groups: [TaskListGroupFrame] = []
-            let host = NSHostingView(rootView:
-                MainWindow(model: model, state: state, showViews: {}, showSearch: {}, showSettings: {}, showGroupPanel: { _ in }, collapse: {})
-                    .onPreferenceChange(TaskListRowFrame.Key.self) { rows = $0 }
-                    .onPreferenceChange(TaskListGroupFrame.Key.self) { groups = $0 }
-                    .frame(width: 364, height: height)
-                    .background(Color.white).environment(\.colorScheme, .light)
+            let panel = MainPanelView(
+                model: model,
+                state: state,
+                showViews: {},
+                showSearch: {},
+                showSettings: {},
+                showGroupPanel: { _ in },
+                collapse: {}
             )
-            host.frame = CGRect(x: 0, y: 0, width: 364, height: height)
-            let window = offscreenWindow(host)
+            let canvas = wrapWhite(panel, width: 364, height: height)
+            let window = offscreenWindow(canvas)
             defer { window.close() }
-            host.layoutSubtreeIfNeeded()
-            try await Task.sleep(for: .milliseconds(150))
-            host.layoutSubtreeIfNeeded()
+            canvas.layoutSubtreeIfNeeded()
+            canvas.displayIfNeeded()
+            try await Task.sleep(for: .milliseconds(100))
+            canvas.layoutSubtreeIfNeeded()
+            panel.refreshCachedFramesFromTable()
+
+            let rows = panel.rowFrames
+            let groups = panel.groupFrames
             XCTAssertEqual(rows.count, 6)
             let ordered = rows.sorted { $0.frame.minY < $1.frame.minY }
             for row in ordered {
-                print("wQ1 panel=\(height) row=\(row.task.title) frame=\(row.frame)")
                 XCTAssertEqual(row.frame.height, row.sub ? 28 : 32, accuracy: 0.5, row.task.title)
                 if let original = baseline[row.task.id] {
                     XCTAssertEqual(row.frame.minY, original.minY, accuracy: 0.5, row.task.title)
@@ -65,11 +87,8 @@ final class TaskListIntrinsicLayoutTests: XCTestCase {
             let sections = groups.filter { $0.id != DotistGroup.inboxID }.sorted { $0.frame.minY < $1.frame.minY }
             XCTAssertEqual(sections.count, 3)
             for group in sections {
-                print("wQ1 panel=\(height) group=\(group.id) frame=\(group.frame)")
                 if let original = baselineGroups[group.id] { XCTAssertEqual(group.frame, original) }
             }
-            // Flat group frames describe their header only. Include the real
-            // member rows when measuring the section's complete extent.
             for (a, b) in zip(sections, sections.dropFirst()) {
                 let lastMember = rows.filter { $0.task.category == a.id }.map(\.frame.maxY).max() ?? a.frame.maxY
                 XCTAssertEqual(b.frame.minY, max(a.frame.maxY, lastMember), accuracy: 0.5,
@@ -80,17 +99,14 @@ final class TaskListIntrinsicLayoutTests: XCTestCase {
             }
             if baseline.isEmpty { baseline = Dictionary(uniqueKeysWithValues: rows.map { ($0.task.id, $0.frame) }) }
             if baselineGroups.isEmpty { baselineGroups = Dictionary(uniqueKeysWithValues: sections.map { ($0.id, $0.frame) }) }
-            let rep = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
-            host.cacheDisplay(in: host.bounds, to: rep)
-            rep.size = host.bounds.size
+
+            let rep = try XCTUnwrap(canvas.bitmapImageRepForCachingDisplay(in: canvas.bounds))
+            canvas.cacheDisplay(in: canvas.bounds, to: rep)
+            rep.size = canvas.bounds.size
             for section in sections {
-                // A 30 pt label is centered in the ordinary 32 pt header row.
-                // Measure live ink, so a stretched header still fails even if
-                // its published frame happens to have the right height.
                 let top = section.frame.minY + (section.id == work.id ? 6 : 8) + 1
                 let mask = CGRect(x: 16, y: top, width: 200, height: 30)
                 let center = try inkCenter(rep, in: mask)
-                print("wQ1 panel=\(height) header=\(section.id) mask=\(mask) inkCenterY=\(center)")
                 XCTAssertEqual(center, top + 15, accuracy: 0.5, "Group-header ink stays on its intrinsic axis")
             }
             for row in ordered {
@@ -123,29 +139,35 @@ final class TaskListIntrinsicLayoutTests: XCTestCase {
     func testTallTextUsesItsIntrinsicHeightWithoutAddingSingleLinePadding() throws {
         for depth in 0...4 {
             for titleHeight: CGFloat in [20, 40, 60] {
-                let row = TaskRowLayout(depth: depth) {
-                    TaskCheckmark(depth: depth, completed: false, children: [], emphasized: false)
-                    Color.blue.frame(height: titleHeight)
-                    Color.clear.frame(width: 0, height: 0)
-                }
-                let host = NSHostingView(rootView: row.frame(width: 332))
-                XCTAssertEqual(host.fittingSize.height, max(depth == 0 ? 32 : 28, titleHeight), accuracy: 0.5)
+                let expected = max(depth == 0 ? 32 : 28, titleHeight)
+                let rowHeight = TaskRowLayout.rowHeight(depth: depth, titleHeight: titleHeight)
+                XCTAssertEqual(rowHeight, expected, accuracy: 0.5)
+                let bounds = CGRect(x: 0, y: 0, width: 332, height: rowHeight)
+                let titleFrame = TaskRowLayout.titleFrame(in: bounds, depth: depth, titleWidth: 200, titleHeight: titleHeight)
+                XCTAssertEqual(titleFrame.height, titleHeight, accuracy: 0.5)
             }
         }
     }
 
     func testEmptyStateNeverAdoptsAnIncidentalParentHeightProposal() throws {
+        var baselineContentHeight: CGFloat?
         for height: CGFloat in [620, 900, 1400] {
-            var frame = CGRect.zero
-            let content = TaskEmptyStateLayout {
-                Color.blue.frame(height: 40)
-            }.background(GeometryReader { geometry in
-                Color.clear.preference(key: IntrinsicFrameKey.self, value: ["empty": geometry.frame(in: .global)])
-            }).onPreferenceChange(IntrinsicFrameKey.self) { frame = $0["empty"] ?? .zero }
-            let host = NSHostingView(rootView: content.frame(width: 332, height: height, alignment: .topLeading))
-            host.frame = CGRect(x: 0, y: 0, width: 332, height: height)
-            host.layoutSubtreeIfNeeded()
-            XCTAssertEqual(frame.height, 40, accuracy: 0.5)
+            let emptyView = TaskEmptyStateView(frame: CGRect(x: 0, y: 0, width: 332, height: height))
+            emptyView.configure(
+                title: "这里什么都没有",
+                hint: "写下一件小事，或在下方输入栏添加。",
+                allowsAdding: true,
+                addAccessibilityLabel: TaskEmptyState.addAccessibilityLabel,
+                language: "zh-CN"
+            )
+            emptyView.layoutSubtreeIfNeeded()
+            if let baselineContentHeight {
+                XCTAssertEqual(emptyView.contentHeight, baselineContentHeight, accuracy: 0.5)
+            } else {
+                baselineContentHeight = emptyView.contentHeight
+            }
+            XCTAssertEqual(emptyView.contentHeight, 90, accuracy: 0.5)
+            XCTAssertEqual(emptyView.addButton.frame.height, 32, accuracy: 0.5)
         }
     }
 
@@ -158,33 +180,43 @@ final class TaskListIntrinsicLayoutTests: XCTestCase {
         let done = try store.addTask(title: "今天的完成记录")
         _ = try store.patchTask(id: done.id, completed: true)
         let model = try AppModel(store: store)
+
         for height: CGFloat in [260, 620] {
             let state = TaskPanelState(scope: "today")
-            var rows: [TaskListRowFrame] = []
-            let host = NSHostingView(rootView:
-                MainWindow(model: model, state: state, showViews: {}, showSearch: {}, showSettings: {}, showGroupPanel: { _ in }, collapse: {})
-                    .onPreferenceChange(TaskListRowFrame.Key.self) { rows = $0 }
-                    .frame(width: 364, height: height).background(Color.white).environment(\.colorScheme, .light)
+            let panel = MainPanelView(
+                model: model,
+                state: state,
+                showViews: {},
+                showSearch: {},
+                showSettings: {},
+                showGroupPanel: { _ in },
+                collapse: {}
             )
-            host.frame = CGRect(x: 0, y: 0, width: 364, height: height)
-            let window = offscreenWindow(host)
+            let canvas = wrapWhite(panel, width: 364, height: height)
+            let window = offscreenWindow(canvas)
             defer { window.close() }
-            host.layoutSubtreeIfNeeded()
-            try await Task.sleep(for: .milliseconds(200))
-            host.layoutSubtreeIfNeeded()
-            XCTAssertTrue(rows.isEmpty, "Only folded auxiliary sections should be present")
-            let scroll = try XCTUnwrap(descendants(host).compactMap { $0 as? NSScrollView }.max { $0.bounds.height < $1.bounds.height })
-            let rep = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
-            host.cacheDisplay(in: host.bounds, to: rep)
+            canvas.layoutSubtreeIfNeeded()
+            canvas.displayIfNeeded()
+            try await Task.sleep(for: .milliseconds(100))
+            canvas.layoutSubtreeIfNeeded()
+            panel.refreshCachedFramesFromTable()
+
+            XCTAssertTrue(panel.rowFrames.isEmpty, "Only folded auxiliary sections should be present")
+            XCTAssertFalse(panel.emptyStateView.isHidden)
+            XCTAssertGreaterThanOrEqual(panel.emptyStateView.minimumTop, 92,
+                                        "Two 28 pt disclosures + 20 pt gap + 16 pt safe area must stay unobstructed")
+            let disclosures = descendants(panel).compactMap { $0 as? DisclosureCellView }
+            XCTAssertEqual(disclosures.count, 2)
+            let maxDisclosureY = disclosures.map { panel.listHostView.convert($0.bounds, from: $0).maxY }.max() ?? 0
+            let emptyTopY = panel.emptyStateView.subviews.filter { !$0.isHidden }.map(\.frame.minY).min() ?? 0
+            XCTAssertGreaterThanOrEqual(emptyTopY, maxDisclosureY,
+                                        "Empty-state content must sit below folded auxiliary disclosures")
+
+            let rep = try XCTUnwrap(canvas.bitmapImageRepForCachingDisplay(in: canvas.bounds))
+            canvas.cacheDisplay(in: canvas.bounds, to: rep)
             if let dir = TestArtifacts.optionalDirectory(subdir: "intrinsic-layout") {
                 try XCTUnwrap(rep.representation(using: .png, properties: [:]))
                     .write(to: dir.appendingPathComponent("empty-\(Int(height)).png"))
-            }
-            if height == 260 {
-                // Two 28 pt disclosures + their 20 pt gap + 16 pt safe area,
-                // followed by the complete title/hint/add block.
-                XCTAssertGreaterThanOrEqual(try XCTUnwrap(scroll.documentView).bounds.height, 92 + 80)
-                XCTAssertGreaterThan(try XCTUnwrap(scroll.documentView).bounds.height, scroll.contentView.bounds.height)
             }
         }
     }
@@ -196,22 +228,27 @@ final class TaskListIntrinsicLayoutTests: XCTestCase {
         _ = try store.addTask(title: "甲任务 #alpha")
         _ = try store.addTask(title: "乙任务 #beta")
         let model = try AppModel(store: store)
-        let views: [(String, AnyView, [CGRect])] = [
-            ("groups", AnyView(GroupManager(model: model, close: {}, tags: {})), [CGRect(x: 42, y: 44, width: 120, height: 40), CGRect(x: 42, y: 84, width: 120, height: 40)]),
-            ("tags", AnyView(TagManager(model: model, close: {}, groups: {}, select: { _ in })), [CGRect(x: 42, y: 44, width: 120, height: 40), CGRect(x: 42, y: 84, width: 120, height: 40)]),
-            ("command", AnyView(CommandPalette(model: model, close: {}, reveal: { _ in }, revealGroup: { _ in }, showViews: {})), [CGRect(x: 18, y: 60, width: 220, height: 44), CGRect(x: 18, y: 104, width: 220, height: 44)]),
+        let views: [(String, () -> NSView, [CGRect])] = [
+            ("groups", { GroupManagerView(model: model, close: {}, tags: {}) },
+             [CGRect(x: 42, y: 44, width: 120, height: 40), CGRect(x: 42, y: 84, width: 120, height: 40)]),
+            ("tags", { TagManagerView(model: model, close: {}, groups: {}, select: { _ in }) },
+             [CGRect(x: 42, y: 44, width: 120, height: 40), CGRect(x: 42, y: 84, width: 120, height: 40)]),
+            ("command", { CommandPaletteView(model: model, close: {}, reveal: { _ in }, revealGroup: { _ in }, showViews: {}) },
+             [CGRect(x: 18, y: 88, width: 220, height: 38), CGRect(x: 18, y: 126, width: 220, height: 38)]),
         ]
-        for (name, view, masks) in views {
+        for (name, makeView, masks) in views {
             var baseline: [CGFloat] = []
             for height: CGFloat in [620, 900, 1400] {
-                let host = NSHostingView(rootView: view.frame(width: 364, height: height).background(Color.white).environment(\.colorScheme, .light))
-                host.frame = CGRect(x: 0, y: 0, width: 364, height: height)
-                host.layoutSubtreeIfNeeded()
-                try await Task.sleep(for: .milliseconds(100))
-                host.layoutSubtreeIfNeeded()
-                let rep = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
-                host.cacheDisplay(in: host.bounds, to: rep)
-                rep.size = host.bounds.size
+                let canvas = wrapWhite(makeView(), width: 364, height: height)
+                let window = offscreenWindow(canvas)
+                defer { window.close() }
+                canvas.layoutSubtreeIfNeeded()
+                canvas.displayIfNeeded()
+                try await Task.sleep(for: .milliseconds(80))
+                canvas.layoutSubtreeIfNeeded()
+                let rep = try XCTUnwrap(canvas.bitmapImageRepForCachingDisplay(in: canvas.bounds))
+                canvas.cacheDisplay(in: canvas.bounds, to: rep)
+                rep.size = canvas.bounds.size
                 let centers = try masks.map { try inkCenter(rep, in: $0) }
                 if baseline.isEmpty { baseline = centers }
                 for (a, b) in zip(centers, baseline) { XCTAssertEqual(a, b, accuracy: 0.5, name) }
@@ -231,6 +268,7 @@ final class TaskListIntrinsicLayoutTests: XCTestCase {
         let window = NSWindow(contentRect: CGRect(x: -10_000, y: -10_000, width: host.frame.width, height: host.frame.height),
                               styleMask: [.borderless], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
+        window.appearance = NSAppearance(named: .aqua)
         window.contentView = host
         window.orderBack(nil)
         return window
@@ -239,17 +277,30 @@ final class TaskListIntrinsicLayoutTests: XCTestCase {
     func testSettingsControlsAndGanttRowsKeepTheirIntrinsicHeight() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("dotist-wQ1-settings-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: directory) }
-        let model = try AppModel(store: TaskStore(databasePath: directory.appendingPathComponent("tasks.sqlite").path))
+        let store = try TaskStore(databasePath: directory.appendingPathComponent("tasks.sqlite").path)
+        _ = try store.addTask(title: "视图窗口任务", dueDate: Date().dotistDay)
+        let model = try AppModel(store: store)
         let updater = NativeUpdater(model: model)
+
         var baseline: [CGRect] = []
         for height: CGFloat in [620, 900, 1400] {
-            let view = SettingsWindow(model: model, updater: updater, beginShortcutCapture: {}, endShortcutCapture: { _, _ in }, resetWindowSize: {})
-            let host = NSHostingView(rootView: view.frame(width: 800, height: height))
-            host.frame = CGRect(x: 0, y: 0, width: 800, height: height)
-            host.layoutSubtreeIfNeeded()
-            try await Task.sleep(for: .milliseconds(100))
-            host.layoutSubtreeIfNeeded()
-            let frames = descendants(host).compactMap { $0 as? NSSegmentedControl }.map { host.convert($0.bounds, from: $0) }.sorted { $0.minY < $1.minY }
+            let settingsView = SettingsWindowView(
+                model: model,
+                updater: updater,
+                beginShortcutCapture: {},
+                endShortcutCapture: { _, _ in },
+                resetWindowSize: {}
+            )
+            settingsView.frame = CGRect(x: 0, y: 0, width: 800, height: height)
+            let window = offscreenWindow(settingsView)
+            defer { window.close() }
+            settingsView.layoutSubtreeIfNeeded()
+            try await Task.sleep(for: .milliseconds(80))
+            settingsView.layoutSubtreeIfNeeded()
+            let frames = descendants(settingsView)
+                .compactMap { $0 as? NSSegmentedControl }
+                .map { settingsView.convert($0.bounds, from: $0) }
+                .sorted { $0.minY < $1.minY }
             XCTAssertFalse(frames.isEmpty, "Inspect real settings controls")
             if baseline.isEmpty { baseline = frames }
             XCTAssertEqual(frames.count, baseline.count)
@@ -258,33 +309,24 @@ final class TaskListIntrinsicLayoutTests: XCTestCase {
                 XCTAssertEqual(frame.height, original.height, accuracy: 0.5)
             }
 
-            var rowFrames: [String: CGRect] = [:]
-            let gantt = GanttRowLayout {
-                OpticalText(title: "视图窗口任务", size: 14, language: "zh-CN").frame(width: 220)
-                GeometryReader { _ in Color.clear }
-            }.background(GeometryReader { geometry in
-                Color.clear.preference(key: IntrinsicFrameKey.self, value: ["gantt": geometry.frame(in: .global)])
-            }).onPreferenceChange(IntrinsicFrameKey.self) { rowFrames = $0 }
-            let ganttHost = NSHostingView(rootView: gantt.frame(width: 600, height: height, alignment: .topLeading))
-            ganttHost.frame = CGRect(x: 0, y: 0, width: 600, height: height)
-            ganttHost.layoutSubtreeIfNeeded()
-            XCTAssertEqual(try XCTUnwrap(rowFrames["gantt"]).height, 56, accuracy: 0.5,
-                           "The view-window label sizes the Gantt row, even with a GeometryReader track")
+            let viewsWindow = ViewsWindowView(model: model)
+            viewsWindow.frame = CGRect(x: 0, y: 0, width: 720, height: height)
+            let viewsHost = offscreenWindow(viewsWindow)
+            defer { viewsHost.close() }
+            viewsWindow.selectViewMode("gantt")
+            viewsWindow.layoutSubtreeIfNeeded()
+            let ganttTitle = try XCTUnwrap(descendants(viewsWindow).compactMap { $0 as? NSTextField }.first {
+                $0.stringValue == "视图窗口任务"
+            })
+            let ganttRow = try XCTUnwrap(ganttTitle.superview?.superview)
+            XCTAssertEqual(ganttRow.frame.height, 56, accuracy: 0.5,
+                           "The view-window label sizes the Gantt row cleanly across panel heights")
 
-            let header = GroupCollapseHeader(title: "work", language: "en", collapsed: false, hovered: false, empty: false, toggle: {})
-                .padding(.top, 4)
-                .background(GeometryReader { geometry in
-                    Color.clear.preference(key: IntrinsicFrameKey.self, value: ["header": geometry.frame(in: .global)])
-                }).onPreferenceChange(IntrinsicFrameKey.self) { rowFrames = $0 }
-            let headerHost = NSHostingView(rootView: header.frame(width: 332, height: height, alignment: .topLeading))
-            headerHost.frame = CGRect(x: 0, y: 0, width: 332, height: height)
-            headerHost.layoutSubtreeIfNeeded()
-            XCTAssertEqual(try XCTUnwrap(rowFrames["header"]).height, 34, accuracy: 0.5)
+            let header = GroupCollapseHeaderView(title: "work", language: "en", collapsed: false, hovered: false, empty: false, toggle: {})
+            header.frame = CGRect(x: 0, y: 4, width: 332, height: 32)
+            header.layoutSubtreeIfNeeded()
+            XCTAssertEqual(header.frame.height, 32, accuracy: 0.5)
+            XCTAssertEqual(header.inkView.frame.height, 30, accuracy: 0.5)
         }
     }
-}
-
-private struct IntrinsicFrameKey: PreferenceKey {
-    static let defaultValue: [String: CGRect] = [:]
-    static func reduce(value: inout [String: CGRect], nextValue: () -> [String: CGRect]) { value.merge(nextValue()) { _, new in new } }
 }

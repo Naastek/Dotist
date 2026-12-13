@@ -1,7 +1,6 @@
 import AppKit
 import QuartzCore
 import DotistCore
-import SwiftUI
 import XCTest
 @testable import DotistApp
 
@@ -190,7 +189,7 @@ final class SideTabGeometryTests: XCTestCase {
 final class SideTabLabelRenderingTests: XCTestCase {
     func testCompleteTabTreeRendersNamesAndSixPointGapsInBothAppearances() throws {
         let names = ["工作計畫", "Work projects", "Projets de travail"]
-        for scheme in [ColorScheme.light, .dark] {
+        for scheme in [DotistColorScheme.light, .dark] {
             for inward in [false, true] {
                 let expanded = try XCTUnwrap(SideTabsSnapshot.render(names: names, language: "fr", scheme: scheme,
                     inward: inward, expanded: true))
@@ -264,30 +263,41 @@ final class SideTabLabelRenderingTests: XCTestCase {
         return count
     }
 
-    private func clearedBitmap(_ source: CGImage) throws -> NSBitmapImageRep {
-        let bitmap = try XCTUnwrap(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: source.width, pixelsHigh: source.height,
-            bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
-            colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
-        try XCTUnwrap(bitmap.bitmapData).initialize(repeating: 0, count: bitmap.bytesPerRow * bitmap.pixelsHigh)
-        let graphics = try XCTUnwrap(NSGraphicsContext(bitmapImageRep: bitmap))
-        graphics.cgContext.setBlendMode(.copy)
-        graphics.cgContext.draw(source, in: CGRect(x: 0, y: 0, width: source.width, height: source.height))
-        graphics.flushGraphics()
-        return bitmap
-    }
-
-    private func renderToClearedBitmap<Content: View>(_ renderer: ImageRenderer<Content>, size: CGSize) throws -> NSBitmapImageRep {
-        let bitmap = try XCTUnwrap(NSBitmapImageRep(bitmapDataPlanes: nil,
-            pixelsWide: Int(size.width), pixelsHigh: Int(size.height), bitsPerSample: 8,
-            samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
-        try XCTUnwrap(bitmap.bitmapData).initialize(repeating: 0, count: bitmap.bytesPerRow * bitmap.pixelsHigh)
-        let graphics = try XCTUnwrap(NSGraphicsContext(bitmapImageRep: bitmap))
-        renderer.render { measured, draw in
-            XCTAssertEqual(measured, size)
-            draw(graphics.cgContext)
-        }
-        graphics.flushGraphics()
-        return bitmap
+    private func captureWindow(_ view: NSView, size: CGSize, scale: CGFloat) async throws -> (NSBitmapImageRep, Bool) {
+        _ = NSApplication.shared
+        view.frame = CGRect(origin: .zero, size: size)
+        let window = NSWindow(
+            contentRect: CGRect(origin: .zero, size: size),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        window.isOpaque = false
+        window.backgroundColor = .clear
+        window.appearance = NSAppearance(named: .aqua)
+        window.contentView = view
+        defer { window.close() }
+        view.layoutSubtreeIfNeeded()
+        await Task.yield()
+        view.layoutSubtreeIfNeeded()
+        view.displayIfNeeded()
+        let rep = try XCTUnwrap(NSBitmapImageRep(
+            bitmapDataPlanes: nil,
+            pixelsWide: max(1, Int(ceil(size.width * scale))),
+            pixelsHigh: max(1, Int(ceil(size.height * scale))),
+            bitsPerSample: 8,
+            samplesPerPixel: 4,
+            hasAlpha: true,
+            isPlanar: false,
+            colorSpaceName: .deviceRGB,
+            bytesPerRow: 0,
+            bitsPerPixel: 0
+        ))
+        rep.size = size
+        try XCTUnwrap(rep.bitmapData).initialize(repeating: 0, count: rep.bytesPerRow * rep.pixelsHigh)
+        view.cacheDisplay(in: view.bounds, to: rep)
+        return (rep, window.isVisible)
     }
 
     func testExpandedNamesRenderAndCollapsedNamesAreFullyTransparent() async throws {
@@ -298,35 +308,41 @@ final class SideTabLabelRenderingTests: XCTestCase {
                 text.size(withAttributes: [.font: DotistDesign.nativeFont(13, weight: .semibold, serif: true, language: language)]).width))
             for inward in [false, true] {
                 for expanded in [false, true] {
-                    let label = SideTabLabel(name: name, language: language, selected: true, hovered: false,
-                        right: inward, width: expanded ? fullWidth : 10, fullWidth: fullWidth, textOpacity: expanded ? 1 : 0)
-                    let renderer = ImageRenderer(content: label.environment(\.colorScheme, .light))
-                    renderer.scale = 1
-                    renderer.proposedSize = ProposedViewSize(width: expanded ? fullWidth : 10, height: SideTabGeometry.height)
-                    // Preserve the OLD default-proposal/default-scale shortcut
-                    // independently, so host diagnostics can still reproduce it.
-                    let legacyRenderer = ImageRenderer(content: label.environment(\.colorScheme, .light))
-                    let source = try XCTUnwrap(legacyRenderer.cgImage)
-                    let legacy = NSBitmapImageRep(cgImage: source)
-                    let sourceCopy = try clearedBitmap(source)
-                    let bitmap = try renderToClearedBitmap(renderer, size: CGSize(width: expanded ? fullWidth : 10, height: SideTabGeometry.height))
-                    var copiedPixels = 0
-                    for y in 0..<sourceCopy.pixelsHigh { for x in 0..<sourceCopy.pixelsWide {
-                        if (sourceCopy.colorAt(x: x, y: y)?.alphaComponent ?? 0) > 0.2 { copiedPixels += 1 }
-                    }}
-                    var legacyPixels = 0
-                    for y in 0..<legacy.pixelsHigh { for x in 0..<legacy.pixelsWide {
-                        if (legacy.colorAt(x: x, y: y)?.alphaComponent ?? 0) > 0.2 { legacyPixels += 1 }
-                    }}
-                    if !expanded && legacyPixels > 0 {
-                        let directory = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-                            .deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent(".cache/feedback-host-audit/current")
-                        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-                        try XCTUnwrap(legacy.representation(using: .png, properties: [:])).write(to: directory.appendingPathComponent("legacy-transparent-\(language)-\(inward).png"))
-                        try XCTUnwrap(sourceCopy.representation(using: .png, properties: [:])).write(to: directory.appendingPathComponent("cgimage-copy-transparent-\(language)-\(inward).png"))
-                        try XCTUnwrap(bitmap.representation(using: .png, properties: [:])).write(to: directory.appendingPathComponent("direct-render-transparent-\(language)-\(inward).png"))
+                    let width = expanded ? fullWidth : 10
+                    let size = CGSize(width: width, height: SideTabGeometry.height)
+
+                    func makeLabelItem() -> SideTabItemView {
+                        let item = SideTabItemView(id: "label-test")
+                        item.frame = CGRect(origin: .zero, size: size)
+                        let row = SideTabLayout(
+                            id: "label-test",
+                            groupID: nil,
+                            name: name,
+                            rect: CGRect(origin: .zero, size: size),
+                            fullWidth: fullWidth,
+                            dragged: false,
+                            opacity: 1,
+                            interactive: true
+                        )
+                        // opacity: 0 isolates label foreground ink from the tab background.
+                        item.configure(
+                            row: row,
+                            language: language,
+                            color: .none,
+                            selected: true,
+                            hovered: false,
+                            dropTarget: false,
+                            inwardProgress: inward && expanded ? 1 : 0,
+                            textOpacity: expanded ? 1 : 0,
+                            opacity: 0,
+                            reduceTransparency: false,
+                            contrast: .standard,
+                            appearance: NSAppearance(named: .aqua)
+                        )
+                        return item
                     }
-                    print("COLLAPSED RASTER language=\(language), inward=\(inward), expanded=\(expanded), source=\(source.width)x\(source.height), sourceAlpha=\(source.alphaInfo.rawValue), legacyScale=\(legacyRenderer.scale), legacyPixels=\(legacyPixels), cgImageCopyPixels=\(copiedPixels), directRenderDestinationInitialized=true")
+
+                    let bitmap = try XCTUnwrap(renderAppKitView(makeLabelItem(), size: size, scale: 1, appearance: .aqua))
                     var foregroundPixels = 0
                     for y in 0..<bitmap.pixelsHigh {
                         for x in 0..<bitmap.pixelsWide {
@@ -338,24 +354,28 @@ final class SideTabLabelRenderingTests: XCTestCase {
                     } else {
                         XCTAssertEqual(foregroundPixels, 0, "Narrow edges must contain no letters or ellipsis")
                     }
-                    // Independent native rendering of the SAME label verifies
+
+                    // Independent window-hosted capture of the SAME SideTabItemView verifies
                     // that opacity/clipping does not leave actual foreground.
-                    let fixture = NativeRenderingFixture(label.environment(\.colorScheme, .light), size: CGSize(width: expanded ? fullWidth : 10, height: SideTabGeometry.height))
-                    fixture.window.isOpaque = false; fixture.window.backgroundColor = .clear
-                    let native = try await fixture.capture(scale: fixture.window.backingScaleFactor)
+                    let (native, isVisible) = try await captureWindow(
+                        makeLabelItem(),
+                        size: size,
+                        scale: NSScreen.main?.backingScaleFactor ?? 2
+                    )
                     var nativePixels = 0
-                    for y in 0..<native.pixelsHigh { for x in 0..<native.pixelsWide {
-                        if (native.colorAt(x: x, y: y)?.alphaComponent ?? 0) > 0.2 { nativePixels += 1 }
-                    }}
+                    for y in 0..<native.pixelsHigh {
+                        for x in 0..<native.pixelsWide {
+                            if (native.colorAt(x: x, y: y)?.alphaComponent ?? 0) > 0.2 { nativePixels += 1 }
+                        }
+                    }
                     if expanded {
                         XCTAssertGreaterThan(nativePixels, 10, "Native capture must actually draw visible expanded labels")
                     } else {
                         XCTAssertEqual(nativePixels, 0, "Native collapsed foreground must be absent too")
-                        XCTAssertEqual(nativePixels, foregroundPixels, "Cleared direct rendering and the native view must agree")
+                        XCTAssertEqual(nativePixels, foregroundPixels, "Offscreen rendering and window-hosted capture must agree")
                     }
-                    print("LABEL NATIVE \(language), inward=\(inward), expanded=\(expanded), alphaPixels=\(nativePixels), canonicalPixels=\(foregroundPixels), legacyPixels=\(legacyPixels), windowVisible=\(fixture.window.isVisible)")
-                    XCTAssertFalse(fixture.window.isVisible)
-                    fixture.close()
+                    print("LABEL NATIVE \(language), inward=\(inward), expanded=\(expanded), alphaPixels=\(nativePixels), canonicalPixels=\(foregroundPixels), windowVisible=\(isVisible)")
+                    XCTAssertFalse(isVisible)
                 }
             }
         }
@@ -378,10 +398,14 @@ final class SideTabWindowSynchronizationTests: XCTestCase {
     }
 
     private func hitTarget(in content: NSView, atWindowPoint point: CGPoint) -> NSView? {
-        // hitTest takes its receiver's superview coordinates. NSHostingView is
+        // hitTest takes its receiver's superview coordinates. SideTabsCanvasView is
         // flipped: converting into content coordinates first mirrors the tab index.
         let parentPoint = content.superview?.convert(point, from: nil) ?? point
         return content.hitTest(parentPoint)
+    }
+
+    private func tabItem(from hitView: NSView?) -> SideTabItemView? {
+        (hitView as? SideTabItemView) ?? (hitView?.superview as? SideTabItemView)
     }
 
     func testNativeTabHitTestingMatchesScreenFramesOffscreen() async throws {
@@ -410,8 +434,8 @@ final class SideTabWindowSynchronizationTests: XCTestCase {
         for index in 0...before.count {
             let frame = SideTabGeometry.frame(panel: parent.frame, index: index, width: 10, inward: inward)
             let point = CGPoint(x: frame.midX, y: frame.midY)
-            let target = try XCTUnwrap(hitTarget(in: content, atWindowPoint: child.convertPoint(fromScreen: point)))
-            XCTAssertEqual(String(describing: type(of: target)), "PointerView")
+            let rawTarget = try XCTUnwrap(hitTarget(in: content, atWindowPoint: child.convertPoint(fromScreen: point)))
+            let target = try XCTUnwrap(tabItem(from: rawTarget))
             let actual = child.convertToScreen(target.convert(target.bounds, to: nil))
             XCTAssertEqual(actual.midY, frame.midY, accuracy: 0.001, "Tab \(index) must hit its own capture view")
         }
@@ -450,8 +474,8 @@ final class SideTabWindowSynchronizationTests: XCTestCase {
         }
         content.layoutSubtreeIfNeeded()
         XCTAssertGreaterThan(child.frame.width, collapsed.width)
-        let capture = try XCTUnwrap(hitTarget(in: content, atWindowPoint: child.convertPoint(fromScreen: mouse)))
-        XCTAssertEqual(String(describing: type(of: capture)), "PointerView")
+        let rawCapture = try XCTUnwrap(hitTarget(in: content, atWindowPoint: child.convertPoint(fromScreen: mouse)))
+        let capture = try XCTUnwrap(tabItem(from: rawCapture))
         let actual = child.convertToScreen(capture.convert(capture.bounds, to: nil))
         let text = model.text("全部") as NSString
         let fullWidth = SideTabGeometry.expandedWidth(textWidth: max(
@@ -505,8 +529,8 @@ final class SideTabWindowSynchronizationTests: XCTestCase {
         try await Task.sleep(for: .milliseconds(60))
         let content = try XCTUnwrap(child.contentView)
         content.layoutSubtreeIfNeeded()
-        let target = try XCTUnwrap(hitTarget(in: content, atWindowPoint: child.convertPoint(fromScreen: start)))
-        XCTAssertEqual(String(describing: type(of: target)), "PointerView", "The native capture view must receive tab clicks")
+        let rawTarget = try XCTUnwrap(hitTarget(in: content, atWindowPoint: child.convertPoint(fromScreen: start)))
+        let target = try XCTUnwrap(tabItem(from: rawTarget), "The native tab item view must receive tab clicks")
         XCTAssertTrue(child.convertToScreen(target.convert(target.bounds, to: nil)).contains(start),
                       "The capture view must contain the requested screen point")
         func event(_ type: NSEvent.EventType, _ point: CGPoint) throws -> NSEvent {
@@ -548,8 +572,8 @@ final class SideTabWindowSynchronizationTests: XCTestCase {
             controller.synchronize(mouse: point)
             try await Task.sleep(for: .milliseconds(60))
             content.layoutSubtreeIfNeeded()
-            let capture = try XCTUnwrap(hitTarget(in: content, atWindowPoint: child.convertPoint(fromScreen: point)))
-            XCTAssertEqual(String(describing: type(of: capture)), "PointerView")
+            let rawCapture = try XCTUnwrap(hitTarget(in: content, atWindowPoint: child.convertPoint(fromScreen: point)))
+            let capture = try XCTUnwrap(tabItem(from: rawCapture))
             XCTAssertTrue(child.convertToScreen(capture.convert(capture.bounds, to: nil)).contains(point))
             state.groupID = index == 0 ? after[0] : nil
             capture.mouseDown(with: try event(.leftMouseDown, point))
@@ -562,7 +586,8 @@ final class SideTabWindowSynchronizationTests: XCTestCase {
         let allPoint = CGPoint(x: allFrame.midX, y: allFrame.midY)
         controller.synchronize(mouse: allPoint)
         content.layoutSubtreeIfNeeded()
-        let allCapture = try XCTUnwrap(hitTarget(in: content, atWindowPoint: child.convertPoint(fromScreen: allPoint)))
+        let rawAllCapture = try XCTUnwrap(hitTarget(in: content, atWindowPoint: child.convertPoint(fromScreen: allPoint)))
+        let allCapture = try XCTUnwrap(tabItem(from: rawAllCapture))
         state.groupID = after[0]
         allCapture.mouseDown(with: try event(.leftMouseDown, allPoint))
         let allEnd = CGPoint(x: allPoint.x, y: allPoint.y - SideTabGeometry.stride)
@@ -613,7 +638,7 @@ final class SideTabWindowSynchronizationTests: XCTestCase {
         let ear = SideTabGeometry.frame(panel: parent.frame, index: 0, width: 10, inward: true, visibleMinX: area.minX)
         let mouse = CGPoint(x: ear.midX, y: ear.midY)
         let restingCapture = try XCTUnwrap(hitTarget(in: content, atWindowPoint: child.convertPoint(fromScreen: mouse)))
-        XCTAssertEqual(String(describing: type(of: restingCapture)), "PointerView")
+        XCTAssertNotNil(tabItem(from: restingCapture))
         let gap = CGPoint(x: mouse.x, y: ear.minY - 3)
         let rim = try XCTUnwrap(parent.contentView?.layer?.mask as? CAShapeLayer)
         let cutout = try XCTUnwrap(rim.path)

@@ -1,6 +1,5 @@
 import AppKit
 import DotistCore
-import SwiftUI
 import XCTest
 @testable import DotistApp
 
@@ -22,9 +21,17 @@ final class BubbleClickTransitionTests: XCTestCase {
         let motion = PanelMotion(model: model, panel: panel, size: panel.frame.size, title: { "" }, environment: environment)
         defer { motion.stop(); panel.close() }
         let state = TaskPanelState()
-        let host = DotistHostingView(rootView: FloatingPanelView(model: model, motion: motion, colorState: state,
-            title: "", remaining: 0, total: 0, groupName: nil, contextMenu: { _, _ in }, content: Color.clear))
-        host.sizingOptions = []
+        let host = FloatingPanelHostView(
+            model: model,
+            motion: motion,
+            colorState: state,
+            title: { "" },
+            groupName: nil,
+            contextMenu: { _, _ in },
+            content: NSView()
+        )
+        host.frame = NSRect(origin: .zero, size: panel.frame.size)
+        host.autoresizingMask = [.width, .height]
         panel.contentView = host
         motion.toggleBubble(in: input.area, animated: false)
         host.layoutSubtreeIfNeeded()
@@ -73,10 +80,20 @@ final class BubbleClickTransitionTests: XCTestCase {
                 let motion = PanelMotion(model: model, panel: panel, size: panel.frame.size, title: { "" }, environment: input.environment)
                 defer { motion.stop(); panel.close() }
                 let state = TaskPanelState()
-                let host = DotistHostingView(rootView: FloatingPanelView(model: model, motion: motion, colorState: state,
-                    title: "", remaining: 0, total: 0, groupName: nil, contextMenu: { _, _ in }, content: Color.clear)
-                    .environment(\._accessibilityReduceMotion, reduceMotion))
-                host.sizingOptions = []
+                let savedMotionOverride = LayoutMotionInputs.testOverride
+                LayoutMotionInputs.testOverride = .init(now: { ProcessInfo.processInfo.systemUptime }, reduceMotion: reduceMotion)
+                defer { LayoutMotionInputs.testOverride = savedMotionOverride }
+                let host = FloatingPanelHostView(
+                    model: model,
+                    motion: motion,
+                    colorState: state,
+                    title: { "" },
+                    groupName: nil,
+                    contextMenu: { _, _ in },
+                    content: NSView()
+                )
+                host.frame = NSRect(origin: .zero, size: panel.frame.size)
+                host.autoresizingMask = [.width, .height]
                 panel.contentView = host
                 host.layoutSubtreeIfNeeded()
                 motion.toggleBubble(in: input.area, animated: false)

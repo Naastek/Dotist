@@ -1,7 +1,7 @@
 import AppKit
 import CoreText
 import DotistCore
-import SwiftUI
+import QuartzCore
 
 /// The observed whole-rect animator produced integer frames with reversing
 /// edges. Align edges at one shared progress before deriving the rect, keeping

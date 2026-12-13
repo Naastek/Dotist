@@ -1,6 +1,5 @@
 import AppKit
 import Combine
-import SwiftUI
 import XCTest
 @testable import DotistApp
 
@@ -11,6 +10,16 @@ final class SettingsMotionTests: XCTestCase {
             DispatchQueue.main.async { continuation.resume() }
         }
     }
+
+    private func descendants<T: NSView>(of type: T.Type, in root: NSView) -> [T] {
+        var result: [T] = []
+        if let match = root as? T { result.append(match) }
+        for subview in root.subviews {
+            result.append(contentsOf: descendants(of: type, in: subview))
+        }
+        return result
+    }
+
     /// A cancellation-insensitive suspended clock proves generation checks, not
     /// merely Task.sleep's cooperative cancellation, prevent stale feedback.
     private final class Sleeper {
@@ -39,6 +48,7 @@ final class SettingsMotionTests: XCTestCase {
             return [first.returned]
         }
     }
+
     func testSearchWaitsForActualTargetLayoutAndReduceMotionKeepsResult() async {
         let sleeper = Sleeper()
         let feedback = SettingsSearchFeedback(sleep: { await sleeper.wait($0) })
@@ -48,8 +58,8 @@ final class SettingsMotionTests: XCTestCase {
         feedback.select("appearance.字体")
         feedback.layoutReady(["general.语言"]) { _, _ in XCTFail("Wrong module is not ready") }
         XCTAssertNil(feedback.emphasized)
-        feedback.layoutReady(["appearance.字体"]) { target, animation in
-            XCTAssertNil(animation); located.append(target)
+        feedback.layoutReady(["appearance.字体"]) { target, duration in
+            XCTAssertNil(duration); located.append(target)
         }
         feedback.layoutReady(["appearance.字体"]) { _, _ in XCTFail("Must not scroll twice") }
         XCTAssertEqual(located, ["appearance.字体"])
@@ -63,13 +73,14 @@ final class SettingsMotionTests: XCTestCase {
         XCTAssertNil(feedback.emphasized)
         withExtendedLifetime(observation) {}
     }
+
     func testRapidSearchAndCancellationCannotResurrectOrEraseNewFeedback() async {
         for reason in ["query edit", "clear", "navigation", "close"] {
             let sleeper = Sleeper()
             let feedback = SettingsSearchFeedback(sleep: { await sleeper.wait($0) })
             let oldSleeping = sleeper.expectNextWait()
             feedback.select("old")
-            feedback.layoutReady(["old"]) { _, animation in XCTAssertNotNil(animation) }
+            feedback.layoutReady(["old"]) { _, duration in XCTAssertNotNil(duration) }
             await fulfillment(of: [oldSleeping], timeout: 2)
             feedback.cancel()
             feedback.layoutReady(["old"]) { _, _ in XCTFail(reason) }
@@ -85,11 +96,12 @@ final class SettingsMotionTests: XCTestCase {
             XCTAssertNil(feedback.emphasized)
         }
     }
+
     func testWindowCloseCancelsOnlyItsOwnHost() {
         _ = NSApplication.shared
         let feedback = SettingsSearchFeedback()
         feedback.select("target")
-        let view = SettingsWindowLifetime.LifetimeView { feedback.cancel() }
+        let view = SettingsWindowLifetimeView { feedback.cancel() }
         let own = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 100, height: 100), styleMask: [.borderless], backing: .buffered, defer: false)
         let other = NSWindow(contentRect: own.frame, styleMask: [.borderless], backing: .buffered, defer: false)
         own.isReleasedWhenClosed = false; other.isReleasedWhenClosed = false
@@ -99,6 +111,7 @@ final class SettingsMotionTests: XCTestCase {
         own.close()
         XCTAssertNil(feedback.request)
     }
+
     func testPreviewUsesLiveTracksAndStopsOnCompletionCancellationAndReduceMotion() {
         var now = 10.0
         let playback = SettingsPreviewPlayback(time: { now })
@@ -123,33 +136,50 @@ final class SettingsMotionTests: XCTestCase {
         XCTAssertFalse(playback.isPlaying); XCTAssertEqual(playback.values, [1, 1, 1])
         XCTAssertGreaterThan(stops, starts)
     }
+
     func testPreviewNativeRemovalAndWindowCloseStopPlayback() async throws {
         _ = NSApplication.shared
         for removal in [true, false] {
             let playback = SettingsPreviewPlayback(time: { 10 })
-            let host = NSHostingView(rootView: AnyView(SettingsSideTabPreview(language: "en", text: { $0 }, playback: playback).frame(width: 500)))
-            host.frame.size = host.fittingSize
-            let window = NSWindow(contentRect: host.frame, styleMask: [.borderless], backing: .buffered, defer: false)
-            window.isReleasedWhenClosed = false; window.contentView = host
-            host.layoutSubtreeIfNeeded(); await Task.yield()
+            let preview = SettingsSideTabPreviewView(language: "en", text: { $0 }, playback: playback)
+            let height = preview.layoutToWidth(500)
+            let container = FlippedView(frame: CGRect(x: 0, y: 0, width: 500, height: height))
+            container.addSubview(preview)
+            let window = NSWindow(contentRect: container.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.contentView = container
+            container.layoutSubtreeIfNeeded()
+            await Task.yield()
             playback.play(reduceMotion: false)
             XCTAssertTrue(playback.isPlaying)
             if removal {
-                host.rootView = AnyView(Text("Other module"))
-                host.layoutSubtreeIfNeeded()
-            } else { window.close() }
+                preview.removeFromSuperview()
+                container.layoutSubtreeIfNeeded()
+            } else {
+                window.close()
+            }
             await drainMainQueue()
             XCTAssertFalse(playback.isPlaying, removal ? "Leaving module" : "Closing retained window")
             XCTAssertEqual(playback.values, [1, 1, 1])
             window.close()
         }
     }
+
     func testReducedMotionDisablesEverySettingsTransition() {
-        let policy = SettingsMotion(reduceMotion: true)
-        XCTAssertNil(policy.hover); XCTAssertNil(policy.selection); XCTAssertNil(policy.search); XCTAssertNil(policy.toolbar)
+        let reduced = SettingsMotion(reduceMotion: true)
+        XCTAssertNil(reduced.hoverDuration)
+        XCTAssertNil(reduced.selectionDuration)
+        XCTAssertNil(reduced.searchDuration)
+        XCTAssertNil(reduced.toolbarDuration)
+
+        let normal = SettingsMotion(reduceMotion: false)
+        XCTAssertNotNil(normal.hoverDuration)
+        XCTAssertNotNil(normal.selectionDuration)
+        XCTAssertNotNil(normal.searchDuration)
+        XCTAssertNotNil(normal.toolbarDuration)
     }
 
-    func testHostingViewReleaseDoesNotPublishDuringGraphDestruction() async throws {
+    func testPreviewViewReleaseDoesNotPublishDuringTeardown() async throws {
         _ = NSApplication.shared
         for playing in [false, true] {
             let playback = SettingsPreviewPlayback(time: { 10 })
@@ -158,21 +188,19 @@ final class SettingsMotionTests: XCTestCase {
             let observation = playback.objectWillChange.sink {
                 if destroying { synchronousPublications += 1 }
             }
-            weak var releasedHost: NSView?
+            weak var releasedView: SettingsSideTabPreviewView?
             autoreleasepool {
-                var host: NSHostingView<AnyView>? = NSHostingView(rootView: AnyView(
-                    SettingsSideTabPreview(language: "en", text: { $0 }, playback: playback)
-                        .frame(width: 500)))
-                releasedHost = host
-                host!.frame.size = host!.fittingSize
-                host!.layoutSubtreeIfNeeded()
+                var preview: SettingsSideTabPreviewView? = SettingsSideTabPreviewView(language: "en", text: { $0 }, playback: playback)
+                releasedView = preview
+                preview?.layoutToWidth(500)
+                preview?.layoutSubtreeIfNeeded()
                 if playing { playback.play(reduceMotion: false) }
                 destroying = true
-                host = nil
+                preview = nil
             }
             destroying = false
-            XCTAssertNil(releasedHost, "Exercise NSHostingView.deinit, including its autorelease pool")
-            XCTAssertEqual(synchronousPublications, 0, "Teardown may stop resources, but cannot publish into a dying graph")
+            XCTAssertNil(releasedView, "Exercise SettingsSideTabPreviewView.deinit cleanly")
+            XCTAssertEqual(synchronousPublications, 0, "Teardown may stop resources, but cannot publish synchronously during deinit")
             await drainMainQueue()
             XCTAssertFalse(playback.isPlaying)
             XCTAssertEqual(playback.values, [1, 1, 1])
@@ -181,23 +209,33 @@ final class SettingsMotionTests: XCTestCase {
     }
 
     func testPlayingRemovalStopsLinkImmediatelyAndOldCallbacksCannotAffectRemount() async throws {
+        _ = NSApplication.shared
         var now = 10.0
         let playback = SettingsPreviewPlayback(time: { now })
-        let fixture = NativeRenderingFixture(AnyView(SettingsSideTabPreview(language: "en", text: { $0 }, playback: playback)),
-                                             size: CGSize(width: 500, height: 210))
-        defer { fixture.close() }
+        let container = FlippedView(frame: CGRect(x: 0, y: 0, width: 500, height: 210))
+        let window = NSWindow(contentRect: container.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = container
+        defer { window.close() }
+
+        let oldPreview = SettingsSideTabPreviewView(language: "en", text: { $0 }, playback: playback)
+        oldPreview.layoutToWidth(500)
+        container.addSubview(oldPreview)
+        container.layoutSubtreeIfNeeded()
         await drainMainQueue()
-        let oldClock = try XCTUnwrap(fixture.descendants(SettingsSideTabPreview.PreviewClock.ClockView.self).first)
+
+        let oldClock = try XCTUnwrap(descendants(of: SettingsSideTabPreviewView.PreviewClockView.self, in: oldPreview).first)
         playback.play(reduceMotion: false)
         let oldLink = try XCTUnwrap(oldClock.link)
         now += 0.045
         oldClock.tick(oldLink)
         XCTAssertTrue(playback.values.contains { $0 > 0 && $0 < 1 })
+
         var removing = true
         var publications = 0
         let observation = playback.objectWillChange.sink { if removing { publications += 1 } }
-        fixture.host.rootView = AnyView(Text("Other module"))
-        fixture.host.layoutSubtreeIfNeeded()
+        oldPreview.removeFromSuperview()
+        container.layoutSubtreeIfNeeded()
         XCTAssertNil(oldClock.link, "Resource cleanup cannot wait for the deferred publication")
         let stopped = playback.values
         now += 0.1
@@ -207,14 +245,16 @@ final class SettingsMotionTests: XCTestCase {
         XCTAssertEqual(publications, 0)
         removing = false
 
-        fixture.host.rootView = AnyView(SettingsSideTabPreview(language: "en", text: { $0 }, playback: playback))
-        fixture.host.layoutSubtreeIfNeeded()
-        let newClock = try XCTUnwrap(fixture.descendants(SettingsSideTabPreview.PreviewClock.ClockView.self).first)
+        let newPreview = SettingsSideTabPreviewView(language: "en", text: { $0 }, playback: playback)
+        newPreview.layoutToWidth(500)
+        container.addSubview(newPreview)
+        container.layoutSubtreeIfNeeded()
+        let newClock = try XCTUnwrap(descendants(of: SettingsSideTabPreviewView.PreviewClockView.self, in: newPreview).first)
         XCTAssertFalse(oldClock === newClock)
         playback.play(reduceMotion: false)
         let restarted = playback.values
-        // A late dismantle of the old representable must not detach the new clock.
-        SettingsSideTabPreview.PreviewClock.dismantleNSView(oldClock, coordinator: ())
+        // A late detach from the old clock must not detach the new clock.
+        playback.detachClock(owner: oldClock.owner)
         oldClock.tick(oldLink)
         await drainMainQueue()
         XCTAssertTrue(playback.isPlaying, "An old deferred reset cannot erase new playback")

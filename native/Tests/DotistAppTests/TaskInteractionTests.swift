@@ -1,7 +1,6 @@
 import AppKit
 import Combine
 import DotistCore
-import SwiftUI
 import XCTest
 @testable import DotistApp
 
@@ -43,6 +42,17 @@ final class TaskInteractionTests: XCTestCase {
         return try TaskStore(databasePath: directory.appendingPathComponent("tasks.sqlite").path)
     }
 
+    private func hostInWindow(_ view: NSView, size: CGSize) -> NSWindow {
+        _ = NSApplication.shared
+        view.frame = NSRect(origin: .zero, size: size)
+        let window = NSWindow(contentRect: view.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = view
+        view.layoutSubtreeIfNeeded()
+        view.displayIfNeeded()
+        return window
+    }
+
     func testDraftTabChangesOnlyParentClampsDepthAndNeverRevivesText() throws {
         let store = try store()
         var chain: [DotistTask] = []
@@ -68,7 +78,12 @@ final class TaskInteractionTests: XCTestCase {
         let controller = TaskSelectionController()
         let a = controller.row("a"), b = controller.row("b"), c = controller.row("c")
         var aChanges = 0, bChanges = 0, cChanges = 0, listChanges = 0
-        let tokens = [a.objectWillChange.sink { aChanges += 1 }, b.objectWillChange.sink { bChanges += 1 }, c.objectWillChange.sink { cChanges += 1 }, controller.objectWillChange.sink { listChanges += 1 }]
+        let tokens = [
+            a.objectWillChange.sink { aChanges += 1 },
+            b.objectWillChange.sink { bChanges += 1 },
+            c.objectWillChange.sink { cChanges += 1 },
+            controller.objectWillChange.sink { listChanges += 1 }
+        ]
         controller.update { $0.click("b", order: ["a", "b", "c"], shift: false, command: true) }
         XCTAssertEqual([aChanges, bChanges, cChanges, listChanges], [0, 1, 0, 0])
         let motion = TaskDragMotion()
@@ -89,23 +104,31 @@ final class TaskInteractionTests: XCTestCase {
         let model = try AppModel(store: store)
         let state = TaskPanelState()
         XCTAssertTrue(state.expanded.isEmpty, "No expansion state should be needed to render every descendant")
-        var rows: [TaskListRowFrame] = []
-        let view = MainWindow(model: model, state: state, showViews: {}, showSearch: {}, showSettings: {}, showGroupPanel: { _ in }, collapse: {}, primary: false)
-            .frame(width: 364, height: 620)
-            .onPreferenceChange(TaskListRowFrame.Key.self) { rows = $0 }
-        let host = NSHostingView(rootView: view)
+        let panel = MainPanelView(
+            model: model,
+            state: state,
+            showViews: {},
+            showSearch: {},
+            showSettings: {},
+            showGroupPanel: { _ in },
+            collapse: {},
+            primary: false
+        )
+        let window = hostInWindow(panel, size: CGSize(width: 364, height: 620))
+        defer { window.close() }
+
         for scope in ["all", "today"] {
             state.scope = scope
-            host.layoutSubtreeIfNeeded()
-            try await Task.sleep(for: .milliseconds(100))
-            host.layoutSubtreeIfNeeded()
-            XCTAssertEqual(Set(rows.map { $0.task.id }), Set(chain.map(\.id)), "Deep tasks must remain visible in \(scope)")
+            try await Task.sleep(for: .milliseconds(80))
+            panel.layoutSubtreeIfNeeded()
+            panel.refreshCachedFramesFromTable()
+            XCTAssertEqual(Set(panel.rowFrames.map { $0.task.id }), Set(chain.map(\.id)), "Deep tasks must remain visible in \(scope)")
         }
         state.scope = "all"; state.activeTag = "leaf"
-        host.layoutSubtreeIfNeeded()
-        try await Task.sleep(for: .milliseconds(100))
-        host.layoutSubtreeIfNeeded()
-        XCTAssertEqual(Set(rows.map { $0.task.id }), Set(chain.map(\.id)), "A matching deep tag keeps the full ancestor context")
+        try await Task.sleep(for: .milliseconds(80))
+        panel.layoutSubtreeIfNeeded()
+        panel.refreshCachedFramesFromTable()
+        XCTAssertEqual(Set(panel.rowFrames.map { $0.task.id }), Set(chain.map(\.id)), "A matching deep tag keeps the full ancestor context")
     }
 
     func testCompletedChildStaysVisibleWithoutExpansionWhileCompletedSectionStillFolds() async throws {
@@ -118,24 +141,33 @@ final class TaskInteractionTests: XCTestCase {
         _ = try store.patchTask(id: completedRoot.id, completed: true)
         let model = try AppModel(store: store)
         let state = TaskPanelState(groupID: "work")
-        var rows: [TaskListRowFrame] = []
-        let view = MainWindow(model: model, state: state, showViews: {}, showSearch: {}, showSettings: {}, showGroupPanel: { _ in }, collapse: {}, primary: false)
-            .frame(width: 364, height: 620)
-            .onPreferenceChange(TaskListRowFrame.Key.self) { rows = $0 }
-        let host = NSHostingView(rootView: view)
-        host.layoutSubtreeIfNeeded()
-        try await Task.sleep(for: .milliseconds(100))
-        host.layoutSubtreeIfNeeded()
-        XCTAssertTrue(rows.contains { $0.task.id == child.id })
+        let panel = MainPanelView(
+            model: model,
+            state: state,
+            showViews: {},
+            showSearch: {},
+            showSettings: {},
+            showGroupPanel: { _ in },
+            collapse: {},
+            primary: false
+        )
+        let window = hostInWindow(panel, size: CGSize(width: 364, height: 620))
+        defer { window.close() }
+
+        try await Task.sleep(for: .milliseconds(80))
+        panel.layoutSubtreeIfNeeded()
+        panel.refreshCachedFramesFromTable()
+        XCTAssertTrue(panel.rowFrames.contains { $0.task.id == child.id })
         // Completed tasks stay in place now; there is no folded section.
-        XCTAssertTrue(rows.contains { $0.task.id == completedRoot.id })
+        XCTAssertTrue(panel.rowFrames.contains { $0.task.id == completedRoot.id })
         state.folded.insert("work")
-        host.layoutSubtreeIfNeeded()
-        try await Task.sleep(for: .milliseconds(100))
-        host.layoutSubtreeIfNeeded()
-        XCTAssertTrue(rows.contains { $0.task.id == completedRoot.id })
-        XCTAssertTrue(rows.contains { $0.task.id == child.id })
-        XCTAssertEqual(rows.count, Set(rows.map { $0.task.id }).count, "Completed descendants must not duplicate their parent in the folded section")
+        try await Task.sleep(for: .milliseconds(80))
+        panel.layoutSubtreeIfNeeded()
+        panel.refreshCachedFramesFromTable()
+        XCTAssertTrue(panel.rowFrames.contains { $0.task.id == completedRoot.id })
+        XCTAssertTrue(panel.rowFrames.contains { $0.task.id == child.id })
+        XCTAssertEqual(panel.rowFrames.count, Set(panel.rowFrames.map { $0.task.id }).count,
+                       "Completed descendants must not duplicate their parent in the folded section")
         XCTAssertTrue(state.expanded.isEmpty)
     }
 
@@ -143,33 +175,43 @@ final class TaskInteractionTests: XCTestCase {
         let store = try store()
         for index in 0..<100 { _ = try store.addTask(title: "row \(index)", category: DotistGroup.inboxID) }
         let model = try AppModel(store: store)
-        let motion = TaskDragMotion()
         let panelState = TaskPanelState()
-        let selection = TaskSelectionController()
-        let view = MainWindow(model: model, state: panelState, showViews: {}, showSearch: {}, showSettings: {}, showGroupPanel: { _ in }, collapse: {}, dragMotion: motion, selection: selection)
-        let host = NSHostingView(rootView: view.frame(width: 364, height: 620))
-        host.layoutSubtreeIfNeeded()
-        try await Task.sleep(for: .milliseconds(100))
-        host.layoutSubtreeIfNeeded()
-        let before = MainWindow.taskListRenders
+        let panel = MainPanelView(
+            model: model,
+            state: panelState,
+            showViews: {},
+            showSearch: {},
+            showSettings: {},
+            showGroupPanel: { _ in },
+            collapse: {}
+        )
+        let window = hostInWindow(panel, size: CGSize(width: 364, height: 620))
+        defer { window.close() }
+        try await Task.sleep(for: .milliseconds(80))
+        panel.layoutSubtreeIfNeeded()
+
+        let motion = panel.dragMotion
+        let selection = panel.selection
+        let before = MainPanelView.taskListRenders
         let start = ContinuousClock.now
         for index in 0..<1000 { motion.location = CGPoint(x: 100, y: index) }
-        host.layoutSubtreeIfNeeded()
+        panel.layoutSubtreeIfNeeded()
         try await Task.sleep(for: .milliseconds(50))
-        host.layoutSubtreeIfNeeded()
-        XCTAssertEqual(MainWindow.taskListRenders, before, "Only the lifted layer may subscribe to pointer-frame changes")
-        print("wD2 pointer benchmark: 1000 updates, list rebuilds=\(MainWindow.taskListRenders - before), elapsed=\(start.duration(to: .now))")
+        panel.layoutSubtreeIfNeeded()
+        XCTAssertEqual(MainPanelView.taskListRenders, before, "Only the lifted layer may subscribe to pointer-frame changes")
+        print("wD2 pointer benchmark: 1000 updates, list rebuilds=\(MainPanelView.taskListRenders - before), elapsed=\(start.duration(to: .now))")
+
         let order = model.tasks.map(\.id)
         for index in 0..<1000 {
             let id = order[index % order.count]
             selection.update { $0.click(id, order: order, shift: false, command: true) }
             selection.row(id).focusRequest.send()
         }
-        host.layoutSubtreeIfNeeded()
+        panel.layoutSubtreeIfNeeded()
         try await Task.sleep(for: .milliseconds(50))
-        host.layoutSubtreeIfNeeded()
-        XCTAssertEqual(MainWindow.taskListRenders, before, "Selection and focus belong to each row, not the outline")
-        print("wD2 selection benchmark: 1000 selection/focus updates, list rebuilds=\(MainWindow.taskListRenders - before)")
+        panel.layoutSubtreeIfNeeded()
+        XCTAssertEqual(MainPanelView.taskListRenders, before, "Selection and focus belong to each row, not the outline")
+        print("wD2 selection benchmark: 1000 selection/focus updates, list rebuilds=\(MainPanelView.taskListRenders - before)")
     }
 
     func testDelayedEditorBlurKeepsTheOriginalSessionCallback() async {
@@ -209,6 +251,17 @@ final class TaskInteractionTests: XCTestCase {
 
 @MainActor
 final class TaskRowAlignmentTests: XCTestCase {
+    private final class SolidView: FlippedView {
+        let color: NSColor
+        init(color: NSColor, frame: NSRect = .zero) {
+            self.color = color
+            super.init(frame: frame)
+        }
+        required init?(coder: NSCoder) { nil }
+        override var isOpaque: Bool { true }
+        override func draw(_ dirtyRect: NSRect) { color.setFill(); bounds.fill() }
+    }
+
     func testAllFiveLevelsAndCircleCenterMatchWholeTextBlock() {
         XCTAssertEqual((0...4).map(TaskRowMetrics.textX), [42, 64, 86, 108, 130])
         XCTAssertEqual((0...4).map(TaskRowMetrics.circleX), [16, 42, 64, 86, 108])
@@ -224,26 +277,36 @@ final class TaskRowAlignmentTests: XCTestCase {
     }
 
     func testImageRendererMeasuresActualLayoutColumnsAndVerticalCenters() throws {
-        // Colored primitives avoid NSTextView/WindowServer placeholders. This
-        // exercises the SAME Layout that places live titles and their circles.
+        _ = NSApplication.shared
+        // Colored primitives exercise the exact TaskRowLayout geometry placing live titles and circles.
         for depth in 0...4 {
             for titleHeight: CGFloat in [20, 40, 60] {
-                let renderer = ImageRenderer(content:
-                    TaskRowLayout(depth: depth) {
-                        Rectangle().fill(Color(.sRGB, red: 1, green: 0, blue: 0, opacity: 1))
-                        Rectangle().fill(Color(.sRGB, red: 0, green: 0, blue: 1, opacity: 1)).frame(height: titleHeight)
-                        Rectangle().fill(Color.green).frame(width: 18, height: 20)
-                    }.padding(.horizontal, 16).frame(width: 364).background(Color.white)
-                )
-                renderer.scale = 2
-                let image = try XCTUnwrap(renderer.cgImage)
-                let rep = NSBitmapImageRep(cgImage: image)
-                let path = FileManager.default.temporaryDirectory.appendingPathComponent("dotist-wD2-layout-d\(depth)-h\(Int(titleHeight)).png")
-                try XCTUnwrap(rep.representation(using: .png, properties: [:])).write(to: path)
+                let rowHeight = TaskRowLayout.rowHeight(depth: depth, titleHeight: titleHeight)
+                let canvas = SolidView(color: .white, frame: CGRect(x: 0, y: 0, width: 364, height: rowHeight))
+                let contentBounds = CGRect(x: 16, y: 0, width: 332, height: rowHeight)
+
+                let redCircle = SolidView(color: NSColor(srgbRed: 1, green: 0, blue: 0, alpha: 1))
+                redCircle.frame = TaskRowLayout.circleFrame(in: contentBounds, depth: depth)
+                canvas.addSubview(redCircle)
+
+                let titleW = TaskRowLayout.titleWidth(rowWidth: contentBounds.width, depth: depth, editing: false, metadataWidth: 18)
+                let blueTitle = SolidView(color: NSColor(srgbRed: 0, green: 0, blue: 1, alpha: 1))
+                blueTitle.frame = TaskRowLayout.titleFrame(in: contentBounds, depth: depth, titleWidth: titleW, titleHeight: titleHeight)
+                canvas.addSubview(blueTitle)
+
+                let greenMeta = SolidView(color: NSColor(srgbRed: 0, green: 1, blue: 0, alpha: 1))
+                greenMeta.frame = TaskRowLayout.metadataFrame(in: contentBounds, metadataSize: CGSize(width: 18, height: 20))
+                canvas.addSubview(greenMeta)
+
+                let rep = try XCTUnwrap(renderAppKitView(canvas, size: canvas.bounds.size, scale: 2, appearance: .aqua))
+                if let dir = TestArtifacts.optionalDirectory(subdir: "row-alignment") {
+                    let path = dir.appendingPathComponent("dotist-wD2-layout-d\(depth)-h\(Int(titleHeight)).png")
+                    try XCTUnwrap(rep.representation(using: .png, properties: [:])).write(to: path)
+                }
                 var red: [CGPoint] = [], blue: [CGPoint] = []
                 for y in 0..<rep.pixelsHigh {
                     for x in 0..<rep.pixelsWide {
-                        guard let color = rep.colorAt(x: x, y: y) else { continue }
+                        guard let color = rep.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB) else { continue }
                         if color.redComponent > 0.9 && color.blueComponent < 0.1 && color.greenComponent < 0.1 { red.append(CGPoint(x: CGFloat(x) / 2, y: CGFloat(y) / 2)) }
                         if color.blueComponent > 0.9 && color.redComponent < 0.1 && color.greenComponent < 0.1 { blue.append(CGPoint(x: CGFloat(x) / 2, y: CGFloat(y) / 2)) }
                     }
@@ -254,7 +317,6 @@ final class TaskRowAlignmentTests: XCTestCase {
                 XCTAssertEqual(redX, TaskRowMetrics.circleX(depth), accuracy: 0.5)
                 XCTAssertEqual(blueX, TaskRowMetrics.textX(depth), accuracy: 0.5)
                 XCTAssertEqual(redY, blueY, accuracy: 0.5)
-                print("wD2 measured depth=\(depth) titleHeight=\(titleHeight) circleX=\(redX) textX=\(blueX) circleCenterY=\(redY) textCenterY=\(blueY) png=\(path.path)")
             }
         }
     }

@@ -1,18 +1,15 @@
 import AppKit
-import Combine
-import CoreText
-import DotistCore
-import SwiftUI
 
-/// Toolbar buttons are 28pt wide with 4pt spacing. The dragged icon follows
-/// the pointer; only neighbors between its original and target slots move.
+/// Toolbar buttons are 28pt wide with 4pt spacing.
 enum ToolbarDragLayout {
     static let step: CGFloat = 32
+
     static func targetIndex(from source: Int, translation: CGFloat, count: Int) -> Int {
         guard count > 0, translation.isFinite else { return source }
         let displacement = (translation / step).rounded()
         return Int(min(CGFloat(count - 1), max(0, CGFloat(source) + displacement)))
     }
+
     static func offset(index: Int, source: Int, target: Int, translation: CGFloat) -> CGFloat {
         if index == source { return translation }
         if source < target && index > source && index <= target { return -step }
@@ -32,11 +29,3 @@ struct ToolbarDragSession {
         return ToolbarDragLayout.offset(index: index, source: source, target: target, translation: translation)
     }
 }
-
-struct ToolbarFrameKey: PreferenceKey {
-    static let defaultValue: [ToolbarItem: CGRect] = [:]
-    static func reduce(value: inout [ToolbarItem: CGRect], nextValue: () -> [ToolbarItem: CGRect]) {
-        value.merge(nextValue()) { _, new in new }
-    }
-}
-

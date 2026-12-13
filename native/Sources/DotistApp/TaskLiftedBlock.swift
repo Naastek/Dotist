@@ -1,40 +1,92 @@
 import AppKit
-import Combine
-import CoreText
 import DotistCore
-import SwiftUI
+import QuartzCore
 
 enum TaskLiftedSurfaceMetrics {
     static let horizontalInset: CGFloat = 12
     static let verticalInset: CGFloat = 4
 }
 
-/// Only this layer observes pointer frames; the list reads slot and level only.
-struct TaskLiftedBlock<Content: View>: View {
-    static var height: CGFloat { 32 }
-    let drag: TaskListDrag
-    @ObservedObject var motion: TaskDragMotion
-    @ViewBuilder let content: (TaskListRowFrame) -> Content
-    var body: some View {
-        if let row = drag.visibleBlock.first(where: { $0.task.id == drag.taskID }) {
-            content(row).frame(height: Self.height).clipped()
-                .overlay(alignment: .trailing) {
-                    if drag.blockIDs.count > 1 {
-                        Text("+\(drag.blockIDs.count - 1)").font(.caption.weight(.semibold))
-                            .padding(.horizontal, 6).background(.regularMaterial, in: Capsule())
-                    }
-                }
-                .frame(width: drag.startFrame.width, height: Self.height)
-                .background {
-                    TransientGlassMaterial(cornerRadius: 12)
-                        .padding(.horizontal, -TaskLiftedSurfaceMetrics.horizontalInset)
-                        .padding(.vertical, -TaskLiftedSurfaceMetrics.verticalInset)
-                }
-                .offset(x: drag.startFrame.minX + motion.location.x - drag.startLocation.x,
-                        y: motion.location.y - min(max(drag.startLocation.y - drag.startFrame.minY, 0), Self.height))
-                .allowsHitTesting(false).accessibilityHidden(true)
-                .transaction { $0.animation = nil; $0.disablesAnimations = true }
+/// Pure AppKit floating one-line lifted task block following the pointer during drag-reorder.
+@MainActor
+final class TaskLiftedBlockView: FlippedView {
+    static let height: CGFloat = 32
+
+    private let glassBackground = TransientGlassView()
+    private let checkmark = TaskCheckmarkView()
+    private let titleLabel = OpticalTextView(title: "", size: 13, weight: .regular, language: "en", color: DotistDesign.ink)
+    private let badgeContainer = FlippedView()
+    private let badgeLabel = OpticalTextView(title: "", size: 11, weight: .semibold, language: "en", color: DotistDesign.ink)
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layer?.masksToBounds = false
+        glassBackground.cornerRadius = 12
+        addSubview(glassBackground)
+        addSubview(checkmark)
+        addSubview(titleLabel)
+
+        badgeContainer.wantsLayer = true
+        badgeContainer.layer?.cornerRadius = 9
+        badgeContainer.layer?.cornerCurve = .continuous
+        badgeContainer.addSubview(badgeLabel)
+        badgeLabel.alignment = .center
+        addSubview(badgeContainer)
+        isHidden = true
+    }
+
+    required init?(coder: NSCoder) { nil }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    override func isAccessibilityElement() -> Bool { false }
+
+    func configure(drag: TaskListDrag?, location: CGPoint, model: AppModel, selected: Bool) {
+        guard let drag, let row = drag.visibleBlock.first(where: { $0.task.id == drag.taskID }) else {
+            isHidden = true
+            return
         }
+        isHidden = false
+        let x = drag.startFrame.minX + location.x - drag.startLocation.x
+        let y = location.y - min(max(drag.startLocation.y - drag.startFrame.minY, 0), Self.height)
+        DotistMotion.disableActions {
+            frame = CGRect(x: x, y: y, width: drag.startFrame.width, height: Self.height)
+            glassBackground.frame = bounds.insetBy(
+                dx: -TaskLiftedSurfaceMetrics.horizontalInset,
+                dy: -TaskLiftedSurfaceMetrics.verticalInset
+            )
+        }
+        glassBackground.updateAppearance()
+
+        let depth = row.depth
+        checkmark.depth = depth
+        checkmark.completed = row.task.completed
+        checkmark.childrenCompleted = model.children(of: row.task).map(\.completed)
+        checkmark.emphasized = selected
+        checkmark.frame = TaskRowLayout.circleFrame(in: bounds, depth: depth)
+
+        let extraCount = drag.blockIDs.count - 1
+        let badgeWidth: CGFloat
+        if extraCount > 0 {
+            badgeContainer.isHidden = false
+            badgeLabel.title = "+\(extraCount)"
+            badgeLabel.language = model.language
+            badgeWidth = max(24, badgeLabel.intrinsicContentSize.width + 12)
+            badgeContainer.frame = CGRect(x: bounds.width - badgeWidth, y: (Self.height - 18) / 2, width: badgeWidth, height: 18)
+            badgeContainer.layer?.backgroundColor = DotistDesign.resolve(DotistDesign.surface, in: effectiveAppearance)
+            badgeLabel.frame = badgeContainer.bounds
+        } else {
+            badgeContainer.isHidden = true
+            badgeWidth = 0
+        }
+
+        let titleParts = model.tags(for: row.task)
+        titleLabel.title = (titleParts?.tags.isEmpty ?? true) ? row.task.title : (titleParts?.text ?? row.task.title)
+        titleLabel.language = model.language
+        titleLabel.weight = selected ? .medium : .regular
+        titleLabel.textColor = row.task.completed ? DotistDesign.faint : DotistDesign.ink
+        titleLabel.strikethrough = row.task.completed
+        let lead = TaskRowMetrics.textX(depth) - TaskRowMetrics.inset
+        let trailing = badgeWidth > 0 ? badgeWidth + 8 : 0
+        titleLabel.frame = CGRect(x: lead, y: (Self.height - 20) / 2, width: max(0, bounds.width - lead - trailing), height: 20)
     }
 }
-

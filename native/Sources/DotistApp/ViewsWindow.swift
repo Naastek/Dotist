@@ -1,39 +1,184 @@
 import AppKit
+import Combine
 import DotistCore
-import SwiftUI
+import QuartzCore
 
-struct ViewsWindow: View {
-    @ObservedObject var model: AppModel
-    @State private var view = "calendar"
-    @State private var scale = "month"
-    @State private var selected = Date()
-    @State private var visibleMonth = Date()
-    @State private var ganttAnchor = Date()
-    @State private var ganttScale = "month"
-    @State private var grouped = false
-    @State private var collapsed: Set<String> = []
-    @State private var dropTarget: String?
-    @State private var dropAfter = false
-    @State private var ganttLabelHeights: [String: CGFloat] = [:]
-    @State private var keyboardDate: String?
-    @State private var showUnscheduled = false
+/// Pure AppKit multi-view workspace window hosting Calendar, Board, and Gantt views.
+@MainActor
+final class ViewsWindowView: FlippedView {
+    let model: AppModel
 
-    private func font(_ size: CGFloat, _ weight: NSFont.Weight = .regular, serif: Bool = false) -> Font {
-        (serif ? DotistDesign.nameFont(size, weight: weight, language: model.language) : DotistDesign.textFont(size, weight: weight, language: model.language))
-    }
+    private var viewMode = "calendar"
+    private var scale = "month"
+    private var selectedDate = Date()
+    private var visibleMonth = Date()
+    private var ganttAnchor = Date()
+    private var ganttScale = "month"
+    private var grouped = false
+    private var collapsedGroups: Set<String> = []
+    private var showUnscheduled = false
+    private var keyboardDate: String?
+    private var lastContentWidth: CGFloat = 0
+
+    private let surfaceView = FloatingSurfaceView()
+    private let headerDragHandle = WindowDragHandleView()
+    private let modeTabBar = DotistTabBarView()
+    private let scrollView = NSScrollView()
+    private let documentView = FlippedView()
+    private var contentStack: NSView?
+    private var activePopover: NSPopover?
+    private var cancellables: Set<AnyCancellable> = []
+
     private var calendar: Calendar {
         var value = Calendar(identifier: .gregorian)
         value.firstWeekday = Calendar.current.firstWeekday
         return value
     }
+
+    init(model: AppModel) {
+        self.model = model
+        super.init(frame: NSRect(x: 0, y: 0, width: 980, height: 680))
+
+        wantsLayer = true
+        setAccessibilityElement(false)
+
+        surfaceView.compact = false
+        surfaceView.material = .regular
+        surfaceView.groupColor = .none
+        addSubview(surfaceView)
+
+        addSubview(headerDragHandle)
+
+        modeTabBar.onSelect = { [weak self] mode in
+            guard let self, self.viewMode != mode else { return }
+            self.viewMode = mode
+            self.rebuildContent()
+        }
+        addSubview(modeTabBar)
+
+        scrollView.documentView = documentView
+        scrollView.drawsBackground = false
+        scrollView.hasVerticalScroller = true
+        scrollView.hasHorizontalScroller = true
+        scrollView.autohidesScrollers = true
+        scrollView.borderType = .noBorder
+        addSubview(scrollView)
+
+        model.objectWillChange
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                self?.syncFromModel()
+            }
+            .store(in: &cancellables)
+
+        DotistTypography.shared.$preferences
+            .dropFirst()
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                self?.syncFromModel()
+            }
+            .store(in: &cancellables)
+
+        syncFromModel()
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    var currentViewMode: String { viewMode }
+
+    func selectViewMode(_ mode: String) {
+        guard ["calendar", "board", "gantt"].contains(mode), viewMode != mode else { return }
+        viewMode = mode
+        modeTabBar.selection = mode
+        rebuildContent()
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        guard window != nil else { return }
+        syncFromModel()
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        surfaceView.needsLayout = true
+        rebuildContent()
+    }
+
+    override func layout() {
+        super.layout()
+        surfaceView.frame = bounds
+        headerDragHandle.frame = CGRect(x: 0, y: 0, width: bounds.width, height: 48)
+
+        let tabSize = modeTabBar.intrinsicContentSize
+        modeTabBar.frame = CGRect(
+            x: max(88, bounds.width - 20 - tabSize.width),
+            y: (48 - tabSize.height) / 2,
+            width: tabSize.width,
+            height: tabSize.height
+        )
+
+        scrollView.frame = CGRect(x: 0, y: 48, width: bounds.width, height: max(0, bounds.height - 48))
+        if abs(bounds.width - lastContentWidth) > 1 {
+            lastContentWidth = bounds.width
+            rebuildContent()
+        } else {
+            layoutDocument()
+        }
+    }
+
+    private func syncFromModel() {
+        appearance = DotistDesign.appearance(for: model.settings.theme)
+        modeTabBar.language = model.language
+        modeTabBar.options = [
+            ("calendar", model.text("日历")),
+            ("board", model.text("看板")),
+            ("gantt", model.text("甘特")),
+        ]
+        modeTabBar.selection = viewMode
+        rebuildContent()
+    }
+
+    // MARK: - Date Helpers
+
     private func startOfWeek(_ date: Date) -> Date {
         let start = calendar.startOfDay(for: date)
         let weekday = calendar.component(.weekday, from: start)
         return calendar.date(byAdding: .day, value: -((weekday - calendar.firstWeekday + 7) % 7), to: start)!
     }
-    private func startOfMonth(_ date: Date) -> Date { calendar.date(from: calendar.dateComponents([.year, .month], from: date))! }
-    private func day(_ date: Date, _ offset: Int) -> Date { calendar.date(byAdding: .day, value: offset, to: date)! }
-    private func choose(_ date: Date) { selected = date; visibleMonth = startOfMonth(date) }
+
+    private func startOfMonth(_ date: Date) -> Date {
+        calendar.date(from: calendar.dateComponents([.year, .month], from: date))!
+    }
+
+    private func day(_ date: Date, _ offset: Int) -> Date {
+        calendar.date(byAdding: .day, value: offset, to: date)!
+    }
+
+    private func choose(_ date: Date) {
+        selectedDate = date
+        visibleMonth = startOfMonth(date)
+        rebuildContent()
+    }
+
+    private func movePeriod(_ direction: Int) {
+        switch scale {
+        case "day": choose(day(selectedDate, direction))
+        case "week": choose(day(selectedDate, direction * 7))
+        default:
+            visibleMonth = calendar.date(byAdding: .month, value: direction, to: startOfMonth(visibleMonth))!
+            rebuildContent()
+        }
+    }
+
+    private func moveDate(_ date: Date, deltaDays: Int) {
+        let target = day(date, deltaDays)
+        selectedDate = target
+        visibleMonth = startOfMonth(target)
+        keyboardDate = target.dotistDay
+        rebuildContent()
+    }
+
     private func dateText(_ date: Date, format: String) -> String {
         let formatter = DateFormatter()
         formatter.calendar = calendar
@@ -42,721 +187,2082 @@ struct ViewsWindow: View {
         return formatter.string(from: date)
     }
 
-    var body: some View {
-        GeometryReader { geometry in
-        let narrow = geometry.size.width <= 860
-        VStack(spacing: 0) {
-            HStack(spacing: 12) {
-                Spacer(minLength: 0)
-                tabs([("calendar", "日历"), ("board", "看板"), ("gantt", "甘特")], selection: $view)
-            }.padding(.leading, 88).padding(.trailing, 20).frame(height: 48).background(WindowDragArea())
-            ScrollView(.vertical) {
-                VStack(alignment: .leading, spacing: 0) {
-                    if let error = model.error { Text(model.text(error)).foregroundColor(DotistDesign.danger).padding(.bottom, 12) }
-                    if view == "calendar" { calendarView(narrow: narrow, wrapNavigation: geometry.size.width <= 700, height: max(340, geometry.size.height - 206)) }
-                    if view == "board" { boardView(narrow: narrow) }
-                    if view == "gantt" { ganttView(narrow: geometry.size.width <= 760) }
-                }.padding(.horizontal, narrow ? 16 : 24).padding(.top, 12).padding(.bottom, 20).frame(minWidth: 632, maxWidth: .infinity, alignment: .topLeading)
-            }
-        }
-        .foregroundColor(DotistDesign.ink)
-        .modifier(DotistControlTint())
-        .background(WindowMaterial(material: .regular))
-        .containerShape(.rect(cornerRadius: DotistDesign.windowCornerRadius, style: .continuous))
-        .clipShape(RoundedRectangle(cornerRadius: DotistDesign.windowCornerRadius, style: .continuous))
-        .modifier(DotistTheme(theme: model.settings.theme))
-        }
-    }
-
-    private func tabs(_ choices: [(String, String)], selection: Binding<String>) -> some View {
-        DotistGlassTabs(selection: selection, options: choices.map { ($0.0, model.text($0.1)) }, language: model.language)
-    }
-
-    private func calendarView(narrow: Bool, wrapNavigation: Bool, height: CGFloat) -> some View {
-        VStack(alignment: .leading, spacing: 18) {
-            if wrapNavigation {
-                VStack(alignment: .leading, spacing: 12) {
-                    calendarTitle
-                    HStack(spacing: 8) { calendarNavigation; Spacer(minLength: 0) }
-                }
-            } else {
-                HStack(spacing: 12) { calendarTitle; Spacer(minLength: 8); calendarNavigation }.frame(minHeight: 36)
-            }
-            if scale == "day" || scale == "week" {
-                calendarColumns(height: height)
-                unscheduledSection
-            } else if narrow {
-                calendarGrid
-                selectedAgenda
-                unscheduledSection
-            } else {
-                HStack(alignment: .top, spacing: 24) { calendarGrid; agenda.frame(width: 260) }
-            }
-        }
-    }
-
-    private var unscheduledSection: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Button { showUnscheduled.toggle() } label: {
-                HStack(spacing: 8) {
-                    OpticalSymbol(name: showUnscheduled ? "chevron.down" : "chevron.right", size: 9, weight: .semibold)
-                    OpticalText(title: "\(model.text("未排期")) \(model.tasks.filter { $0.dueDate == nil }.count)", size: 13, weight: .medium, language: model.language)
-                    Spacer(minLength: 0)
-                }.contentShape(Rectangle()).padding(.vertical, 8)
-            }.buttonStyle(.plain).modifier(DotistFocusRing())
-            if showUnscheduled { unscheduledAgenda }
-        }.frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    private func calendarColumns(height: CGFloat) -> some View {
-        let dates = scale == "day" ? [selected] : (0..<7).map { day(startOfWeek(selected), $0) }
-        return HStack(alignment: .top, spacing: 0) {
-            ForEach(dates, id: \.self) { date in
-                calendarColumn(date, height: height)
-            }
-        }.frame(maxWidth: .infinity)
-    }
-
-    private func calendarColumn(_ date: Date, height: CGFloat) -> some View {
-        let items = model.ordered(model.tasks.filter { $0.dueDate == date.dotistDay })
-        let isSelected = date.dotistDay == selected.dotistDay
-        let isToday = date.dotistDay == Date().dotistDay
-        return VStack(alignment: .leading, spacing: 10) {
-            Button { choose(date); keyboardDate = date.dotistDay } label: {
-                VStack(alignment: .center, spacing: 4) {
-                    Text(dateText(date, format: "EEE")).font(font(12)).foregroundColor(DotistDesign.muted)
-                    Text("\(calendar.component(.day, from: date))").font(font(20, isToday || isSelected ? .semibold : .regular))
-                        .foregroundColor(isToday ? DotistDesign.accent : DotistDesign.ink)
-                        .frame(minWidth: 32, minHeight: 30)
-                }.frame(maxWidth: .infinity).padding(.bottom, 8)
-            }.buttonStyle(.plain)
-                .accessibilityAddTraits(isSelected ? .isSelected : [])
-                .modifier(CalendarFocusModifier(date: date.dotistDay, keyboardDate: $keyboardDate))
-                .onMoveCommand { direction in moveDate(date, direction: direction) }
-            ForEach(Array(items.enumerated()), id: \.element.id) { index, task in
-                ViewTaskCard(model: model, task: task, previous: index > 0 ? items[index - 1].id : nil, next: index + 1 < items.count ? items[index + 1].id : nil, scope: "date", calendarColumn: true, dropTarget: $dropTarget, dropAfter: $dropAfter)
-            }
-            if items.isEmpty && scale == "day" {
-                Text(model.text("当天没有任务")).font(font(12)).foregroundColor(DotistDesign.muted).padding(.top, 12)
-            }
-            Spacer(minLength: 12)
-        }
-        .padding(.horizontal, scale == "day" ? 12 : 6).padding(.top, 8)
-        .frame(maxWidth: .infinity, minHeight: height, alignment: .topLeading)
-        .overlay(Rectangle().fill(DotistDesign.rule.opacity(0.55)).frame(width: 0.5), alignment: .trailing)
-        .contentShape(Rectangle())
-        .onTapGesture { choose(date); keyboardDate = date.dotistDay }
-        .onDrop(of: ["public.utf8-plain-text"], delegate: DateDrop(model: model, date: date.dotistDay))
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel(Text(dateText(date, format: "yyyyMMMMEEEEd")))
-        .accessibilityValue(Text(isSelected ? model.text("已选择") : isToday ? model.text("今天") : ""))
-    }
-
-    private func moveDate(_ date: Date, direction: MoveCommandDirection) {
-        switch direction {
-        case .left: choose(day(date, -1))
-        case .right: choose(day(date, 1))
-        case .up: choose(day(date, -7))
-        case .down: choose(day(date, 7))
-        @unknown default: break
-        }
-        keyboardDate = selected.dotistDay
-    }
-
-    private var calendarTitle: some View {
-        OpticalText(title: scale == "month" ? dateText(visibleMonth, format: "yyyyMMMM") : scale == "day" ? dateText(selected, format: "yyyyMMMMEEEEd") : "\(dateText(startOfWeek(selected), format: "MMMd")) – \(dateText(day(startOfWeek(selected), 6), format: "MMMd"))", size: 20, weight: .semibold, language: model.language)
-    }
-    private var calendarNavigation: some View {
-        Group {
-            tabs([("day", "日"), ("week", "周"), ("month", "月")], selection: Binding(get: { scale }, set: { value in
-                if scale == "month" && value != "month" && !calendar.isDate(selected, equalTo: visibleMonth, toGranularity: .month) { choose(startOfMonth(visibleMonth)) }
-                scale = value
-            }))
-            navigationButton("chevron.left", label: "上一段") { movePeriod(-1) }
-            Button { choose(Date()) } label: { OpticalText(title: model.text("今天"), size: 13, language: model.language) }.buttonStyle(DotistActionStyle()).modifier(DotistFocusRing())
-            navigationButton("chevron.right", label: "下一段") { movePeriod(1) }
-        }
-    }
-    private var calendarGrid: some View {
-        let month = startOfMonth(visibleMonth)
-        let start = day(month, -((calendar.component(.weekday, from: month) - calendar.firstWeekday + 7) % 7))
-        return VStack(spacing: 0) {
-            HStack(spacing: 0) {
-                ForEach(0..<7, id: \.self) { index in
-                    Text(dateText(day(start, index), format: "EEE")).font(font(12)).foregroundColor(DotistDesign.muted).frame(maxWidth: .infinity).padding(.bottom, 12)
-                }
-            }
-            ForEach(0..<6, id: \.self) { week in
-                HStack(spacing: 0) {
-                    ForEach(0..<7, id: \.self) { weekday in calendarCell(day(start, week * 7 + weekday), height: 90) }
-                }
-            }
-        }.frame(maxWidth: .infinity)
-    }
-
-    private func movePeriod(_ direction: Int) {
-        switch scale {
-        case "day": choose(day(selected, direction))
-        case "week": choose(day(selected, direction * 7))
-        default: visibleMonth = calendar.date(byAdding: .month, value: direction, to: startOfMonth(visibleMonth))!
-        }
-    }
-    private func navigationButton(_ symbol: String, label: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) { OpticalSymbol(name: symbol, size: 11) }.buttonStyle(DotistActionStyle(icon: true)).modifier(DotistFocusRing()).accessibilityLabel(Text(model.text(label)))
-    }
-    private func calendarCell(_ date: Date, height: CGFloat) -> some View {
-        let items = model.ordered(model.tasks.filter { $0.dueDate == date.dotistDay })
-        return VStack(alignment: .leading, spacing: 2) {
-            Button { choose(date); keyboardDate = date.dotistDay } label: {
-                Text("\(calendar.component(.day, from: date))").font(font(12, date.dotistDay == Date().dotistDay || date.dotistDay == selected.dotistDay ? .semibold : .regular))
-                    .foregroundColor(date.dotistDay == Date().dotistDay ? DotistDesign.accent : calendar.isDate(date, equalTo: visibleMonth, toGranularity: .month) ? DotistDesign.ink : DotistDesign.faint)
-                    .frame(width: 26, height: 24)
-            }.buttonStyle(.plain)
-                .accessibilityAddTraits(date.dotistDay == selected.dotistDay ? .isSelected : [])
-                .modifier(CalendarFocusModifier(date: date.dotistDay, keyboardDate: $keyboardDate))
-                .onMoveCommand { direction in moveDate(date, direction: direction) }
-            ForEach(Array(items.prefix(2))) { task in
-                IconTextRow(spacing: 3) {
-                    if task.completed { OpticalSymbol(name: "checkmark", size: 9) }
-                    else if task.dueDate.map({ $0 < Date().dotistDay }) == true { OpticalSymbol(name: "exclamationmark.triangle", size: 9) }
-                    OpticalText(title: task.title, size: 11, language: model.language)
-                }.foregroundColor(task.completed ? DotistDesign.faint : DotistDesign.ink).lineLimit(1)
-                    .foregroundColor(date.dotistDay == selected.dotistDay ? DotistDesign.accent : DotistDesign.ink)
-                    .overlay(TaskDragSource(model: model, task: task, scope: "calendar", font: DotistDesign.nativeFont(11, language: model.language), click: { choose(date); keyboardDate = date.dotistDay }).accessibilityHidden(true))
-            }
-            if items.count > 2 { Text(model.text("另有 {n} 件").replacingOccurrences(of: "{n}", with: "\(items.count - 2)")).font(font(11)).foregroundColor(DotistDesign.muted) }
-            Spacer(minLength: 0)
-        }
-        .padding(.horizontal, 4).padding(.vertical, 6)
-        .frame(maxWidth: .infinity, minHeight: height, maxHeight: height, alignment: .topLeading)
-        .overlay(Rectangle().fill(DotistDesign.rule).frame(height: 0.5), alignment: .top)
-        .contentShape(Rectangle()).onTapGesture { choose(date); keyboardDate = date.dotistDay }
-        .onDrop(of: ["public.utf8-plain-text"], delegate: DateDrop(model: model, date: date.dotistDay))
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel(Text(dateText(date, format: "yyyyMMMMEEEEd")))
-        .accessibilityValue(Text(date.dotistDay == selected.dotistDay ? model.text("已选择") : date.dotistDay == Date().dotistDay ? model.text("今天") : ""))
-    }
-    private var agenda: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            selectedAgenda
-            unscheduledSection
-        }.frame(maxWidth: .infinity, alignment: .topLeading)
-    }
-    private var selectedAgenda: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            if scale != "day" { Text(dateText(selected, format: "yyyyMMMMEEEEd")).font(font(16, .medium)) }
-            let current = model.ordered(model.tasks.filter { $0.dueDate == selected.dotistDay })
-            ForEach(Array(current.enumerated()), id: \.element.id) { index, task in
-                ViewTaskCard(model: model, task: task, previous: index > 0 ? current[index - 1].id : nil, next: index + 1 < current.count ? current[index + 1].id : nil, scope: "date", dropTarget: $dropTarget, dropAfter: $dropAfter)
-            }
-            if current.isEmpty { Text(model.text("当天没有任务")).font(font(12)).foregroundColor(DotistDesign.muted) }
-        }.frame(maxWidth: .infinity, alignment: .topLeading)
-    }
-    private var unscheduledAgenda: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            let undated = model.ordered(model.tasks.filter { $0.dueDate == nil })
-            ForEach(Array(undated.enumerated()), id: \.element.id) { index, task in
-                ViewTaskCard(model: model, task: task, previous: index > 0 ? undated[index - 1].id : nil, next: index + 1 < undated.count ? undated[index + 1].id : nil, scope: "date", dropTarget: $dropTarget, dropAfter: $dropAfter)
-            }
-            if undated.isEmpty { Text(model.text("所有任务均已排期")).font(font(12)).foregroundColor(DotistDesign.muted) }
-        }.frame(maxWidth: .infinity, alignment: .topLeading)
-    }
-
-    private func boardView(narrow: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 20) {
-            Text(model.text("拖动任务更改状态；也可在「调整任务」中更改状态或上下排序。"))
-                .font(font(12)).foregroundColor(DotistDesign.muted)
-            HStack(alignment: .top, spacing: narrow ? 12 : 20) {
-                boardColumn(.todo, "待办", "square")
-                boardColumn(.doing, "进行中", "rectangle.fill")
-                boardColumn(.done, "完成", "checkmark")
-            }
-        }
-    }
-    private func boardColumn(_ status: TaskStatus, _ label: String, _ symbol: String) -> some View {
-        let values = model.ordered(model.tasks.filter { $0.parentId == nil && $0.status == status })
-        return VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                OpticalSymbol(name: symbol, size: 11)
-                OpticalText(title: model.text(label), size: 16, weight: .medium, language: model.language)
-                Spacer()
-                OpticalText(title: "\(values.count)", size: 12, language: model.language).foregroundColor(DotistDesign.muted)
-            }.padding(.bottom, 12).overlay(Rectangle().fill(DotistDesign.rule).frame(height: 1), alignment: .bottom)
-            if values.isEmpty { Text(model.text("暂无任务")).font(font(12)).foregroundColor(DotistDesign.muted).padding(.top, 8) }
-            ForEach(Array(values.enumerated()), id: \.element.id) { index, task in
-                ViewTaskCard(model: model, task: task, previous: index > 0 ? values[index - 1].id : nil, next: index + 1 < values.count ? values[index + 1].id : nil, scope: "board", dropTarget: $dropTarget, dropAfter: $dropAfter)
-            }
-            Spacer(minLength: 0)
-        }.frame(maxWidth: .infinity, minHeight: 400, alignment: .topLeading).contentShape(Rectangle())
-            .onDrop(of: ["public.utf8-plain-text"], delegate: StatusDrop(model: model, status: status))
-    }
-
     private var ganttStart: Date { ganttScale == "week" ? startOfWeek(ganttAnchor) : startOfMonth(ganttAnchor) }
     private var ganttCount: Int {
         if ganttScale == "week" { return 7 }
         return calendar.range(of: .day, in: .month, for: ganttStart)!.count
     }
-    private var ganttTitle: some View {
-        OpticalText(title:"\(ganttStart.dotistDay) – \(day(ganttStart, ganttCount - 1).dotistDay)", size: 20, weight: .semibold, language: model.language)
-    }
-    private var ganttNavigation: some View {
-        HStack(spacing: 8) {
-            tabs([("week", "周"), ("month", "月")], selection: $ganttScale)
-            navigationButton("chevron.left", label: "上一段") { ganttAnchor = ganttScale == "week" ? day(ganttAnchor, -7) : calendar.date(byAdding: .month, value: -1, to: ganttAnchor)! }
-            Button { ganttAnchor = Date() } label: { OpticalText(title: model.text("今天"), size: 13, language: model.language) }.buttonStyle(DotistActionStyle()).modifier(DotistFocusRing())
-            navigationButton("chevron.right", label: "下一段") { ganttAnchor = ganttScale == "week" ? day(ganttAnchor, 7) : calendar.date(byAdding: .month, value: 1, to: ganttAnchor)! }
+
+    // MARK: - Content Builder
+
+    private func rebuildContent() {
+        let savedScroll = scrollView.contentView.bounds.origin
+        contentStack?.removeFromSuperview()
+
+        let viewportW = max(bounds.width, 632)
+        let narrow = viewportW <= 860
+        let padX: CGFloat = narrow ? 16 : 24
+        let innerW = max(632 - padX * 2, viewportW - padX * 2)
+
+        let container = FlippedView(frame: .zero)
+        var y: CGFloat = 12
+
+        if let error = model.error {
+            let errLabel = makeLabel(model.text(error), size: 13, color: DotistDesign.danger)
+            errLabel.frame = CGRect(x: padX, y: y, width: innerW, height: ceil(errLabel.intrinsicContentSize.height))
+            container.addSubview(errLabel)
+            y += errLabel.frame.height + 12
         }
+
+        let bodyView: NSView
+        switch viewMode {
+        case "board":
+            bodyView = buildBoardView(width: innerW, narrow: narrow)
+        case "gantt":
+            bodyView = buildGanttView(width: innerW, narrow: viewportW <= 760)
+        default:
+            let colHeight = max(340, bounds.height - 206)
+            bodyView = buildCalendarView(width: innerW, narrow: narrow, wrapNavigation: viewportW <= 700, columnHeight: colHeight)
+        }
+        bodyView.frame.origin = CGPoint(x: padX, y: y)
+        container.addSubview(bodyView)
+        y += bodyView.frame.height + 20
+
+        let docW = max(viewportW, bodyView.frame.width + padX * 2)
+        let docH = max(scrollView.bounds.height, y)
+        container.frame = CGRect(x: 0, y: 0, width: docW, height: docH)
+        documentView.frame = container.frame
+        documentView.addSubview(container)
+        contentStack = container
+
+        scrollView.contentView.scroll(to: NSPoint(x: min(savedScroll.x, max(0, docW - scrollView.bounds.width)), y: min(savedScroll.y, max(0, docH - scrollView.bounds.height))))
+        scrollView.reflectScrolledClipView(scrollView.contentView)
     }
-    private func ganttView(narrow: Bool) -> some View {
+
+    private func layoutDocument() {
+        guard let contentStack else { return }
+        let docW = max(scrollView.bounds.width, contentStack.frame.width)
+        let docH = max(scrollView.bounds.height, contentStack.frame.height)
+        documentView.frame = CGRect(x: 0, y: 0, width: docW, height: docH)
+    }
+
+    // MARK: - Calendar View
+
+    private func buildCalendarView(width: CGFloat, narrow: Bool, wrapNavigation: Bool, columnHeight: CGFloat) -> NSView {
+        let root = FlippedView()
+        var y: CGFloat = 0
+
+        let titleText = scale == "month"
+            ? dateText(visibleMonth, format: "yyyyMMMM")
+            : scale == "day"
+                ? dateText(selectedDate, format: "yyyyMMMMEEEEd")
+                : "\(dateText(startOfWeek(selectedDate), format: "MMMd")) – \(dateText(day(startOfWeek(selectedDate), 6), format: "MMMd"))"
+        let titleView = OpticalTextView()
+        titleView.configure(title: titleText, size: 20, weight: .semibold, serif: false, language: model.language, color: DotistDesign.ink)
+        let titleSize = titleView.intrinsicContentSize
+
+        let navBar = buildCalendarNavBar()
+        if wrapNavigation {
+            titleView.frame = CGRect(x: 0, y: y, width: min(width, ceil(titleSize.width)), height: ceil(titleSize.height))
+            root.addSubview(titleView)
+            y += titleView.frame.height + 12
+            navBar.frame.origin = CGPoint(x: 0, y: y)
+            root.addSubview(navBar)
+            y += navBar.frame.height + 18
+        } else {
+            let rowH = max(36, max(ceil(titleSize.height), navBar.frame.height))
+            titleView.frame = CGRect(x: 0, y: y + (rowH - ceil(titleSize.height)) / 2, width: min(width - navBar.frame.width - 8, ceil(titleSize.width)), height: ceil(titleSize.height))
+            navBar.frame.origin = CGPoint(x: max(titleView.frame.maxX + 8, width - navBar.frame.width), y: y + (rowH - navBar.frame.height) / 2)
+            root.addSubview(titleView)
+            root.addSubview(navBar)
+            y += rowH + 18
+        }
+
+        if scale == "day" || scale == "week" {
+            let cols = buildCalendarColumns(width: width, minHeight: columnHeight)
+            cols.frame.origin = CGPoint(x: 0, y: y)
+            root.addSubview(cols)
+            y += cols.frame.height + 18
+
+            let unscheduled = buildUnscheduledSection(width: width)
+            unscheduled.frame.origin = CGPoint(x: 0, y: y)
+            root.addSubview(unscheduled)
+            y += unscheduled.frame.height
+        } else if narrow {
+            let grid = buildCalendarGrid(width: width)
+            grid.frame.origin = CGPoint(x: 0, y: y)
+            root.addSubview(grid)
+            y += grid.frame.height + 18
+
+            let agenda = buildSelectedAgenda(width: width)
+            agenda.frame.origin = CGPoint(x: 0, y: y)
+            root.addSubview(agenda)
+            y += agenda.frame.height + 18
+
+            let unscheduled = buildUnscheduledSection(width: width)
+            unscheduled.frame.origin = CGPoint(x: 0, y: y)
+            root.addSubview(unscheduled)
+            y += unscheduled.frame.height
+        } else {
+            let agendaW: CGFloat = 260
+            let gridW = max(320, width - agendaW - 24)
+            let grid = buildCalendarGrid(width: gridW)
+            grid.frame.origin = CGPoint(x: 0, y: y)
+            root.addSubview(grid)
+
+            let side = FlippedView()
+            let selectedAgenda = buildSelectedAgenda(width: agendaW)
+            selectedAgenda.frame.origin = .zero
+            side.addSubview(selectedAgenda)
+            let unscheduled = buildUnscheduledSection(width: agendaW)
+            unscheduled.frame.origin = CGPoint(x: 0, y: selectedAgenda.frame.maxY + 12)
+            side.addSubview(unscheduled)
+            side.frame = CGRect(x: gridW + 24, y: y, width: agendaW, height: unscheduled.frame.maxY)
+            root.addSubview(side)
+
+            y += max(grid.frame.height, side.frame.height)
+        }
+
+        root.frame = CGRect(x: 0, y: 0, width: width, height: y)
+        return root
+    }
+
+    private func buildCalendarNavBar() -> NSView {
+        let bar = FlippedView()
+        var x: CGFloat = 0
+
+        let scaleTabs = DotistTabBarView()
+        scaleTabs.language = model.language
+        scaleTabs.options = [("day", model.text("日")), ("week", model.text("周")), ("month", model.text("月"))]
+        scaleTabs.selection = scale
+        scaleTabs.onSelect = { [weak self] value in
+            guard let self else { return }
+            if self.scale == "month" && value != "month" && !self.calendar.isDate(self.selectedDate, equalTo: self.visibleMonth, toGranularity: .month) {
+                self.selectedDate = self.startOfMonth(self.visibleMonth)
+            }
+            self.scale = value
+            self.rebuildContent()
+        }
+        let stSize = scaleTabs.intrinsicContentSize
+        scaleTabs.frame = CGRect(x: x, y: 0, width: stSize.width, height: 28)
+        bar.addSubview(scaleTabs)
+        x += stSize.width + 12
+
+        let prev = makeNavIconButton(symbol: "chevron.left", label: model.text("上一段")) { [weak self] in self?.movePeriod(-1) }
+        prev.frame = CGRect(x: x, y: 0, width: 28, height: 28)
+        bar.addSubview(prev)
+        x += 34
+
+        let today = makeActionTextButton(title: model.text("今天")) { [weak self] in self?.choose(Date()) }
+        today.frame = CGRect(x: x, y: 0, width: today.frame.width, height: 28)
+        bar.addSubview(today)
+        x += today.frame.width + 6
+
+        let next = makeNavIconButton(symbol: "chevron.right", label: model.text("下一段")) { [weak self] in self?.movePeriod(1) }
+        next.frame = CGRect(x: x, y: 0, width: 28, height: 28)
+        bar.addSubview(next)
+        x += 28
+
+        bar.frame = CGRect(x: 0, y: 0, width: x, height: 28)
+        return bar
+    }
+
+    private func buildCalendarColumns(width: CGFloat, minHeight: CGFloat) -> NSView {
+        let dates = scale == "day" ? [selectedDate] : (0..<7).map { day(startOfWeek(selectedDate), $0) }
+        let colW = width / CGFloat(dates.count)
+        let row = FlippedView()
+        var maxH = minHeight
+
+        var colViews: [CalendarDropZoneView] = []
+        for (i, date) in dates.enumerated() {
+            let col = buildCalendarColumn(date, width: colW, minHeight: minHeight, isDayScale: scale == "day")
+            col.frame.origin = CGPoint(x: CGFloat(i) * colW, y: 0)
+            row.addSubview(col)
+            colViews.append(col)
+            maxH = max(maxH, col.frame.height)
+        }
+        for col in colViews {
+            col.frame.size.height = maxH
+        }
+        row.frame = CGRect(x: 0, y: 0, width: width, height: maxH)
+        return row
+    }
+
+    private func buildCalendarColumn(_ date: Date, width: CGFloat, minHeight: CGFloat, isDayScale: Bool) -> CalendarDropZoneView {
+        let dateKey = date.dotistDay
+        let items = model.ordered(model.tasks.filter { $0.dueDate == dateKey })
+        let isSelected = dateKey == selectedDate.dotistDay
+        let isToday = dateKey == Date().dotistDay
+        let padX: CGFloat = isDayScale ? 12 : 6
+        let innerW = max(40, width - padX * 2)
+
+        let col = CalendarDropZoneView(model: model, dateKey: dateKey, showTrailingRule: true, showTopRule: false)
+        col.onTap = { [weak self] in
+            self?.keyboardDate = dateKey
+            self?.choose(date)
+        }
+        col.onMoveDate = { [weak self] delta in
+            self?.moveDate(date, deltaDays: delta)
+        }
+        col.setAccessibilityLabel(dateText(date, format: "yyyyMMMMEEEEd"))
+        col.setAccessibilityValue(isSelected ? model.text("已选择") : isToday ? model.text("今天") : "")
+
+        var y: CGFloat = 8
+        let weekdayLabel = makeLabel(dateText(date, format: "EEE"), size: 12, color: DotistDesign.muted)
+        weekdayLabel.alignment = .center
+        weekdayLabel.frame = CGRect(x: padX, y: y, width: innerW, height: 16)
+        col.addSubview(weekdayLabel)
+        y += 20
+
+        let dayButton = DotistPlainButton()
+        dayButton.onAction = { [weak self] in
+            self?.keyboardDate = dateKey
+            self?.choose(date)
+        }
+        dayButton.setAccessibilitySelected(isSelected)
+        let dayLabel = makeLabel("\(calendar.component(.day, from: date))", size: 20, weight: isToday || isSelected ? .semibold : .regular, color: isToday ? DotistDesign.accent : DotistDesign.ink)
+        dayLabel.alignment = .center
+        dayLabel.frame = CGRect(x: 0, y: 0, width: innerW, height: 30)
+        dayButton.addSubview(dayLabel)
+        dayButton.frame = CGRect(x: padX, y: y, width: innerW, height: 30)
+        col.addSubview(dayButton)
+        y += 42
+
+        for (idx, task) in items.enumerated() {
+            let card = makeTaskCard(
+                task: task,
+                previous: idx > 0 ? items[idx - 1].id : nil,
+                next: idx + 1 < items.count ? items[idx + 1].id : nil,
+                scope: "date",
+                width: innerW,
+                calendarColumn: true
+            )
+            card.frame.origin = CGPoint(x: padX, y: y)
+            col.addSubview(card)
+            y += card.frame.height + 10
+        }
+
+        if items.isEmpty && isDayScale {
+            let empty = makeLabel(model.text("当天没有任务"), size: 12, color: DotistDesign.muted)
+            empty.frame = CGRect(x: padX, y: y + 12, width: innerW, height: 18)
+            col.addSubview(empty)
+            y += 30
+        }
+
+        col.frame = CGRect(x: 0, y: 0, width: width, height: max(minHeight, y + 12))
+        return col
+    }
+
+    private func buildCalendarGrid(width: CGFloat) -> NSView {
+        let month = startOfMonth(visibleMonth)
+        let start = day(month, -((calendar.component(.weekday, from: month) - calendar.firstWeekday + 7) % 7))
+        let colW = width / 7
+        let cellH: CGFloat = 90
+        let grid = FlippedView()
+
+        for i in 0..<7 {
+            let hdr = makeLabel(dateText(day(start, i), format: "EEE"), size: 12, color: DotistDesign.muted)
+            hdr.alignment = .center
+            hdr.frame = CGRect(x: CGFloat(i) * colW, y: 0, width: colW, height: 18)
+            grid.addSubview(hdr)
+        }
+
+        let headerH: CGFloat = 30
+        for week in 0..<6 {
+            for weekday in 0..<7 {
+                let date = day(start, week * 7 + weekday)
+                let cell = buildCalendarCell(date, width: colW, height: cellH)
+                cell.frame = CGRect(x: CGFloat(weekday) * colW, y: headerH + CGFloat(week) * cellH, width: colW, height: cellH)
+                grid.addSubview(cell)
+            }
+        }
+
+        grid.frame = CGRect(x: 0, y: 0, width: width, height: headerH + 6 * cellH)
+        return grid
+    }
+
+    private func buildCalendarCell(_ date: Date, width: CGFloat, height: CGFloat) -> CalendarDropZoneView {
+        let dateKey = date.dotistDay
+        let items = model.ordered(model.tasks.filter { $0.dueDate == dateKey })
+        let isToday = dateKey == Date().dotistDay
+        let isSelected = dateKey == selectedDate.dotistDay
+        let inMonth = calendar.isDate(date, equalTo: visibleMonth, toGranularity: .month)
+
+        let cell = CalendarDropZoneView(model: model, dateKey: dateKey, showTrailingRule: false, showTopRule: true)
+        cell.onTap = { [weak self] in
+            self?.keyboardDate = dateKey
+            self?.choose(date)
+        }
+        cell.onMoveDate = { [weak self] delta in
+            self?.moveDate(date, deltaDays: delta)
+        }
+        cell.setAccessibilityLabel(dateText(date, format: "yyyyMMMMEEEEd"))
+        cell.setAccessibilityValue(isSelected ? model.text("已选择") : isToday ? model.text("今天") : "")
+
+        let dayBtn = DotistPlainButton()
+        dayBtn.onAction = { [weak self] in
+            self?.keyboardDate = dateKey
+            self?.choose(date)
+        }
+        dayBtn.setAccessibilitySelected(isSelected)
+        let dayColor = isToday ? DotistDesign.accent : inMonth ? DotistDesign.ink : DotistDesign.faint
+        let dayLbl = makeLabel("\(calendar.component(.day, from: date))", size: 12, weight: isToday || isSelected ? .semibold : .regular, color: dayColor)
+        dayLbl.alignment = .center
+        dayLbl.frame = CGRect(x: 0, y: 4, width: 26, height: 18)
+        dayBtn.addSubview(dayLbl)
+        dayBtn.frame = CGRect(x: 4, y: 6, width: 26, height: 24)
+        cell.addSubview(dayBtn)
+
+        var y: CGFloat = 32
+        let innerW = max(20, width - 8)
+        for task in items.prefix(2) {
+            let row = FlippedView(frame: CGRect(x: 4, y: y, width: innerW, height: 16))
+            var rx: CGFloat = 0
+            let rowColor: NSColor = isSelected ? DotistDesign.accent : (task.completed ? DotistDesign.faint : DotistDesign.ink)
+            if task.completed {
+                let sym = OpticalSymbolView()
+                sym.configure(name: "checkmark", size: 9, weight: .regular, color: rowColor)
+                sym.frame = CGRect(x: rx, y: 2, width: 11, height: 12)
+                row.addSubview(sym)
+                rx += 14
+            } else if task.dueDate.map({ $0 < Date().dotistDay }) == true {
+                let sym = OpticalSymbolView()
+                sym.configure(name: "exclamationmark.triangle", size: 9, weight: .regular, color: rowColor)
+                sym.frame = CGRect(x: rx, y: 2, width: 11, height: 12)
+                row.addSubview(sym)
+                rx += 14
+            }
+            let titleLbl = makeLabel(task.title, size: 11, color: rowColor)
+            titleLbl.lineBreakMode = .byTruncatingTail
+            titleLbl.frame = CGRect(x: rx, y: 0, width: max(10, innerW - rx), height: 16)
+            row.addSubview(titleLbl)
+
+            let drag = TaskDragSourceView(id: task.id, title: task.title, font: DotistDesign.nativeFont(11, language: model.language))
+            drag.frame = row.bounds
+            drag.click = { [weak self] in
+                self?.keyboardDate = dateKey
+                self?.choose(date)
+            }
+            drag.begin = { [weak self] in self?.model.beginDrag(task.id, scope: "calendar") }
+            drag.finish = { [weak self] in self?.model.endDrag() }
+            drag.setAccessibilityElement(false)
+            row.addSubview(drag)
+
+            cell.addSubview(row)
+            y += 18
+        }
+
+        if items.count > 2 {
+            let moreText = model.text("另有 {n} 件").replacingOccurrences(of: "{n}", with: "\(items.count - 2)")
+            let moreLbl = makeLabel(moreText, size: 11, color: DotistDesign.muted)
+            moreLbl.frame = CGRect(x: 4, y: y, width: innerW, height: 15)
+            cell.addSubview(moreLbl)
+        }
+
+        return cell
+    }
+
+    private func buildSelectedAgenda(width: CGFloat) -> NSView {
+        let box = FlippedView()
+        var y: CGFloat = 0
+        if scale != "day" {
+            let hdr = makeLabel(dateText(selectedDate, format: "yyyyMMMMEEEEd"), size: 16, weight: .medium, color: DotistDesign.ink)
+            hdr.frame = CGRect(x: 0, y: y, width: width, height: ceil(hdr.intrinsicContentSize.height))
+            box.addSubview(hdr)
+            y += hdr.frame.height + 12
+        }
+        let current = model.ordered(model.tasks.filter { $0.dueDate == selectedDate.dotistDay })
+        for (idx, task) in current.enumerated() {
+            let card = makeTaskCard(
+                task: task,
+                previous: idx > 0 ? current[idx - 1].id : nil,
+                next: idx + 1 < current.count ? current[idx + 1].id : nil,
+                scope: "date",
+                width: width
+            )
+            card.frame.origin = CGPoint(x: 0, y: y)
+            box.addSubview(card)
+            y += card.frame.height + 12
+        }
+        if current.isEmpty {
+            let empty = makeLabel(model.text("当天没有任务"), size: 12, color: DotistDesign.muted)
+            empty.frame = CGRect(x: 0, y: y, width: width, height: 18)
+            box.addSubview(empty)
+            y += 18
+        }
+        box.frame = CGRect(x: 0, y: 0, width: width, height: y)
+        return box
+    }
+
+    private func buildUnscheduledSection(width: CGFloat) -> NSView {
+        let box = FlippedView()
+        let undated = model.ordered(model.tasks.filter { $0.dueDate == nil })
+        var y: CGFloat = 0
+
+        let toggleBtn = DotistPlainButton()
+        toggleBtn.onAction = { [weak self] in
+            guard let self else { return }
+            self.showUnscheduled.toggle()
+            self.rebuildContent()
+        }
+        let chevron = OpticalSymbolView()
+        chevron.configure(name: showUnscheduled ? "chevron.down" : "chevron.right", size: 9, weight: .semibold, color: DotistDesign.ink)
+        chevron.frame = CGRect(x: 0, y: 8, width: 12, height: 14)
+        toggleBtn.addSubview(chevron)
+
+        let title = OpticalTextView()
+        title.configure(title: "\(model.text("未排期")) \(undated.count)", size: 13, weight: .medium, serif: false, language: model.language, color: DotistDesign.ink)
+        let titleSize = title.intrinsicContentSize
+        title.frame = CGRect(x: 20, y: (30 - ceil(titleSize.height)) / 2, width: ceil(titleSize.width), height: ceil(titleSize.height))
+        toggleBtn.addSubview(title)
+        toggleBtn.frame = CGRect(x: 0, y: y, width: width, height: 30)
+        box.addSubview(toggleBtn)
+        y += 30
+
+        if showUnscheduled {
+            y += 10
+            for (idx, task) in undated.enumerated() {
+                let card = makeTaskCard(
+                    task: task,
+                    previous: idx > 0 ? undated[idx - 1].id : nil,
+                    next: idx + 1 < undated.count ? undated[idx + 1].id : nil,
+                    scope: "date",
+                    width: width
+                )
+                card.frame.origin = CGPoint(x: 0, y: y)
+                box.addSubview(card)
+                y += card.frame.height + 12
+            }
+            if undated.isEmpty {
+                let empty = makeLabel(model.text("所有任务均已排期"), size: 12, color: DotistDesign.muted)
+                empty.frame = CGRect(x: 0, y: y, width: width, height: 18)
+                box.addSubview(empty)
+                y += 18
+            }
+        }
+        box.frame = CGRect(x: 0, y: 0, width: width, height: y)
+        return box
+    }
+
+    // MARK: - Board View
+
+    private func buildBoardView(width: CGFloat, narrow: Bool) -> NSView {
+        let root = FlippedView()
+        var y: CGFloat = 0
+
+        let hint = makeLabel(model.text("拖动任务更改状态；也可在「调整任务」中更改状态或上下排序。"), size: 12, color: DotistDesign.muted)
+        hint.frame = CGRect(x: 0, y: y, width: width, height: ceil(hint.intrinsicContentSize.height))
+        root.addSubview(hint)
+        y += hint.frame.height + 20
+
+        let spacing: CGFloat = narrow ? 12 : 20
+        let colW = (width - spacing * 2) / 3
+        let specs: [(TaskStatus, String, String)] = [
+            (.todo, "待办", "square"),
+            (.doing, "进行中", "rectangle.fill"),
+            (.done, "完成", "checkmark"),
+        ]
+
+        var maxH: CGFloat = 400
+        var columns: [BoardDropColumnView] = []
+        for (i, spec) in specs.enumerated() {
+            let col = buildBoardColumn(status: spec.0, label: spec.1, symbol: spec.2, width: colW)
+            col.frame.origin = CGPoint(x: CGFloat(i) * (colW + spacing), y: y)
+            root.addSubview(col)
+            columns.append(col)
+            maxH = max(maxH, col.frame.height)
+        }
+        for col in columns {
+            col.frame.size.height = maxH
+        }
+
+        root.frame = CGRect(x: 0, y: 0, width: width, height: y + maxH)
+        return root
+    }
+
+    private func buildBoardColumn(status: TaskStatus, label: String, symbol: String, width: CGFloat) -> BoardDropColumnView {
+        let values = model.ordered(model.tasks.filter { $0.parentId == nil && $0.status == status })
+        let col = BoardDropColumnView(model: model, status: status)
+
+        let sym = OpticalSymbolView()
+        sym.configure(name: symbol, size: 11, weight: .regular, color: DotistDesign.ink)
+        sym.frame = CGRect(x: 0, y: 5, width: 14, height: 16)
+        col.addSubview(sym)
+
+        let title = OpticalTextView()
+        title.configure(title: model.text(label), size: 16, weight: .medium, serif: false, language: model.language, color: DotistDesign.ink)
+        let titleSize = title.intrinsicContentSize
+        title.frame = CGRect(x: 20, y: 0, width: ceil(titleSize.width), height: ceil(titleSize.height))
+        col.addSubview(title)
+
+        let count = OpticalTextView()
+        count.configure(title: "\(values.count)", size: 12, weight: .regular, serif: false, language: model.language, color: DotistDesign.muted)
+        let countSize = count.intrinsicContentSize
+        count.frame = CGRect(x: width - ceil(countSize.width), y: 4, width: ceil(countSize.width), height: ceil(countSize.height))
+        col.addSubview(count)
+
+        let headerH = max(24, ceil(titleSize.height)) + 12
+        let rule = RuleLineView(horizontal: true, alpha: 1.0)
+        rule.frame = CGRect(x: 0, y: headerH - 1, width: width, height: 1)
+        col.addSubview(rule)
+
+        var y = headerH + 8
+        if values.isEmpty {
+            let empty = makeLabel(model.text("暂无任务"), size: 12, color: DotistDesign.muted)
+            empty.frame = CGRect(x: 0, y: y + 8, width: width, height: 18)
+            col.addSubview(empty)
+            y += 26
+        }
+        for (idx, task) in values.enumerated() {
+            let card = makeTaskCard(
+                task: task,
+                previous: idx > 0 ? values[idx - 1].id : nil,
+                next: idx + 1 < values.count ? values[idx + 1].id : nil,
+                scope: "board",
+                width: width
+            )
+            card.frame.origin = CGPoint(x: 0, y: y)
+            col.addSubview(card)
+            y += card.frame.height + 8
+        }
+
+        col.frame = CGRect(x: 0, y: 0, width: width, height: max(400, y))
+        return col
+    }
+
+    // MARK: - Gantt View
+
+    private func buildGanttView(width: CGFloat, narrow: Bool) -> NSView {
         let roots = model.ordered(model.tasks.filter { $0.parentId == nil })
         let scheduled = roots.filter { $0.startDate != nil || $0.dueDate != nil }
         let undated = roots.filter { $0.startDate == nil && $0.dueDate == nil }
-        return VStack(alignment: .leading, spacing: 12) {
-            Group {
-                if narrow {
-                    VStack(alignment: .leading, spacing: 12) { ganttTitle; ganttNavigation }
-                } else {
-                    HStack(spacing: 12) { ganttTitle; Spacer(minLength: 8); ganttNavigation }
+        let contentW = max(600, width)
+
+        let root = FlippedView()
+        var y: CGFloat = 0
+
+        let titleView = OpticalTextView()
+        titleView.configure(
+            title: "\(ganttStart.dotistDay) – \(day(ganttStart, ganttCount - 1).dotistDay)",
+            size: 20,
+            weight: .semibold,
+            serif: false,
+            language: model.language,
+            color: DotistDesign.ink
+        )
+        let titleSize = titleView.intrinsicContentSize
+
+        let navBar = buildGanttNavBar()
+        if narrow {
+            titleView.frame = CGRect(x: 0, y: y, width: min(contentW, ceil(titleSize.width)), height: ceil(titleSize.height))
+            root.addSubview(titleView)
+            y += titleView.frame.height + 12
+            navBar.frame.origin = CGPoint(x: 0, y: y)
+            root.addSubview(navBar)
+            y += navBar.frame.height + 20
+        } else {
+            let rowH = max(32, max(ceil(titleSize.height), navBar.frame.height))
+            titleView.frame = CGRect(x: 0, y: y + (rowH - ceil(titleSize.height)) / 2, width: ceil(titleSize.width), height: ceil(titleSize.height))
+            navBar.frame.origin = CGPoint(x: max(titleView.frame.maxX + 8, contentW - navBar.frame.width), y: y + (rowH - navBar.frame.height) / 2)
+            root.addSubview(titleView)
+            root.addSubview(navBar)
+            y += rowH + 20
+        }
+
+        let sortLabel = OpticalTextView()
+        sortLabel.configure(title: model.text("排序方式"), size: 12, weight: .regular, serif: false, language: model.language, color: DotistDesign.muted)
+        let sortLblSize = sortLabel.intrinsicContentSize
+        sortLabel.frame = CGRect(x: 0, y: y + (28 - ceil(sortLblSize.height)) / 2, width: ceil(sortLblSize.width), height: ceil(sortLblSize.height))
+        root.addSubview(sortLabel)
+
+        let sortTabs = DotistTabBarView()
+        sortTabs.language = model.language
+        sortTabs.options = [("manual", model.text("手动排序")), ("grouped", model.text("按分组"))]
+        sortTabs.selection = grouped ? "grouped" : "manual"
+        sortTabs.onSelect = { [weak self] mode in
+            self?.grouped = (mode == "grouped")
+            self?.rebuildContent()
+        }
+        let stSize = sortTabs.intrinsicContentSize
+        sortTabs.frame = CGRect(x: sortLabel.frame.maxX + 12, y: y, width: stSize.width, height: 28)
+        root.addSubview(sortTabs)
+        y += 38
+
+        let hint = makeLabel(
+            model.text("拖动横条或边缘调整日期；也可在「调整任务」中输入日期。") + " " + model.text("拖动排序；按住 Option 并使用上下方向键调整。"),
+            size: 12,
+            color: DotistDesign.muted
+        )
+        hint.frame = CGRect(x: 0, y: y, width: contentW, height: ceil(hint.intrinsicContentSize.height))
+        root.addSubview(hint)
+        y += hint.frame.height + 16
+
+        // Day ruler
+        let labelColW: CGFloat = 220
+        let trackW = max(380, contentW - labelColW)
+        let dayW = trackW / CGFloat(ganttCount)
+        for i in 0..<ganttCount {
+            let lbl = makeLabel("\(calendar.component(.day, from: day(ganttStart, i)))", size: 10, color: DotistDesign.muted)
+            lbl.alignment = .center
+            lbl.frame = CGRect(x: labelColW + CGFloat(i) * dayW, y: y, width: dayW, height: 20)
+            root.addSubview(lbl)
+        }
+        y += 24
+
+        if grouped {
+            for group in model.groups {
+                let values = scheduled.filter { $0.category == group.id }
+                guard !values.isEmpty else { continue }
+
+                let groupRow = SurfaceBoxView(cornerRadius: 0)
+                groupRow.frame = CGRect(x: 0, y: y, width: contentW, height: 38)
+
+                let toggleBtn = DotistPlainButton()
+                toggleBtn.onAction = { [weak self] in
+                    guard let self else { return }
+                    if self.collapsedGroups.contains(group.id) { self.collapsedGroups.remove(group.id) }
+                    else { self.collapsedGroups.insert(group.id) }
+                    self.rebuildContent()
                 }
-            }.padding(.bottom, 8)
-            HStack(spacing: 12) {
-                OpticalText(title: model.text("排序方式"), size: 12, language: model.language).foregroundColor(DotistDesign.muted)
-                tabs([("manual", "手动排序"), ("grouped", "按分组")], selection: Binding(get: { grouped ? "grouped" : "manual" }, set: { grouped = $0 == "grouped" }))
+                toggleBtn.frame = CGRect(x: 0, y: 0, width: labelColW, height: 38)
+
+                let chev = OpticalSymbolView()
+                chev.configure(name: collapsedGroups.contains(group.id) ? "chevron.right" : "chevron.down", size: 9, weight: .semibold, color: DotistDesign.ink)
+                chev.frame = CGRect(x: 10, y: 12, width: 12, height: 14)
+                toggleBtn.addSubview(chev)
+
+                let gName = OpticalTextView()
+                gName.configure(title: model.groupDisplayName(group.id), size: 13, weight: .semibold, serif: true, language: model.language, color: DotistDesign.ink)
+                let gnSize = gName.intrinsicContentSize
+                gName.frame = CGRect(x: 26, y: (38 - ceil(gnSize.height)) / 2, width: min(155, ceil(gnSize.width)), height: ceil(gnSize.height))
+                toggleBtn.addSubview(gName)
+
+                let gCount = OpticalTextView()
+                gCount.configure(title: "\(values.count)", size: 12, weight: .regular, serif: false, language: model.language, color: DotistDesign.muted)
+                let gcSize = gCount.intrinsicContentSize
+                gCount.frame = CGRect(x: labelColW - 10 - ceil(gcSize.width), y: (38 - ceil(gcSize.height)) / 2, width: ceil(gcSize.width), height: ceil(gcSize.height))
+                toggleBtn.addSubview(gCount)
+
+                groupRow.addSubview(toggleBtn)
+
+                let groupTrack = GanttGroupTrackView(tasks: values, start: ganttStart, count: ganttCount)
+                groupTrack.frame = CGRect(x: labelColW, y: 0, width: trackW, height: 38)
+                groupRow.addSubview(groupTrack)
+
+                root.addSubview(groupRow)
+                y += 38
+
+                if !collapsedGroups.contains(group.id) {
+                    y = appendGanttRows(values, to: root, y: y, contentW: contentW, labelColW: labelColW, trackW: trackW)
+                }
             }
-            Text(model.text("拖动横条或边缘调整日期；也可在「调整任务」中输入日期。") + " " + model.text("拖动排序；按住 Option 并使用上下方向键调整。"))
-                .font(font(12)).foregroundColor(DotistDesign.muted).padding(.bottom, 8)
-            HStack(spacing: 0) {
-                Color.clear.frame(width: 220, height: 20)
-                HStack(spacing: 0) { ForEach(0..<ganttCount, id: \.self) { index in Text("\(calendar.component(.day, from: day(ganttStart, index)))").font(font(10)).foregroundColor(DotistDesign.muted).frame(maxWidth: .infinity) } }
-            }.frame(minWidth: 600)
+        } else {
+            y = appendGanttRows(scheduled, to: root, y: y, contentW: contentW, labelColW: labelColW, trackW: trackW)
+        }
+
+        if !undated.isEmpty {
+            y += 18
+            let hdr = makeLabel("\(model.text("未排期")) \(undated.count)", size: 16, weight: .medium, color: DotistDesign.ink)
+            hdr.frame = CGRect(x: 0, y: y, width: contentW, height: ceil(hdr.intrinsicContentSize.height))
+            root.addSubview(hdr)
+            y += hdr.frame.height + 10
+
+            let cardW = min(400, contentW)
             if grouped {
-                ForEach(model.groups) { group in
-                    let values = scheduled.filter { $0.category == group.id }
-                    if !values.isEmpty {
-                        HStack(spacing: 0) {
-                            Button {
-                                if collapsed.contains(group.id) { collapsed.remove(group.id) } else { collapsed.insert(group.id) }
-                            } label: {
-                                HStack {
-                                    OpticalSymbol(name: collapsed.contains(group.id) ? "chevron.right" : "chevron.down", size: 9, weight: .semibold)
-                                    OpticalText(title: model.groupDisplayName(group.id), size: 13, weight: .semibold, serif: true, language: model.language).foregroundColor(DotistDesign.ink)
-                                    Spacer()
-                                    OpticalText(title: "\(values.count)", size: 12, language: model.language)
-                                }.padding(.horizontal, 10).frame(width: 220, height: 38).contentShape(Rectangle())
-                            }.buttonStyle(.plain).modifier(DotistFocusRing())
-                            GanttGroupTrack(group: group, tasks: values, start: ganttStart, count: ganttCount)
-                        }.frame(minWidth: 600, minHeight: 38).background(DotistDesign.surface)
-                        if !collapsed.contains(group.id) { ganttRows(values) }
+                for group in model.groups {
+                    let values = undated.filter { $0.category == group.id }
+                    guard !values.isEmpty else { continue }
+                    let gLbl = makeLabel(model.groupDisplayName(group.id), size: 12, weight: .semibold, serif: true, color: DotistDesign.ink)
+                    gLbl.frame = CGRect(x: 0, y: y + 8, width: cardW, height: 18)
+                    root.addSubview(gLbl)
+                    y += 30
+                    for (idx, task) in values.enumerated() {
+                        let card = makeTaskCard(task: task, previous: idx > 0 ? values[idx - 1].id : nil, next: idx + 1 < values.count ? values[idx + 1].id : nil, scope: "unscheduled", width: cardW, grouped: grouped)
+                        card.frame.origin = CGPoint(x: 0, y: y)
+                        root.addSubview(card)
+                        y += card.frame.height + 8
                     }
-                }
-            } else { ganttRows(scheduled) }
-            if !undated.isEmpty {
-                Text("\(model.text("未排期")) \(undated.count)").font(font(16, .medium)).padding(.top, 18)
-                if grouped {
-                    ForEach(model.groups) { group in
-                        let values = undated.filter { $0.category == group.id }
-                        if !values.isEmpty {
-                            Text(model.groupDisplayName(group.id)).font(font(12, .semibold, serif: true)).foregroundColor(DotistDesign.ink).padding(.top, 8)
-                            unscheduledRows(values)
-                        }
-                    }
-                } else { unscheduledRows(undated) }
-            }
-        }
-    }
-    private func ganttRows(_ values: [DotistTask]) -> some View {
-        ForEach(Array(values.enumerated()), id: \.element.id) { index, task in
-            GanttRowLayout {
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack(alignment: .center, spacing: 4) {
-                        OpticalText(title: task.title, size: 14, weight: .semibold, language: model.language).lineLimit(3).frame(maxWidth: .infinity, alignment: .leading)
-                            .overlay(TaskDragSource(model: model, task: task, scope: "scheduled", font: DotistDesign.nativeFont(14, weight: .semibold, language: model.language)).accessibilityHidden(true))
-                        ViewTaskCard(model: model, task: task, previous: index > 0 ? values[index - 1].id : nil, next: index + 1 < values.count ? values[index + 1].id : nil, scope: "scheduled", compact: true, grouped: grouped, dropTarget: $dropTarget, dropAfter: $dropAfter).frame(width: 22)
-                    }
-                    let children = model.children(of: task)
-                    if !children.isEmpty { Text(model.text("子任务 {done}/{total}").replacingOccurrences(of: "{done}", with: "\(children.filter(\.completed).count)").replacingOccurrences(of: "{total}", with: "\(children.count)")).font(font(12)) }
-                    if task.dueDate.map({ $0 < Date().dotistDay }) == true && !task.completed { IconTextRow(spacing: 3) { OpticalSymbol(name: "exclamationmark.triangle", size: 10); OpticalText(title: model.text("已逾期"), size: 12, language: model.language) }.foregroundColor(DotistDesign.danger) }
-                }.padding(8).frame(width: 220, alignment: .leading)
-                    .background(GeometryReader { geometry in
-                        Color.clear.onAppear { ganttLabelHeights[task.id] = geometry.size.height }.onChange(of: geometry.size.height) { ganttLabelHeights[task.id] = $0 }
-                    })
-                    .contentShape(Rectangle())
-                    .onDrop(of: ["public.utf8-plain-text"], delegate: ViewReorderDrop(model: model, task: task, scope: "scheduled", grouped: grouped, height: ganttLabelHeights[task.id] ?? 56, target: $dropTarget, after: $dropAfter))
-                GanttTrack(model: model, task: task, start: ganttStart, count: ganttCount)
-            }.frame(minWidth: 600, minHeight: 56).overlay(Rectangle().fill(DotistDesign.rule).frame(height: 1), alignment: .bottom)
-        }
-    }
-    private func unscheduledRows(_ values: [DotistTask]) -> some View {
-        ForEach(Array(values.enumerated()), id: \.element.id) { index, task in
-            ViewTaskCard(model: model, task: task, previous: index > 0 ? values[index - 1].id : nil, next: index + 1 < values.count ? values[index + 1].id : nil, scope: "unscheduled", grouped: grouped, dropTarget: $dropTarget, dropAfter: $dropAfter).frame(maxWidth: 400)
-        }
-    }
-}
-
-struct CalendarFocusModifier: ViewModifier {
-    let date: String
-    @Binding var keyboardDate: String?
-    @FocusState private var focused: Bool
-    func body(content: Content) -> some View {
-        content.focusable(true).focused($focused).focusEffectDisabled()
-            .onAppear { if keyboardDate == date { focused = true } }
-            .onChange(of: keyboardDate) { _, value in if value == date { focused = true } }
-    }
-}
-
-private struct ViewTaskCard: View {
-    @ObservedObject var model: AppModel
-    let task: DotistTask
-    let previous: String?
-    let next: String?
-    let scope: String
-    var compact = false
-    var calendarColumn = false
-    var grouped = false
-    @Binding var dropTarget: String?
-    @Binding var dropAfter: Bool
-    @State private var open = false
-    @State private var hovered = false
-    @State private var height: CGFloat = 64
-    @State private var editedTitle = ""
-
-    private func font(_ size: CGFloat, _ weight: NSFont.Weight = .regular) -> Font { DotistDesign.textFont(size, weight: weight, language: model.language) }
-    private var groupColor: Color { DotistDesign.muted }
-
-    private var completionButton: some View {
-        Button { model.complete(task) } label: {
-            ZStack {
-                Circle().stroke(task.completed ? DotistDesign.accent : DotistDesign.faint, lineWidth: 1.5)
-                if task.completed { Circle().fill(DotistDesign.accent); OpticalSymbol(name: "checkmark", size: calendarColumn ? 8 : 10, weight: .bold).foregroundColor(.white) }
-            }.frame(width: calendarColumn ? 14 : 18, height: calendarColumn ? 14 : 18).contentShape(Rectangle())
-        }.buttonStyle(.plain).modifier(DotistFocusRing())
-            .accessibilityLabel(Text(model.text(task.completed ? "恢复 {title}" : "完成 {title}").replacingOccurrences(of: "{title}", with: task.title)))
-    }
-
-    private var adjustmentButton: some View {
-        Button { open = true } label: {
-            OpticalSymbol(name: "ellipsis", size: 12, weight: .medium).frame(width: 18, height: 18).contentShape(Rectangle())
-        }.buttonStyle(.plain).modifier(DotistFocusRing())
-            .foregroundColor(hovered || open ? DotistDesign.ink : DotistDesign.faint)
-            .accessibilityLabel(Text(model.text("调整任务") + " " + task.title))
-            .help(model.text("调整任务"))
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: calendarColumn ? 6 : 8) {
-            if calendarColumn {
-                Button { open = true } label: {
-                    Text(task.title).font(font(12)).foregroundColor(task.completed ? DotistDesign.faint : DotistDesign.ink)
-                        .lineLimit(4).frame(maxWidth: .infinity, alignment: .leading)
-                        .fixedSize(horizontal: false, vertical: true).contentShape(Rectangle())
-                        .overlay(TaskDragSource(model: model, task: task, scope: scope, font: DotistDesign.nativeFont(12, language: model.language), click: { open = true }).accessibilityHidden(true))
-                }.buttonStyle(.plain).modifier(DotistFocusRing())
-                HStack(alignment: .center, spacing: 4) {
-                    completionButton
-                    VStack(alignment: .leading, spacing: 2) {
-                        OpticalText(title: model.group(for: task)?.name ?? "", size: 10, serif: true, language: model.language).foregroundColor(groupColor).lineLimit(1)
-                        if task.parentId != nil { Text(model.text("子任务")).lineLimit(1) }
-                    }.font(font(10)).foregroundColor(DotistDesign.muted).frame(maxWidth: .infinity, alignment: .leading)
-                    adjustmentButton
-                }
-                if task.dueDate.map({ $0 < Date().dotistDay }) == true && !task.completed {
-                    Text(model.text("已逾期")).font(font(10)).foregroundColor(DotistDesign.danger)
                 }
             } else {
-                HStack(alignment: .center, spacing: 7) {
-                    if !compact {
-                        completionButton
-                        OpticalText(title: task.title, size: 14, language: model.language).foregroundColor(task.completed ? DotistDesign.faint : DotistDesign.ink).frame(maxWidth: .infinity, alignment: .leading)
-                            .overlay(TaskDragSource(model: model, task: task, scope: scope, font: DotistDesign.nativeFont(14, language: model.language)).accessibilityHidden(true))
-                    } else { Spacer(minLength: 0) }
-                    adjustmentButton
-                }
-                if !compact {
-                    VStack(alignment: .leading, spacing: 3) {
-                        OpticalText(title: model.group(for: task)?.name ?? "", size: 11, serif: true, language: model.language).foregroundColor(groupColor)
-                        if task.parentId != nil { Text(model.text("子任务")) }
-                        if let due = task.dueDate { Text(due) }
-                        if task.dueDate.map({ $0 < Date().dotistDay }) == true && !task.completed {
-                            Text(model.text("已逾期")).foregroundColor(DotistDesign.danger)
-                        }
-                        if scope == "board" {
-                            let children = model.children(of: task)
-                            if !children.isEmpty { Text(model.text("子任务 {done}/{total}").replacingOccurrences(of: "{done}", with: "\(children.filter(\.completed).count)").replacingOccurrences(of: "{total}", with: "\(children.count)")) }
-                        }
-                    }.font(font(12)).foregroundColor(DotistDesign.muted)
+                for (idx, task) in undated.enumerated() {
+                    let card = makeTaskCard(task: task, previous: idx > 0 ? undated[idx - 1].id : nil, next: idx + 1 < undated.count ? undated[idx + 1].id : nil, scope: "unscheduled", width: cardW, grouped: grouped)
+                    card.frame.origin = CGPoint(x: 0, y: y)
+                    root.addSubview(card)
+                    y += card.frame.height + 8
                 }
             }
         }
-        .padding(compact ? 0 : calendarColumn ? 6 : 12)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(compact ? Color.clear : calendarColumn ? groupColor.opacity(0.07) : DotistDesign.surface)
-        .cornerRadius(calendarColumn ? 6 : 8)
-        .overlay(alignment: dropAfter ? .bottom : .top) {
-            if dropTarget == task.id {
-                Rectangle().fill(DotistDesign.accent).frame(height: 2).padding(.horizontal, 4)
-                    .allowsHitTesting(false)
-            }
-        }
-        .background(GeometryReader { geometry in
-            Color.clear.onAppear { height = geometry.size.height }.onChange(of: geometry.size.height) { height = $0 }
-        })
-        .onHover { hovered = $0 }
-        .focusable(true).modifier(DotistFocusRing())
-        .onMoveCommand { direction in
-            guard NSEvent.modifierFlags.contains(.option) else { return }
-            if direction == .up, let previous { model.reorder(task.id, relativeTo: previous, after: false, allTasks: true) }
-            if direction == .down, let next { model.reorder(task.id, relativeTo: next, after: true, allTasks: true) }
-        }
-        .onDrop(of: ["public.utf8-plain-text"], delegate: ViewReorderDrop(model: model, task: task, scope: scope, grouped: grouped, height: height, target: $dropTarget, after: $dropAfter))
-        .contextMenu {
-            Button(model.text("调整任务")) { open = true }
-            Button(model.text("上移")) { if let previous { model.reorder(task.id, relativeTo: previous, after: false, allTasks: true) } }.disabled(previous == nil)
-            Button(model.text("下移")) { if let next { model.reorder(task.id, relativeTo: next, after: true, allTasks: true) } }.disabled(next == nil)
-        }
-        .popover(isPresented: $open, arrowEdge: .trailing) { adjustments }
+
+        root.frame = CGRect(x: 0, y: 0, width: contentW, height: y)
+        return root
     }
 
-    private func commitEditedTitle() {
-        let trimmed = editedTitle.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, trimmed != task.title else { return }
-        model.change { _ = try $0.patchTask(id: task.id, title: trimmed) }
+    private func buildGanttNavBar() -> NSView {
+        let bar = FlippedView()
+        var x: CGFloat = 0
+
+        let scaleTabs = DotistTabBarView()
+        scaleTabs.language = model.language
+        scaleTabs.options = [("week", model.text("周")), ("month", model.text("月"))]
+        scaleTabs.selection = ganttScale
+        scaleTabs.onSelect = { [weak self] value in
+            self?.ganttScale = value
+            self?.rebuildContent()
+        }
+        let stSize = scaleTabs.intrinsicContentSize
+        scaleTabs.frame = CGRect(x: x, y: 0, width: stSize.width, height: 28)
+        bar.addSubview(scaleTabs)
+        x += stSize.width + 12
+
+        let prev = makeNavIconButton(symbol: "chevron.left", label: model.text("上一段")) { [weak self] in
+            guard let self else { return }
+            self.ganttAnchor = self.ganttScale == "week" ? self.day(self.ganttAnchor, -7) : self.calendar.date(byAdding: .month, value: -1, to: self.ganttAnchor)!
+            self.rebuildContent()
+        }
+        prev.frame = CGRect(x: x, y: 0, width: 28, height: 28)
+        bar.addSubview(prev)
+        x += 34
+
+        let today = makeActionTextButton(title: model.text("今天")) { [weak self] in
+            self?.ganttAnchor = Date()
+            self?.rebuildContent()
+        }
+        today.frame = CGRect(x: x, y: 0, width: today.frame.width, height: 28)
+        bar.addSubview(today)
+        x += today.frame.width + 6
+
+        let next = makeNavIconButton(symbol: "chevron.right", label: model.text("下一段")) { [weak self] in
+            guard let self else { return }
+            self.ganttAnchor = self.ganttScale == "week" ? self.day(self.ganttAnchor, 7) : self.calendar.date(byAdding: .month, value: 1, to: self.ganttAnchor)!
+            self.rebuildContent()
+        }
+        next.frame = CGRect(x: x, y: 0, width: 28, height: 28)
+        bar.addSubview(next)
+        x += 28
+
+        bar.frame = CGRect(x: 0, y: 0, width: x, height: 28)
+        return bar
     }
 
-    private var adjustments: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            TextField(model.text("任务内容"), text: $editedTitle, onCommit: commitEditedTitle)
-                .textFieldStyle(.plain)
-                .font(font(14, .medium))
-                .padding(.horizontal, 8).padding(.vertical, 6)
-                .background(DotistDesign.surface)
-                .cornerRadius(6)
-                .modifier(DotistFocusRing())
-                .onAppear { editedTitle = task.title }
-                .onChange(of: task.title) { _, newValue in editedTitle = newValue }
-            Picker(model.text("状态"), selection: Binding(get: { task.status.rawValue }, set: { value in
-                guard let status = TaskStatus(rawValue: value) else { return }
-                model.change { _ = try $0.patchTask(id: task.id, status: status) }
-            })) {
-                Text(model.text("待办")).tag("todo")
-                Text(model.text("进行中")).tag("doing")
-                Text(model.text("完成")).tag("done")
-            }.modifier(DotistFocusRing())
-            TaskDateField(model: model, task: task, start: true)
-            TaskDateField(model: model, task: task, start: false)
-            HStack(spacing: 8) {
-                Button(model.text("上移")) { if let previous { model.reorder(task.id, relativeTo: previous, after: false, allTasks: true) } }
-                    .disabled(previous == nil).buttonStyle(DotistActionStyle()).modifier(DotistFocusRing())
-                Button(model.text("下移")) { if let next { model.reorder(task.id, relativeTo: next, after: true, allTasks: true) } }
-                    .disabled(next == nil).buttonStyle(DotistActionStyle()).modifier(DotistFocusRing())
-                Spacer(minLength: 0)
-                Button(model.text("完成")) { commitEditedTitle(); open = false }.buttonStyle(DotistActionStyle()).modifier(DotistFocusRing())
+    private func appendGanttRows(_ values: [DotistTask], to root: FlippedView, y startY: CGFloat, contentW: CGFloat, labelColW: CGFloat, trackW: CGFloat) -> CGFloat {
+        var y = startY
+        for (idx, task) in values.enumerated() {
+            let prevID = idx > 0 ? values[idx - 1].id : nil
+            let nextID = idx + 1 < values.count ? values[idx + 1].id : nil
+
+            let labelBox = ViewReorderDropZoneView(model: model, task: task, scope: "scheduled", grouped: grouped)
+            var ly: CGFloat = 8
+            let titleW = labelColW - 16 - 26
+            let titleLbl = makeWrappingLabel(task.title, size: 14, weight: .semibold, color: DotistDesign.ink, maxWidth: titleW, maxLines: 3)
+            let titleH = max(20, ceil(titleLbl.frame.height))
+            titleLbl.frame = CGRect(x: 8, y: ly, width: titleW, height: titleH)
+            labelBox.addSubview(titleLbl)
+
+            let drag = TaskDragSourceView(id: task.id, title: task.title, font: DotistDesign.nativeFont(14, weight: .semibold, language: model.language))
+            drag.frame = titleLbl.frame
+            drag.begin = { [weak self] in self?.model.beginDrag(task.id, scope: "scheduled") }
+            drag.finish = { [weak self] in self?.model.endDrag() }
+            drag.setAccessibilityElement(false)
+            labelBox.addSubview(drag)
+
+            let compactBtn = makeTaskCard(task: task, previous: prevID, next: nextID, scope: "scheduled", width: 22, compact: true, grouped: grouped)
+            compactBtn.frame = CGRect(x: labelColW - 8 - 22, y: ly, width: 22, height: 22)
+            labelBox.addSubview(compactBtn)
+            ly += titleH + 4
+
+            let children = model.children(of: task)
+            if !children.isEmpty {
+                let text = model.text("子任务 {done}/{total}")
+                    .replacingOccurrences(of: "{done}", with: "\(children.filter(\.completed).count)")
+                    .replacingOccurrences(of: "{total}", with: "\(children.count)")
+                let childLbl = makeLabel(text, size: 12, color: DotistDesign.ink)
+                childLbl.frame = CGRect(x: 8, y: ly, width: labelColW - 16, height: 16)
+                labelBox.addSubview(childLbl)
+                ly += 20
             }
-        }.font(font(12)).modifier(DotistControlTint()).foregroundColor(DotistDesign.ink).padding(16).frame(width: 280)
-            .onDisappear { commitEditedTitle() }
+
+            if task.dueDate.map({ $0 < Date().dotistDay }) == true && !task.completed {
+                let sym = OpticalSymbolView()
+                sym.configure(name: "exclamationmark.triangle", size: 10, weight: .regular, color: DotistDesign.danger)
+                sym.frame = CGRect(x: 8, y: ly + 2, width: 12, height: 12)
+                labelBox.addSubview(sym)
+
+                let overdueLbl = makeLabel(model.text("已逾期"), size: 12, color: DotistDesign.danger)
+                overdueLbl.frame = CGRect(x: 23, y: ly, width: labelColW - 31, height: 16)
+                labelBox.addSubview(overdueLbl)
+                ly += 20
+            }
+
+            let rowH = max(56, ly + 8)
+            let rowView = FlippedView(frame: CGRect(x: 0, y: y, width: contentW, height: rowH))
+            labelBox.frame = CGRect(x: 0, y: 0, width: labelColW, height: rowH)
+            rowView.addSubview(labelBox)
+
+            let track = GanttTrackView(model: model, task: task, start: ganttStart, count: ganttCount)
+            track.frame = CGRect(x: labelColW, y: 0, width: trackW, height: rowH)
+            rowView.addSubview(track)
+
+            let rule = RuleLineView(horizontal: true, alpha: 1.0)
+            rule.frame = CGRect(x: 0, y: rowH - 1, width: contentW, height: 1)
+            rowView.addSubview(rule)
+
+            root.addSubview(rowView)
+            y += rowH
+        }
+        return y
+    }
+
+    // MARK: - Helpers
+
+    private func makeTaskCard(
+        task: DotistTask,
+        previous: String?,
+        next: String?,
+        scope: String,
+        width: CGFloat,
+        compact: Bool = false,
+        calendarColumn: Bool = false,
+        grouped: Bool = false
+    ) -> ViewTaskCardView {
+        let card = ViewTaskCardView(
+            model: model,
+            task: task,
+            previous: previous,
+            next: next,
+            scope: scope,
+            width: width,
+            compact: compact,
+            calendarColumn: calendarColumn,
+            grouped: grouped
+        )
+        card.onPresentAdjustments = { [weak self] anchor, task, prev, nxt in
+            self?.presentAdjustments(from: anchor, task: task, previous: prev, next: nxt)
+        }
+        return card
+    }
+
+    private func presentAdjustments(from anchor: NSView, task: DotistTask, previous: String?, next: String?) {
+        activePopover?.performClose(nil)
+        let popover = NSPopover()
+        popover.behavior = .transient
+        popover.animates = !LayoutMotionInputs.shouldReduceMotion(false)
+        let controller = TaskAdjustmentPopoverController(
+            model: model,
+            task: task,
+            previous: previous,
+            next: next
+        ) { [weak popover] in
+            popover?.performClose(nil)
+        }
+        popover.contentViewController = controller
+        popover.show(relativeTo: anchor.bounds, of: anchor, preferredEdge: .maxX)
+        activePopover = popover
+    }
+
+    private func makeNavIconButton(symbol: String, label: String, action: @escaping () -> Void) -> DotistPlainButton {
+        let btn = DotistPlainButton()
+        btn.onAction = action
+        btn.setAccessibilityLabel(label)
+        let sym = OpticalSymbolView()
+        sym.configure(name: symbol, size: 11, weight: .regular, color: DotistDesign.ink)
+        sym.frame = CGRect(x: 7, y: 7, width: 14, height: 14)
+        btn.addSubview(sym)
+        return btn
+    }
+
+    private func makeActionTextButton(title: String, action: @escaping () -> Void) -> DotistPlainButton {
+        let btn = DotistPlainButton()
+        btn.onAction = action
+        let lbl = OpticalTextView()
+        lbl.configure(title: title, size: 13, weight: .regular, serif: false, language: model.language, color: DotistDesign.ink)
+        let sz = lbl.intrinsicContentSize
+        let w = ceil(sz.width) + 12
+        lbl.frame = CGRect(x: 6, y: (28 - ceil(sz.height)) / 2, width: ceil(sz.width), height: ceil(sz.height))
+        btn.addSubview(lbl)
+        btn.frame = CGRect(x: 0, y: 0, width: w, height: 28)
+        btn.setAccessibilityLabel(title)
+        return btn
+    }
+
+    private func makeLabel(_ text: String, size: CGFloat, weight: NSFont.Weight = .regular, serif: Bool = false, color: NSColor) -> NSTextField {
+        let lbl = NSTextField(labelWithString: text)
+        lbl.font = DotistDesign.font(size, weight: weight, serif: serif, language: model.language)
+        lbl.textColor = color
+        lbl.lineBreakMode = .byTruncatingTail
+        lbl.maximumNumberOfLines = 1
+        return lbl
+    }
+
+    private func makeWrappingLabel(_ text: String, size: CGFloat, weight: NSFont.Weight = .regular, color: NSColor, maxWidth: CGFloat, maxLines: Int) -> NSTextField {
+        let lbl = NSTextField(wrappingLabelWithString: text)
+        lbl.font = DotistDesign.font(size, weight: weight, language: model.language)
+        lbl.textColor = color
+        lbl.maximumNumberOfLines = maxLines
+        lbl.preferredMaxLayoutWidth = maxWidth
+        let size = lbl.sizeThatFits(NSSize(width: maxWidth, height: .greatestFiniteMagnitude))
+        lbl.frame = CGRect(origin: .zero, size: CGSize(width: maxWidth, height: ceil(size.height)))
+        return lbl
     }
 }
 
-private struct TaskDateField: View {
-    @ObservedObject var model: AppModel
-    let task: DotistTask
-    let start: Bool
-    @State private var draft = ""
-    @State private var base = ""
-    @State private var conflict = false
-    @State private var saving = false
-    @State private var pendingSave: String?
-    private var current: String {
-        let latest = model.tasks.first { $0.id == task.id } ?? task
-        return (start ? latest.startDate : latest.dueDate) ?? ""
+// MARK: - Drop Zones & Helper Views
+
+private final class RuleLineView: NSView {
+    private let horizontal: Bool
+    private let lineAlpha: CGFloat
+
+    init(horizontal: Bool, alpha: CGFloat) {
+        self.horizontal = horizontal
+        self.lineAlpha = alpha
+        super.init(frame: .zero)
+        wantsLayer = true
     }
-    var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack {
-                Text(model.text(start ? "开始日" : "到期日"))
-                TextField("YYYY-MM-DD", text: $draft, onCommit: save)
-                    .textFieldStyle(.plain)
-                    .padding(.horizontal, 8).padding(.vertical, 6)
-                    .background(RoundedRectangle(cornerRadius: 6).fill(DotistDesign.surface))
-                    .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(DotistDesign.rule, lineWidth: 0.5))
-                    .modifier(DotistFocusRing())
-                    .accessibilityLabel(Text(model.text(start ? "开始日" : "到期日")))
-            }
-            if conflict {
-                Text(model.text("日期已被其他操作更新，请先确认当前值。")).foregroundColor(DotistDesign.danger)
-                Button(model.text("使用最新日期")) { draft = current; base = current; conflict = false }.buttonStyle(DotistActionStyle()).modifier(DotistFocusRing())
-            }
-        }
-        .onAppear { draft = current; base = current }
-        .onChange(of: current) { value in
-            if draft == base { draft = value; base = value }
-        }
+
+    required init?(coder: NSCoder) { nil }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateColor()
     }
-    private func save() { submit(draft) }
-    private func submit(_ requested: String) {
-        guard !saving else { pendingSave = requested; return }
-        guard current == base || requested == current else { conflict = true; return }
-        if requested == current { base = current; conflict = false; return }
-        let value = requested.isEmpty ? nil : requested
-        saving = true
-        model.change(completed: {
-            base = value ?? ""; conflict = false; saving = false
-            if let pending = pendingSave { pendingSave = nil; DispatchQueue.main.async { submit(pending) } }
-        }, failed: { saving = false; pendingSave = nil }) { store in
-            if start { _ = try store.setStartDate(task.id, date: value) } else { _ = try store.setDueDate(task.id, date: value) }
+
+    override func layout() {
+        super.layout()
+        updateColor()
+    }
+
+    private func updateColor() {
+        DotistMotion.disableActions {
+            layer?.backgroundColor = DotistDesign.resolve(DotistDesign.rule.withAlphaComponent(lineAlpha), in: effectiveAppearance)
         }
     }
 }
 
-private struct DateDrop: DropDelegate {
-    let model: AppModel
-    let date: String
-    func validateDrop(info: DropInfo) -> Bool { return true }
-    func performDrop(info: DropInfo) -> Bool {
+private final class SurfaceBoxView: FlippedView {
+    private let cornerRadius: CGFloat
+    private let customColor: NSColor?
+
+    init(cornerRadius: CGFloat, customColor: NSColor? = nil) {
+        self.cornerRadius = cornerRadius
+        self.customColor = customColor
+        super.init(frame: .zero)
+        wantsLayer = true
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateColor()
+    }
+
+    override func layout() {
+        super.layout()
+        updateColor()
+    }
+
+    private func updateColor() {
+        DotistMotion.disableActions {
+            layer?.cornerRadius = cornerRadius
+            layer?.cornerCurve = .continuous
+            layer?.backgroundColor = DotistDesign.resolve(customColor ?? DotistDesign.surface, in: effectiveAppearance)
+        }
+    }
+}
+
+@MainActor
+private final class CalendarDropZoneView: FlippedView {
+    private let model: AppModel
+    private let dateKey: String
+    private let showTrailingRule: Bool
+    private let showTopRule: Bool
+    private let ruleLayer = CALayer()
+
+    var onTap: (() -> Void)?
+    var onMoveDate: ((Int) -> Void)?
+
+    init(model: AppModel, dateKey: String, showTrailingRule: Bool, showTopRule: Bool) {
+        self.model = model
+        self.dateKey = dateKey
+        self.showTrailingRule = showTrailingRule
+        self.showTopRule = showTopRule
+        super.init(frame: .zero)
+        wantsLayer = true
+        if showTrailingRule || showTopRule {
+            layer?.addSublayer(ruleLayer)
+        }
+        registerForDraggedTypes([.string])
+    }
+
+    required init?(coder: NSCoder) { nil }
+    override var acceptsFirstResponder: Bool { true }
+
+    override func mouseDown(with event: NSEvent) {
+        window?.makeFirstResponder(self)
+        onTap?()
+    }
+
+    override func keyDown(with event: NSEvent) {
+        switch event.keyCode {
+        case 123: onMoveDate?(-1)
+        case 124: onMoveDate?(1)
+        case 126: onMoveDate?(-7)
+        case 125: onMoveDate?(7)
+        default: super.keyDown(with: event)
+        }
+    }
+
+    override func layout() {
+        super.layout()
+        updateRule()
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateRule()
+    }
+
+    private func updateRule() {
+        DotistMotion.disableActions {
+            if showTrailingRule {
+                ruleLayer.frame = CGRect(x: bounds.width - 0.5, y: 0, width: 0.5, height: bounds.height)
+                ruleLayer.backgroundColor = DotistDesign.resolve(DotistDesign.rule.withAlphaComponent(0.55), in: effectiveAppearance)
+            } else if showTopRule {
+                ruleLayer.frame = CGRect(x: 0, y: 0, width: bounds.width, height: 0.5)
+                ruleLayer.backgroundColor = DotistDesign.resolve(DotistDesign.rule, in: effectiveAppearance)
+            }
+        }
+    }
+
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        model.dragId != nil ? .move : []
+    }
+
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
         guard let id = model.dragId, let task = model.tasks.first(where: { $0.id == id }) else { return false }
         model.endDrag()
-        if task.dueDate == date { return true }
-        model.change { _ = try $0.setDueDate(id, date: date) }
+        if task.dueDate == dateKey { return true }
+        model.change { _ = try $0.setDueDate(id, date: self.dateKey) }
         return true
     }
 }
-private struct StatusDrop: DropDelegate {
-    let model: AppModel
-    let status: TaskStatus
-    func performDrop(info: DropInfo) -> Bool {
+
+@MainActor
+private final class BoardDropColumnView: FlippedView {
+    private let model: AppModel
+    private let status: TaskStatus
+
+    init(model: AppModel, status: TaskStatus) {
+        self.model = model
+        self.status = status
+        super.init(frame: .zero)
+        registerForDraggedTypes([.string])
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        model.dragId != nil ? .move : []
+    }
+
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
         guard let id = model.dragId, let task = model.tasks.first(where: { $0.id == id }) else { return false }
         model.endDrag()
         if task.status == status { return true }
-        model.change { _ = try $0.patchTask(id: id, status: status) }
+        model.change { _ = try $0.patchTask(id: id, status: self.status) }
         return true
     }
 }
-private struct ViewReorderDrop: DropDelegate {
+
+@MainActor
+private class ViewReorderDropZoneView: FlippedView {
     let model: AppModel
     let task: DotistTask
     let scope: String
     let grouped: Bool
-    let height: CGFloat
-    @Binding var target: String?
-    @Binding var after: Bool
-    private var allowed: Bool {
+
+    private let indicatorLayer = CALayer()
+    private var showingIndicator = false
+    private var indicatorAfter = false
+
+    init(model: AppModel, task: DotistTask, scope: String, grouped: Bool) {
+        self.model = model
+        self.task = task
+        self.scope = scope
+        self.grouped = grouped
+        super.init(frame: .zero)
+        wantsLayer = true
+        indicatorLayer.isHidden = true
+        layer?.addSublayer(indicatorLayer)
+        registerForDraggedTypes([.string])
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    private var reorderAllowed: Bool {
         guard let source = model.tasks.first(where: { $0.id == model.dragId }), source.id != task.id else { return false }
         if scope == "board" { return source.status == task.status }
         if scope == "date" { return source.dueDate == task.dueDate }
         guard source.parentId == nil && task.parentId == nil else { return false }
         if grouped && source.category != task.category { return false }
-        return scope == "scheduled" ? (source.startDate != nil || source.dueDate != nil) : (source.startDate == nil && source.dueDate == nil)
+        return scope == "scheduled"
+            ? (source.startDate != nil || source.dueDate != nil)
+            : (source.startDate == nil && source.dueDate == nil)
     }
-    func validateDrop(info: DropInfo) -> Bool { allowed }
-    func dropEntered(info: DropInfo) { if allowed { target = task.id } }
-    func dropExited(info: DropInfo) { if target == task.id { target = nil } }
-    func dropUpdated(info: DropInfo) -> DropProposal? { after = info.location.y >= height / 2; return DropProposal(operation: .move) }
-    func performDrop(info: DropInfo) -> Bool {
-        guard allowed, let id = model.dragId else { return false }
-        model.endDrag(); target = nil
-        model.reorder(id, relativeTo: task.id, after: info.location.y >= height / 2, allTasks: true)
+
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        guard reorderAllowed else { return [] }
+        updateIndicator(sender)
+        return .move
+    }
+
+    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+        guard reorderAllowed else { hideIndicator(); return [] }
+        updateIndicator(sender)
+        return .move
+    }
+
+    override func draggingExited(_ sender: NSDraggingInfo?) {
+        hideIndicator()
+    }
+
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        guard reorderAllowed, let id = model.dragId else { hideIndicator(); return false }
+        let local = convert(sender.draggingLocation, from: nil)
+        let after = local.y >= bounds.height / 2
+        hideIndicator()
+        model.endDrag()
+        model.reorder(id, relativeTo: task.id, after: after, allTasks: true)
         return true
     }
-}
 
-private struct GanttGroupTrack: View {
-    let group: DotistGroup
-    let tasks: [DotistTask]
-    let start: Date
-    let count: Int
-    var body: some View {
-        GeometryReader { geometry in
-            let calendar = Calendar(identifier: .gregorian)
-            let width = geometry.size.width / CGFloat(count)
-            let starts = tasks.compactMap { Date.dotistDay($0.startDate ?? $0.dueDate ?? "") }
-            let ends = tasks.compactMap { Date.dotistDay($0.dueDate ?? $0.startDate ?? "") }
-            let first = starts.min().map { calendar.dateComponents([.day], from: start, to: $0).day ?? 0 } ?? 0
-            let last = ends.max().map { calendar.dateComponents([.day], from: start, to: $0).day ?? 0 } ?? -1
-            let left = max(0, first)
-            let right = min(count, last + 1)
-            ZStack(alignment: .leading) {
-                HStack(spacing: 0) { ForEach(0..<count, id: \.self) { _ in Rectangle().fill(Color.clear).frame(width: width).overlay(Rectangle().fill(DotistDesign.rule).frame(width: 1), alignment: .trailing) } }
-                if right > left {
-                    RoundedRectangle(cornerRadius: 1).fill(DotistDesign.accent.opacity(0.8)).frame(width: CGFloat(right - left) * width, height: 5).offset(x: CGFloat(left) * width)
-                }
-            }
-        }.frame(height: 38)
+    private func updateIndicator(_ sender: NSDraggingInfo) {
+        let local = convert(sender.draggingLocation, from: nil)
+        indicatorAfter = local.y >= bounds.height / 2
+        showingIndicator = true
+        layoutIndicator()
     }
-}
 
-private struct GanttTrack: View {
-    @ObservedObject var model: AppModel
-    let task: DotistTask
-    let start: Date
-    let count: Int
-    @State private var preview = 0
-    @State private var edge = "move"
-    @State private var dragging = false
-    @State private var saving = false
-    private var calendar: Calendar { Calendar(identifier: .gregorian) }
-    private func distance(_ date: Date) -> Int { calendar.dateComponents([.day], from: calendar.startOfDay(for: start), to: calendar.startOfDay(for: date)).day ?? 0 }
-    private func shift(_ value: String?, days: Int) -> String? {
-        guard let value, let date = Date.dotistDay(value) else { return nil }
-        return calendar.date(byAdding: .day, value: days, to: date)?.dotistDay
+    private func hideIndicator() {
+        showingIndicator = false
+        DotistMotion.disableActions { indicatorLayer.isHidden = true }
     }
-    var body: some View {
-        GeometryReader { geometry in
-            let width = geometry.size.width / CGFloat(count)
-            let first = Date.dotistDay(task.startDate ?? task.dueDate!)!
-            let last = Date.dotistDay(task.dueDate ?? task.startDate!)!
-            let begin = distance(first) + (edge == "end" ? 0 : preview)
-            let end = distance(last) + (edge == "start" ? 0 : preview)
-            let left = dragging ? min(count - 1, max(0, begin)) : max(0, begin)
-            let right = dragging ? max(left + 1, min(count, end + 1)) : min(count, end + 1)
-            ZStack(alignment: .leading) {
-                HStack(spacing: 0) { ForEach(0..<count, id: \.self) { _ in Rectangle().fill(Color.clear).frame(width: width).overlay(Rectangle().fill(DotistDesign.rule).frame(width: 1), alignment: .trailing) } }
-                let today = distance(Date())
-                if today >= 0 && today < count {
-                    Rectangle().fill(DotistDesign.accent.opacity(0.75)).frame(width: 1).offset(x: (CGFloat(today) + 0.5) * width)
-                }
-                if right > left {
-                    RoundedRectangle(cornerRadius: 6).fill(DotistDesign.accent.opacity(task.completed ? 0.45 : 0.8))
-                        .frame(width: max(8, CGFloat(right - left) * width), height: 20)
-                        .overlay(GanttPointer(changed: { startX, translation in
-                            guard !saving else { return }
-                            if !dragging {
-                                let barWidth = CGFloat(right - left) * width
-                                edge = task.startDate != nil && distance(first) >= 0 && startX < min(8, barWidth / 2) ? "start" : task.dueDate != nil && distance(last) < count && startX > barWidth - min(8, barWidth / 2) ? "end" : "move"
-                                dragging = true
-                            }
-                            preview = Int((translation / width).rounded())
-                        }, ended: { cancelled in
-                            guard !saving else { return }
-                            if cancelled { preview = 0; edge = "move"; dragging = false; return }
-                            let delta = preview
-                            let start = edge == "end" ? task.startDate : shift(task.startDate, days: delta)
-                            let due = edge == "start" ? task.dueDate : shift(task.dueDate, days: delta)
-                            let finish = { preview = 0; edge = "move"; dragging = false; saving = false }
-                            guard delta != 0 else { finish(); return }
-                            saving = true
-                            model.change(completed: finish, failed: finish) { _ = try $0.setDateRange(task.id, start: start, due: due) }
-                        }).accessibilityHidden(true))
-                        .offset(x: CGFloat(left) * width)
-                }
-            }
-        }.frame(minHeight: 56).focusable(true).modifier(DotistFocusRing())
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(Text(model.text("甘特任务 {title}").replacingOccurrences(of: "{title}", with: task.title)))
-        .onMoveCommand { direction in
-            guard direction == .left || direction == .right else { return }
-            let delta = direction == .left ? -1 : 1
-            let adjustEnd = NSEvent.modifierFlags.contains(.shift)
-            let first = adjustEnd ? task.startDate : shift(task.startDate, days: delta)
-            let last = shift(task.dueDate, days: delta)
-            model.change { _ = try $0.setDateRange(task.id, start: first, due: last) }
+
+    override func layout() {
+        super.layout()
+        layoutIndicator()
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        layoutIndicator()
+    }
+
+    private func layoutIndicator() {
+        DotistMotion.disableActions {
+            indicatorLayer.isHidden = !showingIndicator
+            indicatorLayer.backgroundColor = DotistDesign.resolve(DotistDesign.accent, in: effectiveAppearance)
+            let y: CGFloat = indicatorAfter ? max(0, bounds.height - 2) : 0
+            indicatorLayer.frame = CGRect(x: 4, y: y, width: max(0, bounds.width - 8), height: 2)
         }
     }
 }
 
-private struct GanttPointer: NSViewRepresentable {
-    let changed: (CGFloat, CGFloat) -> Void
-    let ended: (Bool) -> Void
-    func makeNSView(context: Context) -> GanttPointerView { GanttPointerView() }
-    func updateNSView(_ view: GanttPointerView, context: Context) { view.changed = changed; view.ended = ended }
+// MARK: - ViewTaskCardView
+
+@MainActor
+private final class ViewTaskCardView: ViewReorderDropZoneView {
+    private let previousID: String?
+    private let nextID: String?
+    private let compact: Bool
+    private let calendarColumn: Bool
+    private let adjustmentButton = DotistPlainButton()
+    private let adjustmentSymbol = OpticalSymbolView()
+    private var tracking: NSTrackingArea?
+    private var hovered = false
+
+    var onPresentAdjustments: ((NSView, DotistTask, String?, String?) -> Void)?
+
+    init(
+        model: AppModel,
+        task: DotistTask,
+        previous: String?,
+        next: String?,
+        scope: String,
+        width: CGFloat,
+        compact: Bool = false,
+        calendarColumn: Bool = false,
+        grouped: Bool = false
+    ) {
+        self.previousID = previous
+        self.nextID = next
+        self.compact = compact
+        self.calendarColumn = calendarColumn
+        super.init(model: model, task: task, scope: scope, grouped: grouped)
+
+        buildLayout(width: width)
+        updateSurface()
+    }
+
+    required init?(coder: NSCoder) { nil }
+    override var acceptsFirstResponder: Bool { true }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let tracking { removeTrackingArea(tracking) }
+        let area = NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self, userInfo: nil)
+        addTrackingArea(area)
+        tracking = area
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        hovered = true
+        updateAdjustmentTint()
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        hovered = false
+        updateAdjustmentTint()
+    }
+
+    override func keyDown(with event: NSEvent) {
+        if event.modifierFlags.contains(.option) {
+            if event.keyCode == 126, let previousID {
+                model.reorder(task.id, relativeTo: previousID, after: false, allTasks: true)
+                return
+            }
+            if event.keyCode == 125, let nextID {
+                model.reorder(task.id, relativeTo: nextID, after: true, allTasks: true)
+                return
+            }
+        }
+        super.keyDown(with: event)
+    }
+
+    override func menu(for event: NSEvent) -> NSMenu? {
+        let menu = NSMenu()
+        let adjust = NSMenuItem(title: model.text("调整任务"), action: #selector(openAdjustments), keyEquivalent: "")
+        adjust.target = self
+        menu.addItem(adjust)
+
+        let up = NSMenuItem(title: model.text("上移"), action: #selector(reorderMoveUp), keyEquivalent: "")
+        up.target = self
+        up.isEnabled = previousID != nil
+        menu.addItem(up)
+
+        let down = NSMenuItem(title: model.text("下移"), action: #selector(reorderMoveDown), keyEquivalent: "")
+        down.target = self
+        down.isEnabled = nextID != nil
+        menu.addItem(down)
+        return menu
+    }
+
+    @objc private func openAdjustments() {
+        onPresentAdjustments?(adjustmentButton, task, previousID, nextID)
+    }
+
+    @objc private func reorderMoveUp() {
+        if let previousID { model.reorder(task.id, relativeTo: previousID, after: false, allTasks: true) }
+    }
+
+    @objc private func reorderMoveDown() {
+        if let nextID { model.reorder(task.id, relativeTo: nextID, after: true, allTasks: true) }
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateSurface()
+        updateAdjustmentTint()
+    }
+
+    private func updateSurface() {
+        DotistMotion.disableActions {
+            layer?.cornerRadius = calendarColumn ? 6 : 8
+            layer?.cornerCurve = .continuous
+            if compact {
+                layer?.backgroundColor = NSColor.clear.cgColor
+            } else if calendarColumn {
+                layer?.backgroundColor = DotistDesign.resolve(DotistDesign.muted.withAlphaComponent(0.07), in: effectiveAppearance)
+            } else {
+                layer?.backgroundColor = DotistDesign.resolve(DotistDesign.surface, in: effectiveAppearance)
+            }
+        }
+    }
+
+    private func updateAdjustmentTint() {
+        adjustmentSymbol.configure(name: "ellipsis", size: 12, weight: .medium, color: hovered ? DotistDesign.ink : DotistDesign.faint)
+    }
+
+    private func buildLayout(width: CGFloat) {
+        adjustmentButton.onAction = { [weak self] in self?.openAdjustments() }
+        adjustmentButton.toolTip = model.text("调整任务")
+        adjustmentButton.setAccessibilityLabel(model.text("调整任务") + " " + task.title)
+        adjustmentSymbol.configure(name: "ellipsis", size: 12, weight: .medium, color: DotistDesign.faint)
+        adjustmentSymbol.frame = CGRect(x: 3, y: 3, width: 12, height: 12)
+        adjustmentButton.addSubview(adjustmentSymbol)
+
+        if compact {
+            adjustmentButton.frame = CGRect(x: max(0, width - 18), y: 2, width: 18, height: 18)
+            addSubview(adjustmentButton)
+            frame = CGRect(x: 0, y: 0, width: width, height: 22)
+            return
+        }
+
+        let pad: CGFloat = calendarColumn ? 6 : 12
+        let innerW = max(20, width - pad * 2)
+        var y = pad
+
+        if calendarColumn {
+            let titleLbl = NSTextField(wrappingLabelWithString: task.title)
+            titleLbl.font = DotistDesign.textFont(12, language: model.language)
+            titleLbl.textColor = task.completed ? DotistDesign.faint : DotistDesign.ink
+            titleLbl.maximumNumberOfLines = 4
+            titleLbl.preferredMaxLayoutWidth = innerW
+            let tSize = titleLbl.sizeThatFits(NSSize(width: innerW, height: .greatestFiniteMagnitude))
+            titleLbl.frame = CGRect(x: pad, y: y, width: innerW, height: ceil(tSize.height))
+            addSubview(titleLbl)
+
+            let drag = TaskDragSourceView(id: task.id, title: task.title, font: DotistDesign.nativeFont(12, language: model.language))
+            drag.frame = titleLbl.frame
+            drag.click = { [weak self] in self?.openAdjustments() }
+            drag.begin = { [weak self] in self?.model.beginDrag(self?.task.id ?? "", scope: self?.scope ?? "date") }
+            drag.finish = { [weak self] in self?.model.endDrag() }
+            drag.setAccessibilityElement(false)
+            addSubview(drag)
+            y += titleLbl.frame.height + 6
+
+            let checkSize: CGFloat = 14
+            let checkBtn = makeCheckButton(diameter: checkSize, glyphSize: 8)
+            checkBtn.frame = CGRect(x: pad, y: y + 2, width: checkSize, height: checkSize)
+            addSubview(checkBtn)
+
+            let metaX = pad + checkSize + 4
+            let metaW = max(10, innerW - checkSize - 26)
+            var metaY = y
+            let gName = OpticalTextView()
+            gName.configure(title: model.group(for: task)?.name ?? "", size: 10, weight: .regular, serif: true, language: model.language, color: DotistDesign.muted)
+            let gnSize = gName.intrinsicContentSize
+            gName.frame = CGRect(x: metaX, y: metaY, width: min(metaW, ceil(gnSize.width)), height: ceil(gnSize.height))
+            addSubview(gName)
+            metaY += ceil(gnSize.height) + 2
+
+            if task.parentId != nil {
+                let subLbl = NSTextField(labelWithString: model.text("子任务"))
+                subLbl.font = DotistDesign.textFont(10, language: model.language)
+                subLbl.textColor = DotistDesign.muted
+                subLbl.frame = CGRect(x: metaX, y: metaY, width: metaW, height: 13)
+                addSubview(subLbl)
+                metaY += 14
+            }
+
+            let rowH = max(18, metaY - y)
+            adjustmentButton.frame = CGRect(x: width - pad - 18, y: y + (rowH - 18) / 2, width: 18, height: 18)
+            addSubview(adjustmentButton)
+            y += rowH
+
+            if task.dueDate.map({ $0 < Date().dotistDay }) == true && !task.completed {
+                y += 4
+                let overdue = NSTextField(labelWithString: model.text("已逾期"))
+                overdue.font = DotistDesign.textFont(10, language: model.language)
+                overdue.textColor = DotistDesign.danger
+                overdue.frame = CGRect(x: pad, y: y, width: innerW, height: 13)
+                addSubview(overdue)
+                y += 13
+            }
+
+            frame = CGRect(x: 0, y: 0, width: width, height: y + pad)
+            return
+        }
+
+        // Standard card (Agenda / Board / Unscheduled)
+        let checkSize: CGFloat = 18
+        let checkBtn = makeCheckButton(diameter: checkSize, glyphSize: 10)
+        checkBtn.frame = CGRect(x: pad, y: y + 1, width: checkSize, height: checkSize)
+        addSubview(checkBtn)
+
+        let titleX = pad + checkSize + 7
+        let titleW = max(20, innerW - checkSize - 7 - 18 - 7)
+        let titleLbl = NSTextField(labelWithString: task.title)
+        titleLbl.font = DotistDesign.textFont(14, language: model.language)
+        titleLbl.textColor = task.completed ? DotistDesign.faint : DotistDesign.ink
+        titleLbl.lineBreakMode = .byTruncatingTail
+        titleLbl.frame = CGRect(x: titleX, y: y, width: titleW, height: 20)
+        addSubview(titleLbl)
+
+        let drag = TaskDragSourceView(id: task.id, title: task.title, font: DotistDesign.nativeFont(14, language: model.language))
+        drag.frame = titleLbl.frame
+        drag.begin = { [weak self] in self?.model.beginDrag(self?.task.id ?? "", scope: self?.scope ?? "board") }
+        drag.finish = { [weak self] in self?.model.endDrag() }
+        drag.setAccessibilityElement(false)
+        addSubview(drag)
+
+        adjustmentButton.frame = CGRect(x: width - pad - 18, y: y + 1, width: 18, height: 18)
+        addSubview(adjustmentButton)
+        y += 28
+
+        let gName = OpticalTextView()
+        gName.configure(title: model.group(for: task)?.name ?? "", size: 11, weight: .regular, serif: true, language: model.language, color: DotistDesign.muted)
+        let gnSize = gName.intrinsicContentSize
+        gName.frame = CGRect(x: pad, y: y, width: min(innerW, ceil(gnSize.width)), height: ceil(gnSize.height))
+        addSubview(gName)
+        y += ceil(gnSize.height) + 3
+
+        if task.parentId != nil {
+            let sub = makeMetaLabel(model.text("子任务"), color: DotistDesign.muted)
+            sub.frame = CGRect(x: pad, y: y, width: innerW, height: 16)
+            addSubview(sub)
+            y += 19
+        }
+        if let due = task.dueDate {
+            let dueLbl = makeMetaLabel(due, color: DotistDesign.muted)
+            dueLbl.frame = CGRect(x: pad, y: y, width: innerW, height: 16)
+            addSubview(dueLbl)
+            y += 19
+        }
+        if task.dueDate.map({ $0 < Date().dotistDay }) == true && !task.completed {
+            let overdue = makeMetaLabel(model.text("已逾期"), color: DotistDesign.danger)
+            overdue.frame = CGRect(x: pad, y: y, width: innerW, height: 16)
+            addSubview(overdue)
+            y += 19
+        }
+        if scope == "board" {
+            let children = model.children(of: task)
+            if !children.isEmpty {
+                let text = model.text("子任务 {done}/{total}")
+                    .replacingOccurrences(of: "{done}", with: "\(children.filter(\.completed).count)")
+                    .replacingOccurrences(of: "{total}", with: "\(children.count)")
+                let childLbl = makeMetaLabel(text, color: DotistDesign.muted)
+                childLbl.frame = CGRect(x: pad, y: y, width: innerW, height: 16)
+                addSubview(childLbl)
+                y += 19
+            }
+        }
+
+        frame = CGRect(x: 0, y: 0, width: width, height: y + pad - 3)
+    }
+
+    private func makeMetaLabel(_ text: String, color: NSColor) -> NSTextField {
+        let lbl = NSTextField(labelWithString: text)
+        lbl.font = DotistDesign.textFont(12, language: model.language)
+        lbl.textColor = color
+        lbl.lineBreakMode = .byTruncatingTail
+        return lbl
+    }
+
+    private func makeCheckButton(diameter: CGFloat, glyphSize: CGFloat) -> DotistPlainButton {
+        let btn = DotistPlainButton()
+        btn.onAction = { [weak self] in
+            guard let self else { return }
+            self.model.complete(self.task)
+        }
+        btn.setAccessibilityLabel(
+            model.text(task.completed ? "恢复 {title}" : "完成 {title}")
+                .replacingOccurrences(of: "{title}", with: task.title)
+        )
+        let circle = CheckCircleView(completed: task.completed, glyphSize: glyphSize)
+        circle.frame = CGRect(x: 0, y: 0, width: diameter, height: diameter)
+        btn.addSubview(circle)
+        return btn
+    }
+}
+
+private final class CheckCircleView: NSView {
+    private let completed: Bool
+    private let glyphSize: CGFloat
+
+    init(completed: Bool, glyphSize: CGFloat) {
+        self.completed = completed
+        self.glyphSize = glyphSize
+        super.init(frame: .zero)
+    }
+
+    required init?(coder: NSCoder) { nil }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let inset: CGFloat = 1
+        let circleRect = bounds.insetBy(dx: inset, dy: inset)
+        let path = NSBezierPath(ovalIn: circleRect)
+        path.lineWidth = 1.5
+        if completed {
+            DotistDesign.accent.setFill()
+            path.fill()
+            DotistDesign.accent.setStroke()
+            path.stroke()
+            if let img = NSImage(systemSymbolName: "checkmark", accessibilityDescription: nil)?
+                .withSymbolConfiguration(.init(pointSize: glyphSize, weight: .bold)) {
+                let tinted = img.copy() as! NSImage
+                tinted.lockFocus()
+                NSColor.white.set()
+                NSRect(origin: .zero, size: tinted.size).fill(using: .sourceAtop)
+                tinted.unlockFocus()
+                let sz = tinted.size
+                tinted.draw(in: NSRect(x: (bounds.width - sz.width) / 2, y: (bounds.height - sz.height) / 2, width: sz.width, height: sz.height))
+            }
+        } else {
+            DotistDesign.faint.setStroke()
+            path.stroke()
+        }
+    }
+}
+
+// MARK: - Task Adjustment Popover
+
+@MainActor
+private final class TaskAdjustmentPopoverController: NSViewController, NSTextFieldDelegate {
+    private let model: AppModel
+    private let task: DotistTask
+    private let previousID: String?
+    private let nextID: String?
+    private let dismiss: () -> Void
+
+    private let titleField = NSTextField()
+    private let statusPopup = NSPopUpButton(frame: .zero, pullsDown: false)
+    private let startField: TaskDateFieldView
+    private let dueField: TaskDateFieldView
+
+    init(model: AppModel, task: DotistTask, previous: String?, next: String?, dismiss: @escaping () -> Void) {
+        self.model = model
+        self.task = task
+        self.previousID = previous
+        self.nextID = next
+        self.dismiss = dismiss
+        self.startField = TaskDateFieldView(model: model, task: task, start: true)
+        self.dueField = TaskDateFieldView(model: model, task: task, start: false)
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override func loadView() {
+        let root = FlippedView(frame: NSRect(x: 0, y: 0, width: 280, height: 224))
+        root.appearance = DotistDesign.appearance(for: model.settings.theme)
+
+        let pad: CGFloat = 16
+        let innerW = 280 - pad * 2
+        var y: CGFloat = pad
+
+        let titleBox = SurfaceBoxView(cornerRadius: 6)
+        titleBox.frame = CGRect(x: pad, y: y, width: innerW, height: 32)
+        titleField.stringValue = task.title
+        titleField.placeholderString = model.text("任务内容")
+        titleField.font = DotistDesign.textFont(14, weight: .medium, language: model.language)
+        titleField.textColor = DotistDesign.ink
+        titleField.isBordered = false
+        titleField.drawsBackground = false
+        titleField.focusRingType = .none
+        titleField.delegate = self
+        titleField.frame = CGRect(x: 8, y: 6, width: innerW - 16, height: 20)
+        titleBox.addSubview(titleField)
+        root.addSubview(titleBox)
+        y += 46
+
+        let statusLbl = NSTextField(labelWithString: model.text("状态"))
+        statusLbl.font = DotistDesign.textFont(12, language: model.language)
+        statusLbl.textColor = DotistDesign.ink
+        statusLbl.sizeToFit()
+        statusLbl.frame = CGRect(x: pad, y: y + 4, width: ceil(statusLbl.bounds.width), height: 18)
+        root.addSubview(statusLbl)
+
+        statusPopup.addItems(withTitles: [model.text("待办"), model.text("进行中"), model.text("完成")])
+        let statusIndex = task.status == .todo ? 0 : task.status == .doing ? 1 : 2
+        statusPopup.selectItem(at: statusIndex)
+        statusPopup.target = self
+        statusPopup.action = #selector(statusChanged)
+        statusPopup.frame = CGRect(x: statusLbl.frame.maxX + 10, y: y, width: innerW - statusLbl.frame.width - 10, height: 26)
+        root.addSubview(statusPopup)
+        y += 40
+
+        startField.frame = CGRect(x: pad, y: y, width: innerW, height: 30)
+        startField.onHeightChanged = { [weak self] in self?.relayout(root) }
+        root.addSubview(startField)
+        y += 40
+
+        dueField.frame = CGRect(x: pad, y: y, width: innerW, height: 30)
+        dueField.onHeightChanged = { [weak self] in self?.relayout(root) }
+        root.addSubview(dueField)
+        y += 44
+
+        let upBtn = NSButton(title: model.text("上移"), target: self, action: #selector(reorderMoveUp))
+        upBtn.isEnabled = previousID != nil
+        upBtn.sizeToFit()
+        upBtn.frame = CGRect(x: pad, y: y, width: upBtn.bounds.width, height: 26)
+        root.addSubview(upBtn)
+
+        let downBtn = NSButton(title: model.text("下移"), target: self, action: #selector(reorderMoveDown))
+        downBtn.isEnabled = nextID != nil
+        downBtn.sizeToFit()
+        downBtn.frame = CGRect(x: upBtn.frame.maxX + 8, y: y, width: downBtn.bounds.width, height: 26)
+        root.addSubview(downBtn)
+
+        let doneBtn = NSButton(title: model.text("完成"), target: self, action: #selector(doneClicked))
+        doneBtn.sizeToFit()
+        doneBtn.frame = CGRect(x: 280 - pad - doneBtn.bounds.width, y: y, width: doneBtn.bounds.width, height: 26)
+        root.addSubview(doneBtn)
+
+        root.frame.size.height = y + 26 + pad
+        view = root
+        preferredContentSize = root.frame.size
+    }
+
+    override func viewWillDisappear() {
+        super.viewWillDisappear()
+        commitEditedTitle()
+    }
+
+    private func relayout(_ root: FlippedView) {
+        let pad: CGFloat = 16
+        let innerW = 280 - pad * 2
+        let startH = startField.preferredHeight
+        let dueH = dueField.preferredHeight
+        startField.frame = CGRect(x: pad, y: 102, width: innerW, height: startH)
+        dueField.frame = CGRect(x: pad, y: startField.frame.maxY + 12, width: innerW, height: dueH)
+        let btnY = dueField.frame.maxY + 14
+        for sub in root.subviews where sub is NSButton {
+            sub.frame.origin.y = btnY
+        }
+        let totalH = btnY + 26 + pad
+        root.frame.size.height = totalH
+        preferredContentSize = CGSize(width: 280, height: totalH)
+    }
+
+    private func commitEditedTitle() {
+        let trimmed = titleField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed != task.title else { return }
+        model.change { _ = try $0.patchTask(id: self.task.id, title: trimmed) }
+    }
+
+    @objc private func statusChanged() {
+        let statuses: [TaskStatus] = [.todo, .doing, .done]
+        let idx = statusPopup.indexOfSelectedItem
+        guard statuses.indices.contains(idx) else { return }
+        let chosen = statuses[idx]
+        model.change { _ = try $0.patchTask(id: self.task.id, status: chosen) }
+    }
+
+    @objc private func reorderMoveUp() {
+        if let previousID { model.reorder(task.id, relativeTo: previousID, after: false, allTasks: true) }
+    }
+
+    @objc private func reorderMoveDown() {
+        if let nextID { model.reorder(task.id, relativeTo: nextID, after: true, allTasks: true) }
+    }
+
+    @objc private func doneClicked() {
+        commitEditedTitle()
+        dismiss()
+    }
+
+    func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
+        if selector == #selector(NSResponder.insertNewline(_:)) {
+            commitEditedTitle()
+            return true
+        }
+        return false
+    }
+}
+
+@MainActor
+private final class TaskDateFieldView: FlippedView, NSTextFieldDelegate {
+    private let model: AppModel
+    private let task: DotistTask
+    private let start: Bool
+
+    private let label = NSTextField(labelWithString: "")
+    private let box = SurfaceBoxView(cornerRadius: 6)
+    private let field = NSTextField()
+    private let conflictLabel = NSTextField(wrappingLabelWithString: "")
+    private let useLatestButton = NSButton(title: "", target: nil, action: nil)
+
+    private var base = ""
+    private var conflict = false
+    private var saving = false
+    private var pendingSave: String?
+    private var cancellable: AnyCancellable?
+    var onHeightChanged: (() -> Void)?
+
+    private var current: String {
+        let latest = model.tasks.first { $0.id == task.id } ?? task
+        return (start ? latest.startDate : latest.dueDate) ?? ""
+    }
+
+    var preferredHeight: CGFloat { conflict ? 84 : 30 }
+
+    init(model: AppModel, task: DotistTask, start: Bool) {
+        self.model = model
+        self.task = task
+        self.start = start
+        super.init(frame: .zero)
+
+        let title = model.text(start ? "开始日" : "到期日")
+        label.stringValue = title
+        label.font = DotistDesign.textFont(12, language: model.language)
+        label.textColor = DotistDesign.ink
+        addSubview(label)
+
+        box.layer?.borderWidth = 0.5
+        field.placeholderString = "YYYY-MM-DD"
+        field.font = DotistDesign.textFont(12, language: model.language)
+        field.textColor = DotistDesign.ink
+        field.isBordered = false
+        field.drawsBackground = false
+        field.focusRingType = .none
+        field.delegate = self
+        field.setAccessibilityLabel(title)
+        box.addSubview(field)
+        addSubview(box)
+
+        conflictLabel.stringValue = model.text("日期已被其他操作更新，请先确认当前值。")
+        conflictLabel.font = DotistDesign.textFont(11, language: model.language)
+        conflictLabel.textColor = DotistDesign.danger
+        conflictLabel.isHidden = true
+        addSubview(conflictLabel)
+
+        useLatestButton.title = model.text("使用最新日期")
+        useLatestButton.target = self
+        useLatestButton.action = #selector(useLatest)
+        useLatestButton.isHidden = true
+        addSubview(useLatestButton)
+
+        base = current
+        field.stringValue = current
+
+        cancellable = model.objectWillChange
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                guard let self else { return }
+                let latest = self.current
+                if self.field.stringValue == self.base {
+                    self.field.stringValue = latest
+                    self.base = latest
+                }
+            }
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override func layout() {
+        super.layout()
+        label.sizeToFit()
+        let lw = ceil(label.bounds.width)
+        label.frame = CGRect(x: 0, y: 6, width: lw, height: 18)
+        let boxX = lw + 8
+        let boxW = max(80, bounds.width - boxX)
+        box.frame = CGRect(x: boxX, y: 0, width: boxW, height: 28)
+        field.frame = CGRect(x: 8, y: 5, width: boxW - 16, height: 18)
+        DotistMotion.disableActions {
+            box.layer?.borderColor = DotistDesign.resolve(DotistDesign.rule, in: effectiveAppearance)
+        }
+        if conflict {
+            conflictLabel.isHidden = false
+            useLatestButton.isHidden = false
+            conflictLabel.preferredMaxLayoutWidth = bounds.width
+            conflictLabel.frame = CGRect(x: 0, y: 32, width: bounds.width, height: 24)
+            useLatestButton.sizeToFit()
+            useLatestButton.frame = CGRect(x: 0, y: 58, width: useLatestButton.bounds.width, height: 24)
+        } else {
+            conflictLabel.isHidden = true
+            useLatestButton.isHidden = true
+        }
+    }
+
+    @objc private func useLatest() {
+        field.stringValue = current
+        base = current
+        conflict = false
+        needsLayout = true
+        onHeightChanged?()
+    }
+
+    func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
+        if selector == #selector(NSResponder.insertNewline(_:)) {
+            submit(field.stringValue)
+            return true
+        }
+        return false
+    }
+
+    private func submit(_ requested: String) {
+        guard !saving else { pendingSave = requested; return }
+        guard current == base || requested == current else {
+            conflict = true
+            needsLayout = true
+            onHeightChanged?()
+            return
+        }
+        if requested == current {
+            base = current
+            conflict = false
+            needsLayout = true
+            onHeightChanged?()
+            return
+        }
+        let value = requested.isEmpty ? nil : requested
+        saving = true
+        model.change(completed: { [weak self] in
+            guard let self else { return }
+            self.base = value ?? ""
+            self.conflict = false
+            self.saving = false
+            self.needsLayout = true
+            self.onHeightChanged?()
+            if let pending = self.pendingSave {
+                self.pendingSave = nil
+                DispatchQueue.main.async { self.submit(pending) }
+            }
+        }, failed: { [weak self] in
+            self?.saving = false
+            self?.pendingSave = nil
+        }) { store in
+            if self.start { _ = try store.setStartDate(self.task.id, date: value) }
+            else { _ = try store.setDueDate(self.task.id, date: value) }
+        }
+    }
+}
+
+// MARK: - Gantt Tracks (Core Animation)
+
+private final class GanttGroupTrackView: FlippedView {
+    private let tasks: [DotistTask]
+    private let start: Date
+    private let count: Int
+    private let gridLayer = CAShapeLayer()
+    private let barLayer = CALayer()
+
+    init(tasks: [DotistTask], start: Date, count: Int) {
+        self.tasks = tasks
+        self.start = start
+        self.count = max(1, count)
+        super.init(frame: .zero)
+        wantsLayer = true
+        layer?.addSublayer(gridLayer)
+        layer?.addSublayer(barLayer)
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override func layout() {
+        super.layout()
+        updateLayers()
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateLayers()
+    }
+
+    private func updateLayers() {
+        let dayW = bounds.width / CGFloat(count)
+        let gridPath = CGMutablePath()
+        for i in 1...count {
+            let x = CGFloat(i) * dayW
+            gridPath.move(to: CGPoint(x: x, y: 0))
+            gridPath.addLine(to: CGPoint(x: x, y: bounds.height))
+        }
+
+        let calendar = Calendar(identifier: .gregorian)
+        let starts = tasks.compactMap { Date.dotistDay($0.startDate ?? $0.dueDate ?? "") }
+        let ends = tasks.compactMap { Date.dotistDay($0.dueDate ?? $0.startDate ?? "") }
+        let first = starts.min().map { calendar.dateComponents([.day], from: start, to: $0).day ?? 0 } ?? 0
+        let last = ends.max().map { calendar.dateComponents([.day], from: start, to: $0).day ?? 0 } ?? -1
+        let left = max(0, first)
+        let right = min(count, last + 1)
+
+        DotistMotion.disableActions {
+            gridLayer.frame = bounds
+            gridLayer.path = gridPath
+            gridLayer.strokeColor = DotistDesign.resolve(DotistDesign.rule, in: effectiveAppearance)
+            gridLayer.lineWidth = 1
+
+            if right > left {
+                barLayer.isHidden = false
+                barLayer.frame = CGRect(x: CGFloat(left) * dayW, y: (bounds.height - 5) / 2, width: CGFloat(right - left) * dayW, height: 5)
+                barLayer.cornerRadius = 1
+                barLayer.backgroundColor = DotistDesign.resolve(DotistDesign.accent.withAlphaComponent(0.8), in: effectiveAppearance)
+            } else {
+                barLayer.isHidden = true
+            }
+        }
+    }
+}
+
+@MainActor
+private final class GanttTrackView: FlippedView {
+    private let model: AppModel
+    private let task: DotistTask
+    private let start: Date
+    private let count: Int
+
+    private let gridLayer = CAShapeLayer()
+    private let todayLayer = CALayer()
+    private let barLayer = CALayer()
+    private let pointerView = GanttPointerView()
+
+    private var preview = 0
+    private var edge = "move"
+    private var dragging = false
+    private var saving = false
+    private let calendar = Calendar(identifier: .gregorian)
+
+    init(model: AppModel, task: DotistTask, start: Date, count: Int) {
+        self.model = model
+        self.task = task
+        self.start = start
+        self.count = max(1, count)
+        super.init(frame: .zero)
+
+        wantsLayer = true
+        setAccessibilityElement(true)
+        setAccessibilityLabel(model.text("甘特任务 {title}").replacingOccurrences(of: "{title}", with: task.title))
+
+        layer?.addSublayer(gridLayer)
+        layer?.addSublayer(todayLayer)
+        layer?.addSublayer(barLayer)
+
+        pointerView.setAccessibilityElement(false)
+        pointerView.changed = { [weak self] startX, translation in
+            self?.handleDragChanged(startX: startX, translation: translation)
+        }
+        pointerView.ended = { [weak self] cancelled in
+            self?.handleDragEnded(cancelled: cancelled)
+        }
+        addSubview(pointerView)
+    }
+
+    required init?(coder: NSCoder) { nil }
+    override var acceptsFirstResponder: Bool { true }
+
+    private func distance(_ date: Date) -> Int {
+        calendar.dateComponents([.day], from: calendar.startOfDay(for: start), to: calendar.startOfDay(for: date)).day ?? 0
+    }
+
+    private func shift(_ value: String?, days: Int) -> String? {
+        guard let value, let date = Date.dotistDay(value) else { return nil }
+        return calendar.date(byAdding: .day, value: days, to: date)?.dotistDay
+    }
+
+    override func keyDown(with event: NSEvent) {
+        if event.keyCode == 123 || event.keyCode == 124 {
+            let delta = event.keyCode == 123 ? -1 : 1
+            let adjustEnd = event.modifierFlags.contains(.shift)
+            let first = adjustEnd ? task.startDate : shift(task.startDate, days: delta)
+            let last = shift(task.dueDate, days: delta)
+            model.change { _ = try $0.setDateRange(self.task.id, start: first, due: last) }
+            return
+        }
+        super.keyDown(with: event)
+    }
+
+    override func layout() {
+        super.layout()
+        updateBar()
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateBar()
+    }
+
+    private func computeRange() -> (first: Date, last: Date, left: Int, right: Int)? {
+        guard let first = Date.dotistDay(task.startDate ?? task.dueDate ?? ""),
+              let last = Date.dotistDay(task.dueDate ?? task.startDate ?? "") else { return nil }
+        let begin = distance(first) + (edge == "end" ? 0 : preview)
+        let end = distance(last) + (edge == "start" ? 0 : preview)
+        let left = dragging ? min(count - 1, max(0, begin)) : max(0, begin)
+        let right = dragging ? max(left + 1, min(count, end + 1)) : min(count, end + 1)
+        return (first, last, left, right)
+    }
+
+    private func handleDragChanged(startX: CGFloat, translation: CGFloat) {
+        guard !saving, bounds.width > 0, let range = computeRange() else { return }
+        let dayW = bounds.width / CGFloat(count)
+        if !dragging {
+            let barW = CGFloat(range.right - range.left) * dayW
+            edge = task.startDate != nil && distance(range.first) >= 0 && startX < min(8, barW / 2)
+                ? "start"
+                : task.dueDate != nil && distance(range.last) < count && startX > barW - min(8, barW / 2)
+                    ? "end"
+                    : "move"
+            dragging = true
+        }
+        preview = Int((translation / dayW).rounded())
+        updateBar()
+    }
+
+    private func handleDragEnded(cancelled: Bool) {
+        guard !saving else { return }
+        if cancelled {
+            preview = 0
+            edge = "move"
+            dragging = false
+            updateBar()
+            return
+        }
+        let delta = preview
+        let newStart = edge == "end" ? task.startDate : shift(task.startDate, days: delta)
+        let newDue = edge == "start" ? task.dueDate : shift(task.dueDate, days: delta)
+        let finish = { [weak self] in
+            self?.preview = 0
+            self?.edge = "move"
+            self?.dragging = false
+            self?.saving = false
+            self?.updateBar()
+        }
+        guard delta != 0 else { finish(); return }
+        saving = true
+        model.change(completed: finish, failed: finish) {
+            _ = try $0.setDateRange(self.task.id, start: newStart, due: newDue)
+        }
+    }
+
+    private func updateBar() {
+        guard bounds.width > 0 else { return }
+        let dayW = bounds.width / CGFloat(count)
+        let gridPath = CGMutablePath()
+        for i in 1...count {
+            let x = CGFloat(i) * dayW
+            gridPath.move(to: CGPoint(x: x, y: 0))
+            gridPath.addLine(to: CGPoint(x: x, y: bounds.height))
+        }
+        let today = distance(Date())
+
+        DotistMotion.disableActions {
+            gridLayer.frame = bounds
+            gridLayer.path = gridPath
+            gridLayer.strokeColor = DotistDesign.resolve(DotistDesign.rule, in: effectiveAppearance)
+            gridLayer.lineWidth = 1
+
+            if today >= 0 && today < count {
+                todayLayer.isHidden = false
+                todayLayer.frame = CGRect(x: (CGFloat(today) + 0.5) * dayW, y: 0, width: 1, height: bounds.height)
+                todayLayer.backgroundColor = DotistDesign.resolve(DotistDesign.accent.withAlphaComponent(0.75), in: effectiveAppearance)
+            } else {
+                todayLayer.isHidden = true
+            }
+
+            if let range = computeRange(), range.right > range.left {
+                let barFrame = CGRect(
+                    x: CGFloat(range.left) * dayW,
+                    y: (bounds.height - 20) / 2,
+                    width: max(8, CGFloat(range.right - range.left) * dayW),
+                    height: 20
+                )
+                barLayer.isHidden = false
+                barLayer.frame = barFrame
+                barLayer.cornerRadius = 6
+                barLayer.cornerCurve = .continuous
+                barLayer.backgroundColor = DotistDesign.resolve(
+                    DotistDesign.accent.withAlphaComponent(task.completed ? 0.45 : 0.8),
+                    in: effectiveAppearance
+                )
+                pointerView.isHidden = false
+                pointerView.frame = barFrame
+            } else {
+                barLayer.isHidden = true
+                pointerView.isHidden = true
+            }
+        }
+    }
 }
 
 private final class GanttPointerView: NSView {

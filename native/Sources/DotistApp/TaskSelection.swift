@@ -1,8 +1,6 @@
 import AppKit
 import Combine
-import CoreText
 import DotistCore
-import SwiftUI
 
 struct TaskSelection: Equatable {
     var ids: Set<String> = []
@@ -43,13 +41,13 @@ struct TaskSelection: Equatable {
             self.onFocusRequested?(self.id)
         }
     }
+
+    func notifyFocusChanged(_ focused: Bool) {
+        onFocusStateChanged?(id, focused)
+    }
 }
 
-/// This object intentionally does not publish globally. Only rows whose bit
-/// changes invalidate their title/checkmark, not the outline or its geometry.
-/// Uses a roving focus target so only one task row participates in SwiftUI's
-/// FocusBridge key-view loop at a time while preserving Tab entry, arrow
-/// navigation, deterministic unmount FocusRecovery, and cross-move keepFocus.
+/// Roving focus and per-row selection controller without global list invalidation.
 @MainActor final class TaskSelectionController: ObservableObject {
     private struct PendingKeepFocus {
         let id: String
@@ -63,12 +61,13 @@ struct TaskSelection: Equatable {
     private var lastVisibleOrder: [String] = []
     private var pendingKeepFocus: PendingKeepFocus?
     var onFocusTargetChanged: ((String?, String?) -> Void)?
+    var onSelectionChanged: ((Set<String>) -> Void)?
     let navigation = PassthroughSubject<String, Never>()
     private var rows: [String: TaskRowSelection] = [:]
 
     func row(_ id: String) -> TaskRowSelection {
         if let row = rows[id] { return row }
-        let isInitialTarget = focusTargetID == nil
+        let isInitialTarget = focusTargetID == nil || focusTargetID == id
         if isInitialTarget { focusTargetID = id }
         let row = TaskRowSelection(
             id: id,
@@ -106,11 +105,6 @@ struct TaskSelection: Equatable {
         onFocusTargetChanged?(previous, id)
     }
 
-    /// Deterministic unmount focus recovery (UI SDK FocusRecovery):
-    /// 1. Keep `previousTarget` if it is still visible.
-    /// 2. Otherwise pick the nearest surviving following sibling in `previousOrder`.
-    /// 3. If none follow, pick the nearest surviving preceding sibling in `previousOrder`.
-    /// 4. Otherwise fall back to `currentOrder.first` (or `nil` when empty).
     static func recoverFocusTarget(
         previousTarget: String?,
         previousOrder: [String],
@@ -136,9 +130,6 @@ struct TaskSelection: Equatable {
         return currentOrder.first
     }
 
-    /// Requests focus to follow `id` across a move/re-group/re-date operation.
-    /// If `id` remains visible after the update, focus stays on `id`; if it leaves
-    /// the current view, `ensureValidFocusTarget` falls back to FocusRecovery.
     func keepFocus(on id: String, assertKeyboardFocus: Bool = false, scroll: Bool = false) {
         pendingKeepFocus = PendingKeepFocus(id: id, assertKeyboardFocus: assertKeyboardFocus, scroll: scroll)
         if lastVisibleOrder.contains(id) || rows[id] != nil {
@@ -184,33 +175,8 @@ struct TaskSelection: Equatable {
     func update(_ operation: (inout TaskSelection) -> Void) {
         let old = value.ids
         operation(&value)
-        for id in old.symmetricDifference(value.ids) { rows[id]?.selected = value.ids.contains(id) }
+        let changed = old.symmetricDifference(value.ids)
+        for id in changed { rows[id]?.selected = value.ids.contains(id) }
+        if !changed.isEmpty { onSelectionChanged?(changed) }
     }
 }
-
-struct TaskSelectableContent<Content: View>: View {
-    @ObservedObject var selection: TaskRowSelection
-    @FocusState private var focused: Bool
-    let content: (Bool, Bool) -> Content
-    var body: some View {
-        content(selection.selected, focused)
-            .focusable(selection.focusable).focused($focused).focusEffectDisabled()
-            .onReceive(selection.focusRequest) { _ in
-                focused = true
-                // When focusable was just promoted from false to true in the same
-                // turn, re-assert focus once SwiftUI commits the focusable state.
-                DispatchQueue.main.async {
-                    guard selection.focusable, !focused,
-                          !(NSApp.keyWindow?.firstResponder is NSTextView) else { return }
-                    focused = true
-                }
-            }
-            .onChange(of: focused) { _, isFocused in
-                selection.onFocusStateChanged?(selection.id, isFocused)
-            }
-            .onChange(of: selection.focusable) { _, canFocus in
-                if !canFocus && focused { focused = false }
-            }
-    }
-}
-

@@ -1,5 +1,5 @@
 import AppKit
-import SwiftUI
+import QuartzCore
 
 /// Uses the approved panel shadow profile without painting underneath the glass.
 @MainActor
@@ -87,8 +87,7 @@ final class ViewsWindowShadow {
             reduceTransparency: NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency,
             increasedContrast: NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
         )
-        let outline = RoundedRectangle(cornerRadius: profile.cornerRadius, style: .continuous)
-            .path(in: profile.rect).cgPath
+        let outline = DotistContinuousPath.roundedRect(in: profile.rect, cornerRadius: profile.cornerRadius)
         let mask = CGMutablePath()
         mask.addRect(bounds)
         mask.addPath(outline)

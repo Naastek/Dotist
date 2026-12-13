@@ -1,6 +1,6 @@
 import AppKit
 import DotistCore
-import SwiftUI
+import QuartzCore
 import XCTest
 @testable import DotistApp
 
@@ -9,13 +9,107 @@ import XCTest
 /// entire cacheDisplay target, contaminating siblings on a single large board.
 @MainActor
 final class TransientGlassComparisonTests: XCTestCase {
+    private enum GlassStyle {
+        case regular, clear, identity
+    }
+
     private struct Variant {
         let name: String
-        var glass: Glass = .regular
+        var glass: GlassStyle = .regular
         var tint = "production"
         var interactive = true
         var container = "none"
         var layer = "none"
+    }
+
+    private final class StripedBackdropView: FlippedView {
+        let scheme: DotistColorScheme
+
+        init(frame: CGRect, scheme: DotistColorScheme) {
+            self.scheme = scheme
+            super.init(frame: frame)
+            wantsLayer = true
+            layer?.masksToBounds = true
+        }
+
+        required init?(coder: NSCoder) { nil }
+        override var isOpaque: Bool { true }
+
+        override func draw(_ dirtyRect: NSRect) {
+            (scheme == .dark ? NSColor(white: 0.08, alpha: 1) : NSColor(white: 0.90, alpha: 1)).setFill()
+            bounds.fill()
+            guard let cg = NSGraphicsContext.current?.cgContext else { return }
+            cg.saveGState()
+            defer { cg.restoreGState() }
+            cg.translateBy(x: bounds.midX, y: bounds.midY)
+            cg.rotate(by: 18 * .pi / 180)
+            let stripeW: CGFloat = 10
+            let gap: CGFloat = 14
+            let totalW = CGFloat(20) * stripeW + CGFloat(19) * gap
+            for index in 0..<20 {
+                let x = -totalW / 2 + CGFloat(index) * (stripeW + gap)
+                let color = index.isMultiple(of: 2)
+                    ? NSColor.systemOrange.withAlphaComponent(0.45)
+                    : NSColor.systemBlue.withAlphaComponent(0.45)
+                color.setFill()
+                CGRect(x: x, y: -bounds.height * 2, width: stripeW, height: bounds.height * 4).fill()
+            }
+        }
+    }
+
+    private final class WindowFixture {
+        let window: NSWindow
+        let root: NSView
+
+        init(content: NSView, size: CGSize, scheme: DotistColorScheme) {
+            _ = NSApplication.shared
+            root = content
+            root.frame = CGRect(origin: .zero, size: size)
+            window = NSWindow(
+                contentRect: CGRect(origin: .zero, size: size),
+                styleMask: [.borderless],
+                backing: .buffered,
+                defer: false
+            )
+            window.isReleasedWhenClosed = false
+            window.isOpaque = false
+            window.backgroundColor = .clear
+            window.hasShadow = true
+            window.appearance = NSAppearance(named: scheme == .dark ? .darkAqua : .aqua)
+            window.contentView = root
+            root.layoutSubtreeIfNeeded()
+        }
+
+        func capture(scale: CGFloat) async throws -> NSBitmapImageRep {
+            await Task.yield()
+            root.layoutSubtreeIfNeeded()
+            root.displayIfNeeded()
+            let rep = try XCTUnwrap(NSBitmapImageRep(
+                bitmapDataPlanes: nil,
+                pixelsWide: Int(ceil(root.bounds.width * scale)),
+                pixelsHigh: Int(ceil(root.bounds.height * scale)),
+                bitsPerSample: 8,
+                samplesPerPixel: 4,
+                hasAlpha: true,
+                isPlanar: false,
+                colorSpaceName: .deviceRGB,
+                bytesPerRow: 0,
+                bitsPerPixel: 0
+            ))
+            rep.size = root.bounds.size
+            try XCTUnwrap(rep.bitmapData).initialize(repeating: 0, count: rep.bytesPerRow * rep.pixelsHigh)
+            root.cacheDisplay(in: root.bounds, to: rep)
+            return rep
+        }
+
+        func descendants<T: NSView>(_ type: T.Type) -> [T] {
+            func visit(_ view: NSView) -> [T] {
+                ((view as? T).map { [$0] } ?? []) + view.subviews.flatMap(visit)
+            }
+            return visit(root)
+        }
+
+        func close() { window.close() }
     }
 
     private var variants: [Variant] {
@@ -40,58 +134,138 @@ final class TransientGlassComparisonTests: XCTestCase {
          Variant(name: "diagnostic-double-clip", layer: "clip")]
     }
 
-    private func surface(_ variant: Variant, width: CGFloat, scheme: ColorScheme) -> AnyView {
-        let shape = RoundedRectangle(cornerRadius: 24, style: .continuous)
-        let tint: Color?
-        switch variant.tint {
-        case "none": tint = nil
-        case "weak": tint = DotistTheme.tint(.orange, scheme).opacity(1.0 / 3)
-        case "strong": tint = Color(nsColor: NSColor(DotistTheme.tint(.orange, scheme)).withAlphaComponent(1))
-        default: tint = DotistTheme.tint(.orange, scheme)
+    private func makeBareGlass(_ variant: Variant, frame: CGRect, scheme: DotistColorScheme) -> NSView {
+        guard variant.glass != .identity else {
+            let clear = FlippedView(frame: frame)
+            clear.wantsLayer = true
+            clear.layer?.cornerRadius = 24
+            clear.layer?.cornerCurve = .continuous
+            return clear
         }
-        let glass = variant.glass.tint(tint).interactive(variant.interactive)
-        let bare = Color.clear.frame(width: width, height: 48).glassEffect(glass, in: shape)
-        let material: AnyView
+        let glass = NSGlassEffectView(frame: frame)
+        glass.style = variant.glass == .clear ? .clear : .regular
+        glass.cornerRadius = 24
+        switch variant.tint {
+        case "none":
+            glass.tintColor = nil
+        case "weak":
+            let base = DotistTheme.tint(.orange, scheme)
+            glass.tintColor = base.withAlphaComponent(base.alphaComponent / 3)
+        case "strong":
+            glass.tintColor = DotistTheme.tint(.orange, scheme).withAlphaComponent(1)
+        default:
+            glass.tintColor = DotistTheme.tint(.orange, scheme)
+        }
+        if #available(macOS 27.0, *) {
+            let selector = NSSelectorFromString("setEffectIsInteractive:")
+            if glass.responds(to: selector) {
+                glass.setValue(variant.interactive, forKey: "effectIsInteractive")
+            }
+        }
+        return glass
+    }
+
+    private func surface(_ variant: Variant, width: CGFloat, scheme: DotistColorScheme) -> NSView {
+        let rect = CGRect(x: 0, y: 0, width: width, height: 48)
+        let container = FlippedView(frame: rect)
+        container.wantsLayer = true
+
+        let materialView: NSView
         switch variant.layer {
         case "production":
-            material = AnyView(FloatingSurface(material: .regular, compact: true,
-                transitioning: false, onRight: true, size: CGSize(width: width, height: 48), reveal: 1, color: .orange))
-        case "paper": material = AnyView(bare.overlay(shape.fill(DotistDesign.paper.opacity(0.3))))
-        case "double": material = AnyView(bare.glassEffect(glass, in: shape))
-        case "clip": material = AnyView(bare.clipShape(shape).clipShape(shape))
-        default: material = AnyView(bare)
+            let view = FloatingSurfaceView(frame: rect)
+            view.material = .regular
+            view.compact = true
+            view.transitioning = false
+            view.onRight = true
+            view.reveal = 1
+            view.groupColor = .orange
+            view.reduceTransparencyOverride = false
+            view.increasedContrastOverride = false
+            view.schemeOverride = scheme
+            view.syncAll()
+            materialView = view
+        case "paper":
+            let wrapper = FlippedView(frame: rect)
+            wrapper.wantsLayer = true
+            wrapper.addSubview(makeBareGlass(variant, frame: rect, scheme: scheme))
+            let overlay = CALayer()
+            overlay.frame = rect
+            overlay.cornerRadius = 24
+            overlay.cornerCurve = .continuous
+            overlay.backgroundColor = DotistDesign.resolve(DotistDesign.paper.withAlphaComponent(0.3), in: scheme.nsAppearance)
+            wrapper.layer?.addSublayer(overlay)
+            materialView = wrapper
+        case "double":
+            let outer = makeBareGlass(variant, frame: rect, scheme: scheme)
+            let inner = makeBareGlass(variant, frame: rect, scheme: scheme)
+            outer.addSubview(inner)
+            materialView = outer
+        case "clip":
+            let clip1 = FlippedView(frame: rect)
+            clip1.wantsLayer = true
+            clip1.layer?.cornerRadius = 24
+            clip1.layer?.cornerCurve = .continuous
+            clip1.layer?.masksToBounds = true
+            let clip2 = FlippedView(frame: rect)
+            clip2.wantsLayer = true
+            clip2.layer?.cornerRadius = 24
+            clip2.layer?.cornerCurve = .continuous
+            clip2.layer?.masksToBounds = true
+            clip2.addSubview(makeBareGlass(variant, frame: rect, scheme: scheme))
+            clip1.addSubview(clip2)
+            materialView = clip1
+        default:
+            materialView = makeBareGlass(variant, frame: rect, scheme: scheme)
         }
-        return AnyView(ZStack {
-            material
-            Text(width == 48 ? "7" : "Review the next small thing   7")
-                .font(.system(size: width == 48 ? 20 : 13, weight: .medium))
-                .foregroundStyle(scheme == .dark ? .white : .black)
-        }.frame(width: width, height: 48))
+        container.addSubview(materialView)
+
+        let label = OpticalTextView(
+            title: width == 48 ? "7" : "Review the next small thing   7",
+            size: width == 48 ? 20 : 13,
+            weight: .medium,
+            language: "en",
+            color: scheme == .dark ? .white : .black
+        )
+        label.alignment = .center
+        label.frame = rect
+        container.addSubview(label)
+        return container
     }
 
-    @ViewBuilder private func pair(_ variant: Variant, scheme: ColorScheme) -> some View {
+    private func pair(_ variant: Variant, scheme: DotistColorScheme) -> NSView {
+        let pairSize = CGSize(width: 48 + 12 + 240, height: 48)
+        let dot = surface(variant, width: 48, scheme: scheme)
+        let strip = surface(variant, width: 240, scheme: scheme)
         if variant.container == "shared" {
-            // The 12pt gap is within the explicit 24pt blending distance.
-            GlassEffectContainer(spacing: 24) {
-                HStack(spacing: 12) { surface(variant, width: 48, scheme: scheme); surface(variant, width: 240, scheme: scheme) }
-            }
+            let host = NSGlassEffectContainerView(frame: CGRect(origin: .zero, size: pairSize))
+            host.spacing = 24
+            let inner = FlippedView(frame: CGRect(origin: .zero, size: pairSize))
+            dot.frame.origin = .zero
+            strip.frame.origin = CGPoint(x: 60, y: 0)
+            inner.addSubview(dot)
+            inner.addSubview(strip)
+            host.contentView = inner
+            return host
         } else if variant.container == "separate" {
-            HStack(spacing: 12) {
-                GlassEffectContainer(spacing: 24) { surface(variant, width: 48, scheme: scheme) }
-                GlassEffectContainer(spacing: 24) { surface(variant, width: 240, scheme: scheme) }
-            }
+            let row = FlippedView(frame: CGRect(origin: .zero, size: pairSize))
+            let leftContainer = NSGlassEffectContainerView(frame: CGRect(x: 0, y: 0, width: 48, height: 48))
+            leftContainer.spacing = 24
+            leftContainer.contentView = dot
+            let rightContainer = NSGlassEffectContainerView(frame: CGRect(x: 60, y: 0, width: 240, height: 48))
+            rightContainer.spacing = 24
+            rightContainer.contentView = strip
+            row.addSubview(leftContainer)
+            row.addSubview(rightContainer)
+            return row
         } else {
-            HStack(spacing: 12) { surface(variant, width: 48, scheme: scheme); surface(variant, width: 240, scheme: scheme) }
+            let row = FlippedView(frame: CGRect(origin: .zero, size: pairSize))
+            dot.frame.origin = .zero
+            strip.frame.origin = CGPoint(x: 60, y: 0)
+            row.addSubview(dot)
+            row.addSubview(strip)
+            return row
         }
-    }
-
-    @ViewBuilder private func backdrop(_ scheme: ColorScheme) -> some View {
-        (scheme == .dark ? Color(white: 0.08) : Color(white: 0.90))
-        HStack(spacing: 14) {
-            ForEach(0..<20) { index in
-                Rectangle().fill(index.isMultiple(of: 2) ? Color.orange.opacity(0.45) : Color.blue.opacity(0.45)).frame(width: 10)
-            }
-        }.rotationEffect(.degrees(18))
     }
 
     func testNativeMaterialContainerTintInteractionAndLayerComparisons() async throws {
@@ -101,31 +275,37 @@ final class TransientGlassComparisonTests: XCTestCase {
             try FileManager.default.createDirectory(at: captures, withIntermediateDirectories: true)
         }
         var records = ["scheme,layout,backdrop,variant,blankAlpha,visible,hostingVisualEffectViews"]
-        for scheme in [ColorScheme.light, .dark] {
+        let canvasSize = CGSize(width: 348, height: 96)
+        for scheme in [DotistColorScheme.light, .dark] {
             for layout in ["pair", "dot", "strip"] {
                 var images: [(String, NSBitmapImageRep)] = []
                 for variant in variants {
                     for hasBackdrop in [false, true] {
-                        let canvas = ZStack {
-                            if hasBackdrop { backdrop(scheme) }
-                            if layout == "pair" {
-                                pair(variant, scheme: scheme)
-                            } else if variant.container != "none" {
-                                GlassEffectContainer(spacing: 24) {
-                                    surface(variant, width: layout == "dot" ? 48 : 240, scheme: scheme)
-                                }
-                            } else {
-                                surface(variant, width: layout == "dot" ? 48 : 240, scheme: scheme)
-                            }
-                        }.frame(width: 348, height: 96).clipped()
-                            .environment(\.colorScheme, scheme)
-                            .environment(\._accessibilityReduceTransparency, false)
-                            .environment(\._colorSchemeContrast, .standard)
-                        let fixture = NativeRenderingFixture(canvas, size: CGSize(width: 348, height: 96))
-                        fixture.window.isOpaque = false
-                        fixture.window.backgroundColor = .clear
-                        fixture.window.hasShadow = true
-                        fixture.window.appearance = NSAppearance(named: scheme == .dark ? .darkAqua : .aqua)
+                        let canvas = FlippedView(frame: CGRect(origin: .zero, size: canvasSize))
+                        canvas.wantsLayer = true
+                        canvas.layer?.masksToBounds = true
+                        if hasBackdrop {
+                            canvas.addSubview(StripedBackdropView(frame: canvas.bounds, scheme: scheme))
+                        }
+                        let specimen: NSView
+                        if layout == "pair" {
+                            specimen = pair(variant, scheme: scheme)
+                        } else if variant.container != "none" {
+                            let w: CGFloat = layout == "dot" ? 48 : 240
+                            let container = NSGlassEffectContainerView(frame: CGRect(x: 0, y: 0, width: w, height: 48))
+                            container.spacing = 24
+                            container.contentView = surface(variant, width: w, scheme: scheme)
+                            specimen = container
+                        } else {
+                            specimen = surface(variant, width: layout == "dot" ? 48 : 240, scheme: scheme)
+                        }
+                        specimen.frame.origin = CGPoint(
+                            x: (canvasSize.width - specimen.frame.width) / 2,
+                            y: (canvasSize.height - specimen.frame.height) / 2
+                        )
+                        canvas.addSubview(specimen)
+
+                        let fixture = WindowFixture(content: canvas, size: canvasSize, scheme: scheme)
                         let bitmap = try await fixture.capture(scale: 2)
                         XCTAssertFalse(fixture.window.isVisible)
                         XCTAssertEqual(bitmap.pixelsWide, 696)
@@ -152,7 +332,7 @@ final class TransientGlassComparisonTests: XCTestCase {
         }
     }
 
-    private func contactSheet(_ images: [(String, NSBitmapImageRep)], layout: String, scheme: ColorScheme, output: URL) throws {
+    private func contactSheet(_ images: [(String, NSBitmapImageRep)], layout: String, scheme: DotistColorScheme, output: URL) throws {
         // Arrange already captured, unmodified pixels. Labels and this sheet's
         // background are outside the specimen; they are not replacement glass.
         let columns = 3, cellWidth = 744, cellHeight = 250, header = 88

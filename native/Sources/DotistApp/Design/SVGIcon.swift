@@ -1,6 +1,6 @@
+import AppKit
 import CoreGraphics
 import Foundation
-import SwiftUI
 
 /// Parsed geometric SVG document for monochrome template icons loaded from
 /// bundled `.svg` resources. Supports `<path>`, `<circle>`, `<rect>`, `<line>`,
@@ -52,41 +52,77 @@ struct SVGIconDocument {
     }
 }
 
-struct SVGIconView: View {
-    let name: String
-    var size: CGFloat = 15
+extension SVGIconDocument {
+    /// Draw the parsed vector icon into a flipped top-down CGContext centered within `rect`.
+    func draw(in context: CGContext, rect: CGRect, color: CGColor) {
+        guard rect.width > 0, rect.height > 0 else { return }
+        let scaleX = viewBox.width > 0 ? rect.width / viewBox.width : 1
+        let scaleY = viewBox.height > 0 ? rect.height / viewBox.height : 1
+        let uniformScale = min(scaleX, scaleY)
+        let offsetX = rect.minX + (rect.width - viewBox.width * uniformScale) / 2 - viewBox.minX * uniformScale
+        let offsetY = rect.minY + (rect.height - viewBox.height * uniformScale) / 2 - viewBox.minY * uniformScale
+        var transform = CGAffineTransform(translationX: offsetX, y: offsetY)
+            .scaledBy(x: uniformScale, y: uniformScale)
 
-    var body: some View {
-        let document = SVGIconDocument.load(named: name)
-        ZStack {
-            if let document {
-                let scaleX = document.viewBox.width > 0 ? size / document.viewBox.width : 1
-                let scaleY = document.viewBox.height > 0 ? size / document.viewBox.height : 1
-                let uniformScale = min(scaleX, scaleY)
-                let offsetX = (size - document.viewBox.width * uniformScale) / 2 - document.viewBox.minX * uniformScale
-                let offsetY = (size - document.viewBox.height * uniformScale) / 2 - document.viewBox.minY * uniformScale
-                let transform = CGAffineTransform(translationX: offsetX, y: offsetY)
-                    .scaledBy(x: uniformScale, y: uniformScale)
-
-                ForEach(Array(document.elements.enumerated()), id: \.offset) { _, element in
-                    let swiftPath = Path(element.path).applying(transform)
-                    if element.fills {
-                        swiftPath.fill(style: FillStyle(eoFill: element.evenOdd))
-                    }
-                    if element.strokes {
-                        swiftPath.stroke(
-                            style: StrokeStyle(
-                                lineWidth: element.lineWidth * uniformScale,
-                                lineCap: element.lineCap,
-                                lineJoin: element.lineJoin
-                            )
-                        )
-                    }
-                }
+        context.saveGState()
+        defer { context.restoreGState() }
+        for element in elements {
+            guard let scaled = element.path.copy(using: &transform) else { continue }
+            if element.fills {
+                context.addPath(scaled)
+                context.setFillColor(color)
+                context.fillPath(using: element.evenOdd ? .evenOdd : .winding)
+            }
+            if element.strokes {
+                context.addPath(scaled)
+                context.setStrokeColor(color)
+                context.setLineWidth(element.lineWidth * uniformScale)
+                context.setLineCap(element.lineCap)
+                context.setLineJoin(element.lineJoin)
+                context.strokePath()
             }
         }
-        .frame(width: size, height: size)
-        .accessibilityHidden(true)
+    }
+}
+
+/// Pure AppKit vector SVG icon view rendered via CoreGraphics.
+final class SVGIconView: NSView {
+    var iconName: String { didSet { if iconName != oldValue { document = SVGIconDocument.load(named: iconName); needsDisplay = true } } }
+    var iconSize: CGFloat { didSet { if iconSize != oldValue { invalidateIntrinsicContentSize(); needsDisplay = true } } }
+    var tintColor: NSColor = DotistDesign.ink { didSet { if tintColor != oldValue { needsDisplay = true } } }
+    var opticalVerticalOffset: CGFloat = 0 { didSet { if opticalVerticalOffset != oldValue { needsDisplay = true } } }
+    private var document: SVGIconDocument?
+
+    init(name: String, size: CGFloat = 15, tintColor: NSColor = DotistDesign.ink) {
+        self.iconName = name
+        self.iconSize = size
+        self.tintColor = tintColor
+        self.document = SVGIconDocument.load(named: name)
+        super.init(frame: NSRect(x: 0, y: 0, width: size, height: size))
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override var isFlipped: Bool { true }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    override func isAccessibilityElement() -> Bool { false }
+    override var intrinsicContentSize: NSSize { NSSize(width: iconSize, height: iconSize) }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        needsDisplay = true
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard let document, let context = NSGraphicsContext.current?.cgContext else { return }
+        let drawRect = CGRect(
+            x: (bounds.width - iconSize) / 2,
+            y: (bounds.height - iconSize) / 2 + opticalVerticalOffset,
+            width: iconSize,
+            height: iconSize
+        )
+        let color = DotistDesign.resolve(tintColor, in: effectiveAppearance)
+        document.draw(in: context, rect: drawRect, color: color)
     }
 }
 

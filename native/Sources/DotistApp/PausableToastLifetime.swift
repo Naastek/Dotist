@@ -1,8 +1,4 @@
-import AppKit
-import Combine
-import CoreText
-import DotistCore
-import SwiftUI
+import Foundation
 
 /// A pure countdown: callers inject monotonic timestamps, so tests need no sleeps.
 struct PausableToastLifetime {

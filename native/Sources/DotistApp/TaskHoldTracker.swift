@@ -1,7 +1,5 @@
 import AppKit
-import Combine
 import DotistCore
-import SwiftUI
 
 /// Non-observable bookkeeping for press-and-hold lift, so pointer updates never re-render the list.
 final class TaskHoldTracker {

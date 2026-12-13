@@ -1,19 +1,30 @@
 import AppKit
-import SwiftUI
+import DotistCore
 import XCTest
 @testable import DotistApp
 
 /// Window-hosted AppKit captures only. Never order/activate a window or send
 /// desktop events. Missing glyph pixels are failures, not a passing skip.
 @MainActor
-final class NativeRenderingFixture<Content: View> {
-    let host: NSHostingView<Content>
+final class NativeRenderingFixture<Content: NSView> {
+    let host: Content
     let window: NSWindow
-    private let captureView = NSView()
+    private let captureView = CaptureBackdropView()
     private let scaleProbe = DrawingScaleProbe()
     // Capture-context scale; private AppKit glyph layers may retain a raster
     // made at window.backingScaleFactor. These are separate measurements.
     var lastDrawingScale: CGFloat? { scaleProbe.scale }
+
+    private final class CaptureBackdropView: NSView {
+        var backgroundColor: NSColor?
+        override var isOpaque: Bool { backgroundColor != nil }
+        override func draw(_ dirtyRect: NSRect) {
+            if let backgroundColor {
+                backgroundColor.setFill()
+                bounds.fill()
+            }
+        }
+    }
 
     private final class DrawingScaleProbe: NSView {
         var scale: CGFloat?
@@ -27,45 +38,67 @@ final class NativeRenderingFixture<Content: View> {
         var simulatedBackingScale: CGFloat?
         override var backingScaleFactor: CGFloat { simulatedBackingScale ?? super.backingScaleFactor }
     }
-    init(_ content: Content, size: CGSize, colorSpace: NSColorSpace? = nil, simulatedBackingScale: CGFloat? = nil) {
+
+    init(
+        _ content: Content,
+        size: CGSize,
+        colorSpace: NSColorSpace? = nil,
+        simulatedBackingScale: CGFloat? = nil,
+        appearance: NSAppearance.Name? = nil,
+        backgroundColor: NSColor? = nil
+    ) {
         _ = NSApplication.shared
-        host = NSHostingView(rootView: content)
+        host = content
         host.frame = CGRect(origin: .zero, size: size)
         let fixtureWindow = FixtureWindow(contentRect: host.frame, styleMask: [.borderless], backing: .buffered, defer: false, screen: NSScreen.main)
         fixtureWindow.simulatedBackingScale = simulatedBackingScale
         window = fixtureWindow
         window.isReleasedWhenClosed = false
         if let colorSpace { window.colorSpace = colorSpace }
+        if let appearance {
+            let resolved = NSAppearance(named: appearance)
+            window.appearance = resolved
+            captureView.appearance = resolved
+        }
+        captureView.backgroundColor = backgroundColor
         captureView.frame = host.frame
         window.contentView = captureView
         captureView.addSubview(host)
         host.layoutSubtreeIfNeeded()
         scaleProbe.frame = captureView.bounds
         scaleProbe.autoresizingMask = [.width, .height]
-        captureView.addSubview(scaleProbe) // A sibling; never mutate NSHostingView's managed hierarchy.
+        captureView.addSubview(scaleProbe)
     }
+
     func close() { window.makeFirstResponder(nil); window.close() }
+
     func descendants<T: NSView>(_ type: T.Type) -> [T] {
         func visit(_ view: NSView) -> [T] {
             (view as? T).map { [$0] } ?? view.subviews.flatMap(visit)
         }
         return visit(host)
     }
+
     func capture(scale: CGFloat) async throws -> NSBitmapImageRep {
         await Task.yield()
         host.layoutSubtreeIfNeeded()
         host.displayIfNeeded()
-        let raw = try XCTUnwrap(NSBitmapImageRep(bitmapDataPlanes: nil,
-            pixelsWide: Int(host.bounds.width * scale), pixelsHigh: Int(host.bounds.height * scale),
+        let raw = try XCTUnwrap(NSBitmapImageRep(
+            bitmapDataPlanes: nil,
+            pixelsWide: max(1, Int((host.bounds.width * scale).rounded())),
+            pixelsHigh: max(1, Int((host.bounds.height * scale).rounded())),
             bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
-            colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+            colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0
+        ))
         let image = raw.retagging(with: window.colorSpace ?? .sRGB) ?? raw
         image.size = host.bounds.size
         // Transparent subtrees may paint nothing; do not expose allocator bytes.
         image.bitmapData?.initialize(repeating: 0, count: image.bytesPerRow * image.pixelsHigh)
         scaleProbe.scale = nil
         scaleProbe.needsDisplay = true
-        captureView.cacheDisplay(in: captureView.bounds, to: image)
+        captureView.effectiveAppearance.performAsCurrentDrawingAppearance {
+            captureView.cacheDisplay(in: captureView.bounds, to: image)
+        }
         return image
     }
 }
@@ -97,11 +130,106 @@ final class ComposerRenderingRegressionTests: XCTestCase {
             .deletingLastPathComponent().deletingLastPathComponent()
         DotistDesign.registerFonts(in: repo.appendingPathComponent(".cache/native-migration/fonts"))
     }
-    private struct FieldHost: NSViewRepresentable {
+
+    private final class FieldContainerView: FlippedView {
         let field: NSTextField
-        func makeNSView(context: Context) -> NSTextField { field }
-        func updateNSView(_ view: NSTextField, context: Context) {}
+        let rowHeight: CGFloat
+        init(field: NSTextField, height: CGFloat) {
+            self.field = field
+            self.rowHeight = height
+            super.init(frame: CGRect(x: 0, y: 0, width: 280, height: height))
+            addSubview(field)
+        }
+        required init?(coder: NSCoder) { nil }
+        override func layout() {
+            super.layout()
+            let rect = CGRect(x: 0, y: (bounds.height - rowHeight) / 2, width: bounds.width, height: rowHeight)
+            if field is ComposerTextField {
+                field.frame = field.frame(forAlignmentRect: rect)
+            } else {
+                let lineH = ceil(NSLayoutManager().defaultLineHeight(for: field.font ?? .systemFont(ofSize: 13)))
+                let refRect = CGRect(x: rect.minX, y: (bounds.height - max(rowHeight, lineH)) / 2, width: rect.width, height: max(rowHeight, lineH))
+                field.frame = field.frame(forAlignmentRect: refRect)
+            }
+        }
     }
+
+    private final class HostedSearchSceneView: FlippedView {
+        let glass = NSGlassEffectView()
+        let searchRow: SearchRowView?
+        let refIcon: NativeSearchIconView?
+        let refField: NSTextField?
+
+        init(value: String, placeholder: String, referenceField: NSTextField?) {
+            if let referenceField {
+                self.searchRow = nil
+                let icon = NativeSearchIconView()
+                icon.pointSize = 12
+                self.refIcon = icon
+                self.refField = referenceField
+            } else {
+                let row = SearchRowView(placeholder: placeholder, language: "en", size: 13, iconSize: 12)
+                row.text = value
+                self.searchRow = row
+                self.refIcon = nil
+                self.refField = nil
+            }
+            super.init(frame: CGRect(x: 0, y: 0, width: 364, height: 52))
+            glass.style = .regular
+            glass.cornerRadius = 17
+            addSubview(glass)
+            if let searchRow {
+                addSubview(searchRow)
+            } else if let refIcon, let refField {
+                addSubview(refIcon)
+                addSubview(refField)
+            }
+        }
+        required init?(coder: NSCoder) { nil }
+        override func layout() {
+            super.layout()
+            glass.frame = CGRect(x: 0, y: 9, width: bounds.width, height: 34)
+            if let searchRow {
+                searchRow.frame = CGRect(x: 12, y: 9, width: bounds.width - 24, height: 34)
+            } else if let refIcon, let refField {
+                refIcon.frame = CGRect(x: 12, y: 14, width: 20, height: 24)
+                refField.frame = refField.frame(forAlignmentRect: CGRect(x: 44, y: 14, width: bounds.width - 56, height: 24))
+            }
+        }
+    }
+
+    private final class HostedComposerSceneView: FlippedView {
+        let groupLabel = ComposerGroupLabelView()
+        let field: NSTextField
+        let calendarIcon = OpticalSymbolView(name: "calendar", size: ComposerMetrics.calendarSize, color: DotistDesign.muted)
+
+        init(value: String, placeholder: String, field: NSTextField) {
+            self.field = field
+            super.init(frame: CGRect(x: 0, y: 0, width: 364, height: 52))
+            groupLabel.title = "All"
+            groupLabel.language = "en"
+            addSubview(groupLabel)
+            addSubview(field)
+            addSubview(calendarIcon)
+        }
+        required init?(coder: NSCoder) { nil }
+        override func layout() {
+            super.layout()
+            let innerMinX: CGFloat = 16
+            let innerMaxX = max(innerMinX, bounds.width - 11)
+            let innerW = innerMaxX - innerMinX
+            let rowY = (bounds.height - ComposerMetrics.rowHeight) / 2
+            let dateW = ComposerMetrics.rowHeight
+            let groupW = min(ceil(groupLabel.intrinsicContentSize.width), max(0, innerW - dateW - 70))
+            groupLabel.frame = CGRect(x: innerMinX - 3, y: rowY, width: groupW, height: ComposerMetrics.rowHeight)
+            let inputX = innerMinX + groupW + 8
+            let inputW = max(0, innerW - groupW - dateW - 16)
+            let alignRect = CGRect(x: inputX, y: rowY, width: inputW, height: ComposerMetrics.rowHeight)
+            field.frame = field.frame(forAlignmentRect: alignRect)
+            calendarIcon.frame = CGRect(x: innerMaxX - dateW, y: rowY, width: dateW, height: ComposerMetrics.rowHeight)
+        }
+    }
+
     private final class ReferenceCanvas: NSView {
         override var isFlipped: Bool { true }
         override var isOpaque: Bool { true }
@@ -141,15 +269,16 @@ final class ComposerRenderingRegressionTests: XCTestCase {
         return ((rowHeight / 2 + nativeBaseline - center) * backing).rounded() / backing
     }
 
-    private func alignReference(_ reference: NSTextField, in fixture: NativeRenderingFixture<some View>,
-                                rowHeight: CGFloat) throws -> CGFloat {
+    private func alignReference<V: NSView>(_ reference: NSTextField, in fixture: NativeRenderingFixture<V>,
+                                           rowHeight: CGFloat, rowOriginY: CGFloat = 0) throws -> CGFloat {
         let baseline = try referenceBaseline(for: reference, rowHeight: rowHeight, backing: fixture.window.backingScaleFactor)
         let nativeBaseline = NSLayoutManager().defaultBaselineOffset(for: try XCTUnwrap(reference.font))
         let line = fixture.host.convert(try XCTUnwrap(reference.cell).drawingRect(forBounds: reference.bounds), from: reference)
-        // The capture container is y-up; the hosting view's line coordinates are y-down.
-        fixture.host.frame.origin.y += line.minY - (baseline - nativeBaseline)
+        // The capture container is y-up; the host view's line coordinates are y-down.
+        fixture.host.frame.origin.y += line.minY - (rowOriginY + baseline - nativeBaseline)
         return baseline
     }
+
     private func field(value: String, placeholder: String, reference: Bool, size: CGFloat = 13, language: String = "en") -> NSTextField {
         let field: NSTextField = reference ? NSTextField(frame: .zero) : ComposerTextField()
         let sample = value.isEmpty ? placeholder : value
@@ -167,6 +296,7 @@ final class ComposerRenderingRegressionTests: XCTestCase {
         field.stringValue = value
         return field
     }
+
     private func ink(_ image: NSBitmapImageRep) -> [UInt8] {
         (0..<image.pixelsHigh).flatMap { y in
             (0..<image.pixelsWide).map { x in
@@ -179,41 +309,34 @@ final class ComposerRenderingRegressionTests: XCTestCase {
     private func hostedReference(value: String, placeholder: String) -> NSTextField {
         let field = field(value: value, placeholder: placeholder, reference: true)
         let font = DotistDesign.nativeFont(13, language: "en")
-        field.textColor = NSColor(DotistDesign.ink)
-        field.placeholderAttributedString = NSAttributedString(string: placeholder, attributes: [.font: font, .foregroundColor: NSColor(DotistDesign.faint)])
+        field.textColor = DotistDesign.ink
+        field.placeholderAttributedString = NSAttributedString(string: placeholder, attributes: [.font: font, .foregroundColor: DotistDesign.faint])
         field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         field.identifier = NSUserInterfaceItemIdentifier("composer-native-reference")
         return field
     }
-    @ViewBuilder private func hostedScene(search: Bool, value: String, placeholder: String, reference: Bool) -> some View {
+
+    private func hostedScene(search: Bool, value: String, placeholder: String, reference: Bool) -> NSView {
         if search {
-            Group {
-                if reference {
-                    IconTextRow(spacing: 12) {
-                        OpticalSymbol(name: "magnifyingglass", size: 12).foregroundStyle(DotistDesign.faint).frame(width: 20, height: 24)
-                        FieldHost(field: self.hostedReference(value: value, placeholder: placeholder)).frame(height: 24)
-                    }
-                } else { SearchRow(text: .constant(value), placeholder: placeholder, language: "en") }
-            }.padding(.horizontal, 12).frame(height: 34)
-                .background { Color.clear.glassEffect(.regular, in: .capsule) }
-                .frame(width: 364, height: 52).background(Color.white).environment(\.colorScheme, .light)
+            return HostedSearchSceneView(
+                value: value,
+                placeholder: placeholder,
+                referenceField: reference ? hostedReference(value: value, placeholder: placeholder) : nil
+            )
         } else {
-            GlassEffectContainer(spacing: 12) {
-                ComposerLayout {
-                    Menu {} label: { ComposerGroupLabel(title: "All", language: "en") }
-                        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().frame(height: 24)
-                    Group {
-                        if reference {
-                            FieldHost(field: self.hostedReference(value: value, placeholder: placeholder))
-                        } else {
-                            ComposerInput(text: .constant(value), focused: .constant(false), placeholder: placeholder,
-                                label: "New task", font: DotistDesign.nativeFont(13, language: "en"), commit: {},
-                                navigate: { _ in false }, complete: { _ in false })
-                        }
-                    }.frame(height: 24)
-                    ComposerCalendarIcon()
-                }.padding(.leading, 16).padding(.trailing, 11).frame(height: 52)
-            }.frame(width: 364, height: 52).background(Color.white).environment(\.colorScheme, .light)
+            let inputField: NSTextField
+            if reference {
+                inputField = hostedReference(value: value, placeholder: placeholder)
+            } else {
+                let composer = ComposerTextField()
+                let font = DotistDesign.nativeFont(13, language: "en")
+                composer.configure(font: font, reference: value.isEmpty ? placeholder : value)
+                composer.textColor = DotistDesign.ink
+                composer.placeholderAttributedString = NSAttributedString(string: placeholder, attributes: [.font: font, .foregroundColor: DotistDesign.faint])
+                composer.stringValue = value
+                inputField = composer
+            }
+            return HostedComposerSceneView(value: value, placeholder: placeholder, field: inputField)
         }
     }
 
@@ -222,6 +345,7 @@ final class ComposerRenderingRegressionTests: XCTestCase {
         let visibleBounds: CGRect
         let pixels: [UInt8]
     }
+
     private func glyphMask(_ image: NSBitmapImageRep, xRange: Range<Int>? = nil, material: Bool = false) -> GlyphMask? {
         let pixels = ink(image)
         let columns = xRange ?? 0..<image.pixelsWide
@@ -244,6 +368,7 @@ final class ComposerRenderingRegressionTests: XCTestCase {
         return GlyphMask(bounds: CGRect(x: left, y: top, width: right - left + 1, height: bottom - top + 1),
                          visibleBounds: CGRect(x: left, y: visibleTop, width: right - left + 1, height: visibleBottom - visibleTop + 1), pixels: cropped)
     }
+
     private func differingPixels(_ actual: GlyphMask, _ expected: GlyphMask, allowContourCoverage: Bool = false) -> Int {
         guard actual.bounds.size == expected.bounds.size, actual.pixels.count == expected.pixels.count else {
             return max(actual.pixels.count, expected.pixels.count)
@@ -289,8 +414,9 @@ final class ComposerRenderingRegressionTests: XCTestCase {
         if nativeScale {
             XCTAssertEqual(actualMask.bounds.origin, expected.bounds.origin, "Absolute native glyph position: " + message, file: file, line: line)
         }
-        if differences != 0 || actualMask.bounds.size != expected.bounds.size {
-            let path = FileManager.default.temporaryDirectory.appendingPathComponent("dotist-composer-mismatch-" + UUID().uuidString)
+        if (differences != 0 || actualMask.bounds.size != expected.bounds.size),
+           let dir = TestArtifacts.optionalDirectory(subdir: "composer-regression") {
+            let path = dir.appendingPathComponent("dotist-composer-mismatch-" + UUID().uuidString)
             try XCTUnwrap(actual.representation(using: .png, properties: [:])).write(to: path.appendingPathExtension("actual.png"))
             try XCTUnwrap(reference.representation(using: .png, properties: [:])).write(to: path.appendingPathExtension("reference.png"))
             print("Composer mismatch \(message): actual=\(actualMask.bounds), reference=\(expected.bounds), artifacts=\(path.path)")
@@ -298,15 +424,25 @@ final class ComposerRenderingRegressionTests: XCTestCase {
     }
 
     func testComposerAndSettingsSearchTopologyMatchNativePainter() async throws {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("dotist-native-composer-evidence")
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let directory = TestArtifacts.optionalDirectory(subdir: "composer-regression")
         for search in [false, true] {
             for value in ["", "Existing gyp"] {
-                let a = NativeRenderingFixture(hostedScene(search: search, value: value, placeholder: "Jot something down", reference: false), size: CGSize(width: 364, height: 52))
-                let b = NativeRenderingFixture(hostedScene(search: search, value: value, placeholder: "Jot something down", reference: true), size: CGSize(width: 364, height: 52))
+                let a = NativeRenderingFixture(
+                    hostedScene(search: search, value: value, placeholder: "Jot something down", reference: false),
+                    size: CGSize(width: 364, height: 52),
+                    appearance: .aqua,
+                    backgroundColor: .white
+                )
+                let b = NativeRenderingFixture(
+                    hostedScene(search: search, value: value, placeholder: "Jot something down", reference: true),
+                    size: CGSize(width: 364, height: 52),
+                    appearance: .aqua,
+                    backgroundColor: .white
+                )
                 defer { a.close(); b.close() }
                 let actual = try XCTUnwrap(a.descendants(ComposerTextField.self).first)
                 let reference = try XCTUnwrap(b.descendants(NSTextField.self).first { $0.identifier?.rawValue == "composer-native-reference" })
+                _ = try alignReference(reference, in: b, rowHeight: 24, rowOriginY: 14)
                 for focused in [false, true, false] {
                     for (fixture, field) in [(a, actual as NSTextField), (b, reference)] {
                         XCTAssertTrue(fixture.window.makeFirstResponder(focused ? field : nil))
@@ -319,26 +455,25 @@ final class ComposerRenderingRegressionTests: XCTestCase {
                     for scale: CGFloat in [1, 2] {
                         let expected = try await b.capture(scale: scale)
                         let observed = try await a.capture(scale: scale)
-                        let frame = a.host.convert(actual.bounds, from: actual)
-                        if value.isEmpty && focused {
+                        let frame = a.host.convert(actual.alignmentRect(forFrame: actual.bounds), from: actual)
+                        if value.isEmpty && focused, let directory {
                             let name = "search\(search)-placeholder-focused-bitmap\(Int(scale))"
                             try XCTUnwrap(observed.representation(using: .png, properties: [:])).write(to: directory.appendingPathComponent(name + "-actual.png"))
                             try XCTUnwrap(expected.representation(using: .png, properties: [:])).write(to: directory.appendingPathComponent(name + "-reference.png"))
                         }
                         try assertSingleNativeRun(observed, reference: expected, fieldFrame: frame, scale: scale, material: true,
+                            backingScale: a.window.backingScaleFactor,
                             message: "search=\(search), value=\(value), focused=\(focused), capture=\(scale)x, backing=\(a.window.backingScaleFactor)x")
                     }
                 }
             }
         }
-        print("Native composer/search artifacts: \(directory.path)")
     }
 
     func testEmptyPlaceholderAndValueMatchSingleNativePainterAcrossFocusAndScales() async throws {
         let saved = DotistDesign.fontPreferences
         defer { DotistDesign.fontPreferences = saved }
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("dotist-native-input-evidence")
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let directory = TestArtifacts.optionalDirectory(subdir: "composer-regression")
         var captures = ["family,size,case,focused,windowBacking,bitmapScale,drawScale,actualCenter,referenceCenter,pixelDifferences,nativeScale,comparisonDifferences"]
         for family in ["atkinson-next", "source-sans-3", "system"] {
             DotistDesign.fontPreferences = .init(sansLatin: family)
@@ -348,12 +483,14 @@ final class ComposerRenderingRegressionTests: XCTestCase {
                     let actual = field(value: value, placeholder: placeholder, reference: false, size: size, language: language)
                     let reference = field(value: value, placeholder: placeholder, reference: true, size: size, language: language)
                     let height: CGFloat = size == 22 ? 30 : 24
-                    let a = NativeRenderingFixture(FieldHost(field: actual).frame(height: height).background(Color.white), size: CGSize(width: 280, height: height))
-                    let b = NativeRenderingFixture(FieldHost(field: reference).frame(height: height).background(Color.white), size: CGSize(width: 280, height: height))
+                    let a = NativeRenderingFixture(FieldContainerView(field: actual, height: height),
+                        size: CGSize(width: 280, height: height), appearance: .aqua, backgroundColor: .white)
+                    let b = NativeRenderingFixture(FieldContainerView(field: reference, height: height),
+                        size: CGSize(width: 280, height: height), appearance: .aqua, backgroundColor: .white)
                     defer { a.close(); b.close() }
                     let baseline = try alignReference(reference, in: b, rowHeight: height)
                     let alignment = actual.alignmentRect(forFrame: actual.frame)
-                    XCTAssertEqual(alignment.height, height, accuracy: 0.01, "Native line padding must preserve the SwiftUI row")
+                    XCTAssertEqual(alignment.height, height, accuracy: 0.01, "Native line padding must preserve the row height")
                     XCTAssertNotNil(actual.hitTest(CGPoint(x: alignment.midX, y: alignment.midY)))
                     XCTAssertNil(actual.hitTest(CGPoint(x: alignment.midX, y: alignment.minY - 1)), "Line-box padding must not intercept adjacent rows")
                     for focused in [false, true, false] {
@@ -379,12 +516,12 @@ final class ComposerRenderingRegressionTests: XCTestCase {
                         for scale in [backingScale] + [CGFloat(1), 2].filter({ $0 != backingScale }) {
                             let expected = try await b.capture(scale: scale)
                             let observed = try await a.capture(scale: scale)
-                            let frame = a.host.convert(actual.bounds, from: actual)
+                            let frame = a.host.convert(actual.alignmentRect(forFrame: actual.bounds), from: actual)
                             let am = glyphMask(observed), bm = glyphMask(expected)
                             let differences = zip(am?.pixels ?? [], bm?.pixels ?? []).filter { abs(Int($0.0) - Int($0.1)) > 2 }.count
                             let comparisonDifferences = am.flatMap { actualMask in bm.map { differingPixels(actualMask, $0, allowContourCoverage: scale != backingScale) } } ?? 0
                             captures.append("\(family),\(size),\(caseIndex),\(focused),\(a.window.backingScaleFactor),\(scale),\(a.lastDrawingScale.map { String(describing: $0) } ?? "cached"),\(am.map { $0.visibleBounds.midY / scale } ?? -1),\(bm.map { $0.visibleBounds.midY / scale } ?? -1),\(differences),\(scale == backingScale),\(comparisonDifferences)")
-                            if family == "system" && size == 14 {
+                            if family == "system" && size == 14, let directory {
                                 let name = "system14-case\(caseIndex)-focus\(focused)-bitmap\(Int(scale))"
                                 try XCTUnwrap(observed.representation(using: .png, properties: [:])).write(to: directory.appendingPathComponent(name + "-actual.png"))
                                 try XCTUnwrap(expected.representation(using: .png, properties: [:])).write(to: directory.appendingPathComponent(name + "-reference.png"))
@@ -401,8 +538,9 @@ final class ComposerRenderingRegressionTests: XCTestCase {
                 }
             }
         }
-        try captures.joined(separator: "\n").write(to: directory.appendingPathComponent("capture-scales.csv"), atomically: true, encoding: .utf8)
-        print("Native input artifacts: \(directory.path); actual screen backing=\(String(describing: NSScreen.main?.backingScaleFactor)). Window backing, bitmap size and draw-context scale are recorded separately.")
+        if let directory {
+            try captures.joined(separator: "\n").write(to: directory.appendingPathComponent("capture-scales.csv"), atomically: true, encoding: .utf8)
+        }
     }
 
     func testFrenchPlaceholderMatchesNativePainterAtBothBackingScales() async throws {
@@ -412,10 +550,10 @@ final class ComposerRenderingRegressionTests: XCTestCase {
         for backing: CGFloat in [1, 2] {
             let actual = field(value: "", placeholder: "Notez quelque chose", reference: false, size: 14, language: "fr")
             let reference = field(value: "", placeholder: "Notez quelque chose", reference: true, size: 14, language: "fr")
-            let a = NativeRenderingFixture(FieldHost(field: actual).frame(height: 24).background(Color.white),
-                size: CGSize(width: 280, height: 24), simulatedBackingScale: backing)
-            let b = NativeRenderingFixture(FieldHost(field: reference).frame(height: 24).background(Color.white),
-                size: CGSize(width: 280, height: 24), simulatedBackingScale: backing)
+            let a = NativeRenderingFixture(FieldContainerView(field: actual, height: 24),
+                size: CGSize(width: 280, height: 24), simulatedBackingScale: backing, appearance: .aqua, backgroundColor: .white)
+            let b = NativeRenderingFixture(FieldContainerView(field: reference, height: 24),
+                size: CGSize(width: 280, height: 24), simulatedBackingScale: backing, appearance: .aqua, backgroundColor: .white)
             defer { a.close(); b.close() }
             _ = try alignReference(reference, in: b, rowHeight: 24)
             for focused in [false, true, false] {
@@ -427,7 +565,7 @@ final class ComposerRenderingRegressionTests: XCTestCase {
                     let expected = try await b.capture(scale: scale)
                     let observed = try await a.capture(scale: scale)
                     try assertSingleNativeRun(observed, reference: expected,
-                        fieldFrame: a.host.convert(actual.bounds, from: actual), scale: scale, material: false,
+                        fieldFrame: a.host.convert(actual.alignmentRect(forFrame: actual.bounds), from: actual), scale: scale, material: false,
                         backingScale: backing, message: "French placeholder, backing=\(backing), capture=\(scale), focused=\(focused)")
                 }
             }
@@ -475,53 +613,60 @@ final class ComposerRenderingRegressionTests: XCTestCase {
     }
 
     func testBindingRefreshPreservesMarkedTextSelectionAndNativeCommands() async throws {
-        var text = ""
-        var focused = false
-        var composing = false
-        var commits = 0
-        var completions: [Bool] = []
-        func input() -> ComposerInput {
-            ComposerInput(text: Binding(get: { text }, set: { text = $0 }),
-                focused: Binding(get: { focused }, set: { focused = $0 }), placeholder: "Jot something down", label: "New task",
-                font: DotistDesign.nativeFont(13, language: "fr"), commit: { commits += 1 }, navigate: { _ in false },
-                complete: { completions.append($0); return false },
-                composing: Binding(get: { composing }, set: { composing = $0 }))
-        }
-        let fixture = NativeRenderingFixture(input(), size: CGSize(width: 280, height: 24))
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("dotist-composer-ime-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = try TaskStore(databasePath: directory.appendingPathComponent("tasks.sqlite").path)
+        var patch = DotistSettingsPatch(); patch.language = "fr"
+        _ = try store.updateSettings(patch)
+        let model = try AppModel(store: store)
+        let defaults = try makeTestDefaults(prefix: "composer-ime")
+        let state = TaskPanelState(scope: "all", collapseStore: TaskGroupCollapseStore(defaults: defaults))
+        let panel = MainPanelView(
+            model: model,
+            state: state,
+            showViews: {},
+            showSearch: {},
+            showSettings: {},
+            showGroupPanel: { _ in },
+            collapse: {},
+            primary: false
+        )
+        let fixture = NativeRenderingFixture(panel, size: CGSize(width: 364, height: 480), appearance: .aqua, backgroundColor: .white)
         defer { fixture.close() }
-        let field = try XCTUnwrap(fixture.descendants(ComposerTextField.self).first)
+        let field = panel.composerField
         XCTAssertTrue(fixture.window.makeFirstResponder(field))
         let editor = try XCTUnwrap(field.currentEditor() as? ComposerFieldEditor)
         await withCheckedContinuation { continuation in
             DispatchQueue.main.async { continuation.resume() }
         }
-        XCTAssertTrue(focused, "An empty composer needs its focus appearance before the first edit")
+        XCTAssertTrue(panel.composerFocused, "An empty composer needs its focus appearance before the first edit")
         editor.setMarkedText("にほん", selectedRange: NSRange(location: 3, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0))
-        XCTAssertTrue(composing)
+        XCTAssertTrue(panel.composerComposing)
         let marked = editor.markedRange()
         let selection = editor.selectedRanges
-        text = "stale binding" // Exercise a genuinely conflicting update during composition.
-        fixture.host.rootView = input() // Simulate an unrelated SwiftUI update.
+        panel.composerText = "stale binding" // Exercise a genuinely conflicting refresh during composition.
+        panel.updateComposerBar()
         _ = try await fixture.capture(scale: 2)
         XCTAssertTrue(editor.hasMarkedText())
         XCTAssertEqual(editor.markedRange(), marked)
         XCTAssertEqual(editor.selectedRanges, selection)
         XCTAssertEqual(editor.string, "にほん")
-        let coordinator = try XCTUnwrap(field.delegate as? ComposerInput.Coordinator)
-        XCTAssertFalse(coordinator.control(field, textView: editor, doCommandBy: #selector(NSResponder.insertNewline(_:))))
-        XCTAssertFalse(coordinator.control(field, textView: editor, doCommandBy: #selector(NSResponder.insertTab(_:))))
-        XCTAssertEqual(commits, 0); XCTAssertTrue(completions.isEmpty)
+        XCTAssertFalse(panel.control(field, textView: editor, doCommandBy: #selector(NSResponder.insertNewline(_:))))
+        XCTAssertFalse(panel.control(field, textView: editor, doCommandBy: #selector(NSResponder.insertTab(_:))))
+        XCTAssertTrue(model.tasks.isEmpty)
         editor.unmarkText()
-        XCTAssertFalse(composing)
+        XCTAssertFalse(panel.composerComposing)
         editor.setSelectedRange(NSRange(location: 1, length: 1))
         let selected = editor.selectedRanges
-        text = editor.string
-        fixture.host.rootView = input()
+        panel.composerText = editor.string
+        panel.updateComposerBar()
         _ = try await fixture.capture(scale: 2)
         XCTAssertEqual(editor.selectedRanges, selected)
-        XCTAssertTrue(coordinator.control(field, textView: editor, doCommandBy: #selector(NSResponder.insertNewline(_:))))
-        XCTAssertFalse(coordinator.control(field, textView: editor, doCommandBy: #selector(NSResponder.insertTab(_:))))
-        XCTAssertEqual(commits, 1); XCTAssertEqual(completions, [false, true])
+        XCTAssertFalse(panel.control(field, textView: editor, doCommandBy: #selector(NSResponder.insertTab(_:))))
+        XCTAssertTrue(panel.control(field, textView: editor, doCommandBy: #selector(NSResponder.insertNewline(_:))))
+        try await Task.sleep(for: .milliseconds(80))
+        XCTAssertEqual(model.tasks.count, 1)
+        XCTAssertEqual(model.tasks.first?.title, "にほん")
         XCTAssertTrue(editor.allowsUndo)
         let undo = try XCTUnwrap(editor.undoManager)
         undo.removeAllActions()
@@ -535,34 +680,39 @@ final class ComposerRenderingRegressionTests: XCTestCase {
         await withCheckedContinuation { continuation in
             DispatchQueue.main.async { continuation.resume() }
         }
-        XCTAssertFalse(focused)
+        XCTAssertFalse(panel.composerFocused)
     }
 
     func testQuickInputShowsOnlyCommittedDateAndKeepsNativeCommands() async throws {
-        var text = ""
-        var composing = false
-        var commits = 0
-        var cancels = 0
-        var cycles: [Int] = []
-        func input() -> QuickInput {
-            QuickInput(text: Binding(get: { text }, set: { text = $0 }),
-                placeholder: "快速添加", label: "快速添加", font: DotistDesign.nativeFont(22, language: "zh-CN"),
-                commit: { commits += 1 }, cancel: { cancels += 1 }, cycle: { cycles.append($0) },
-                composing: Binding(get: { composing }, set: { composing = $0 }))
+        let savedQuickGroup = UserDefaults.standard.object(forKey: "dotist.quick.group")
+        defer {
+            if let savedQuickGroup {
+                UserDefaults.standard.set(savedQuickGroup, forKey: "dotist.quick.group")
+            } else {
+                UserDefaults.standard.removeObject(forKey: "dotist.quick.group")
+            }
         }
-        let fixture = NativeRenderingFixture(input(), size: CGSize(width: 320, height: 30))
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("dotist-quick-ime-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = try TaskStore(databasePath: directory.appendingPathComponent("tasks.sqlite").path)
+        _ = try store.addGroup(name: "Work")
+        var patch = DotistSettingsPatch(); patch.language = "zh-CN"
+        _ = try store.updateSettings(patch)
+        let model = try AppModel(store: store)
+        var closes = 0
+        let quickAdd = QuickAddView(model: model, close: { closes += 1 })
+        let fixture = NativeRenderingFixture(quickAdd, size: CGSize(width: 520, height: 108), appearance: .aqua, backgroundColor: .white)
         defer { fixture.close() }
         let field = try XCTUnwrap(fixture.descendants(ComposerTextField.self).first)
+        let dueButton = try XCTUnwrap(fixture.descendants(DotistPlainButton.self).first { $0.accessibilityIdentifier() == "quick-add-due" })
         XCTAssertTrue(fixture.window.makeFirstResponder(field))
         let editor = try XCTUnwrap(field.currentEditor() as? ComposerFieldEditor)
-        let coordinator = try XCTUnwrap(field.delegate as? QuickInput.Coordinator)
         let noReplacement = NSRange(location: NSNotFound, length: 0)
         editor.setMarkedText("明天核对样稿", selectedRange: NSRange(location: 6, length: 0), replacementRange: noReplacement)
-        XCTAssertTrue(composing)
-        XCTAssertNil(TaskEntryDate().resolve(editor.string, composing: composing).day)
+        XCTAssertFalse(dueButton.isEnabled, "Due button must disable while IME composition is active")
+        XCTAssertNil(TaskEntryDate().resolve(editor.string, composing: true).day)
 
-        text = "stale binding"
-        fixture.host.rootView = input()
+        model.objectWillChange.send()
         _ = try await fixture.capture(scale: 2)
         XCTAssertTrue(editor.hasMarkedText())
         XCTAssertEqual(editor.string, "明天核对样稿")
@@ -570,19 +720,21 @@ final class ComposerRenderingRegressionTests: XCTestCase {
         let tabKey = #selector(NSResponder.insertTab(_:))
         let escapeKey = #selector(NSResponder.cancelOperation(_:))
         for command in [returnKey, tabKey, escapeKey] {
-            XCTAssertFalse(coordinator.control(field, textView: editor, doCommandBy: command))
+            XCTAssertFalse(quickAdd.control(field, textView: editor, doCommandBy: command))
         }
-        XCTAssertEqual(commits, 0)
-        XCTAssertEqual(cancels, 0)
-        XCTAssertTrue(cycles.isEmpty)
+        XCTAssertEqual(closes, 0)
+        XCTAssertTrue(model.tasks.isEmpty)
 
         editor.insertText("明天核对样稿 #客户", replacementRange: noReplacement)
-        XCTAssertFalse(composing)
-        XCTAssertEqual(text, "明天核对样稿 #客户")
-        XCTAssertNotNil(TaskEntryDate().resolve(text, composing: composing).day)
-        XCTAssertTrue(coordinator.control(field, textView: editor, doCommandBy: tabKey))
-        XCTAssertTrue(coordinator.control(field, textView: editor, doCommandBy: returnKey))
-        XCTAssertEqual(cycles, [1])
-        XCTAssertEqual(commits, 1)
+        XCTAssertFalse(editor.hasMarkedText())
+        XCTAssertTrue(dueButton.isEnabled)
+        XCTAssertEqual(field.stringValue, "明天核对样稿 #客户")
+        XCTAssertNotNil(TaskEntryDate().resolve(field.stringValue, composing: false).day)
+        XCTAssertTrue(quickAdd.control(field, textView: editor, doCommandBy: tabKey))
+        XCTAssertTrue(quickAdd.control(field, textView: editor, doCommandBy: returnKey))
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(closes, 1)
+        XCTAssertEqual(model.tasks.count, 1)
+        XCTAssertNotNil(model.tasks.first?.dueDate)
     }
 }
