@@ -85,6 +85,14 @@ enum DotistUnitCurve {
 @MainActor
 enum DotistMotion {
     nonisolated static let standardDuration: TimeInterval = 0.15
+    /// Strong exponential ease-out curve (Emil Kowalski `--ease-out`: cubic-bezier(0.23, 1, 0.32, 1)).
+    nonisolated static var snappyEaseOut: CAMediaTimingFunction {
+        CAMediaTimingFunction(controlPoints: 0.23, 1.0, 0.32, 1.0)
+    }
+    /// Smooth exponential ease-in-out for on-screen movement (cubic-bezier(0.77, 0, 0.175, 1)).
+    nonisolated static var smoothEaseInOut: CAMediaTimingFunction {
+        CAMediaTimingFunction(controlPoints: 0.77, 0.0, 0.175, 1.0)
+    }
 
     static var shouldReduceMotion: Bool {
         LayoutMotionInputs.shouldReduceMotion(false)
@@ -100,6 +108,7 @@ enum DotistMotion {
     static func animate(
         duration: TimeInterval = standardDuration,
         timing: CAMediaTimingFunctionName = .easeOut,
+        timingFunction: CAMediaTimingFunction? = nil,
         reduceMotion: Bool? = nil,
         changes: () -> Void,
         completion: (() -> Void)? = nil
@@ -112,7 +121,7 @@ enum DotistMotion {
         }
         NSAnimationContext.runAnimationGroup({ context in
             context.duration = duration
-            context.timingFunction = CAMediaTimingFunction(name: timing)
+            context.timingFunction = timingFunction ?? (timing == .easeOut ? snappyEaseOut : CAMediaTimingFunction(name: timing))
             context.allowsImplicitAnimation = true
             changes()
         }, completionHandler: {

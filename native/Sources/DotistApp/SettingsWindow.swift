@@ -606,6 +606,21 @@ final class SettingsWindowView: FlippedView {
         anchorViews[rowID("字体")] = fontGroup
         list.append(fontGroup)
 
+        // Accent color (native system accent or curated presets)
+        let accentPalette = DotistAccentPaletteView(
+            model: model,
+            selected: DotistAccentColor(rawValueOrDefault: model.settings.accentColor)
+        ) { [weak self] accent in
+            self?.update { $0.accentColor = accent.rawValue }
+        }
+        let accentGroup = makeGroup(
+            "强调色",
+            footer: "应用于光标、激活边框、勾选圆点、选项卡下划线与选中状态；选择「跟随系统」时自动同步 macOS 原生强调色。",
+            rows: [makeRow("强调色", controls: [accentPalette], last: true)],
+            width: width
+        )
+        list.append(accentGroup)
+
         // Color themes
         var colorRows: [NSView] = []
         let allPalette = DotistColorPaletteView(
@@ -1885,4 +1900,91 @@ private final class CallbackMenuItem: NSMenuItem {
     }
     required init(coder: NSCoder) { fatalError() }
     @objc private func triggered() { onSelect() }
+}
+
+/// Native circular accent color picker for Settings -> Appearance.
+@MainActor
+private final class DotistAccentPaletteView: FlippedView {
+    private static let choices: [(DotistAccentColor, String)] = [
+        (.system, "跟随系统"),
+        (.bamboo, "竹绿"),
+        (.blue, "蓝色"),
+        (.purple, "紫色"),
+        (.pink, "粉色"),
+        (.orange, "橙色"),
+        (.graphite, "炭墨"),
+    ]
+    let model: AppModel
+    var selected: DotistAccentColor { didSet { rebuild() } }
+    var onChoose: (DotistAccentColor) -> Void
+
+    init(model: AppModel, selected: DotistAccentColor, onChoose: @escaping (DotistAccentColor) -> Void) {
+        self.model = model
+        self.selected = selected
+        self.onChoose = onChoose
+        super.init(frame: NSRect(x: 0, y: 0, width: CGFloat(Self.choices.count) * 26 - 2, height: 24))
+        setAccessibilityElement(false)
+        rebuild()
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    private func rebuild() {
+        subviews.forEach { $0.removeFromSuperview() }
+        let stride: CGFloat = 26
+        for (idx, item) in Self.choices.enumerated() {
+            let btn = AccentSwatchButton(accent: item.0, selected: selected == item.0)
+            btn.frame = CGRect(x: CGFloat(idx) * stride, y: 0, width: 24, height: 24)
+            let name = model.text(item.1)
+            btn.toolTip = name
+            btn.setAccessibilityLabel(name)
+            btn.setAccessibilitySelected(selected == item.0)
+            btn.setAccessibilityIdentifier("settings-accent-\(item.0.rawValue)")
+            btn.onAction = { [weak self] in self?.onChoose(item.0) }
+            addSubview(btn)
+        }
+        invalidateIntrinsicContentSize()
+    }
+
+    override var intrinsicContentSize: NSSize {
+        NSSize(width: CGFloat(Self.choices.count) * 26 - 2, height: 24)
+    }
+
+    private final class AccentSwatchButton: DotistPlainButton {
+        let accentChoice: DotistAccentColor
+        let isSelectedSwatch: Bool
+
+        init(accent: DotistAccentColor, selected: Bool) {
+            self.accentChoice = accent
+            self.isSelectedSwatch = selected
+            super.init(frame: NSRect(x: 0, y: 0, width: 24, height: 24))
+        }
+
+        required init?(coder: NSCoder) { nil }
+
+        override func draw(_ dirtyRect: NSRect) {
+            guard let ctx = NSGraphicsContext.current?.cgContext else { return }
+            ctx.saveGState()
+            defer { ctx.restoreGState() }
+            let d: CGFloat = 14
+            let circleRect = CGRect(x: (bounds.width - d) / 2, y: (bounds.height - d) / 2, width: d, height: d)
+            if accentChoice == .system {
+                ctx.setFillColor(DotistDesign.resolve(NSColor.controlAccentColor, in: effectiveAppearance))
+                ctx.fillEllipse(in: circleRect.insetBy(dx: 1.5, dy: 1.5))
+                ctx.setStrokeColor(DotistDesign.resolve(DotistDesign.muted, opacity: 0.65, in: effectiveAppearance))
+                ctx.setLineWidth(1.0)
+                ctx.strokeEllipse(in: circleRect)
+            } else {
+                ctx.setFillColor(DotistDesign.resolve(DotistDesign.accentSwatchColor(accentChoice), in: effectiveAppearance))
+                ctx.fillEllipse(in: circleRect)
+            }
+            if isSelectedSwatch {
+                let ringD: CGFloat = 20
+                let ringRect = CGRect(x: (bounds.width - ringD) / 2, y: (bounds.height - ringD) / 2, width: ringD, height: ringD)
+                ctx.setStrokeColor(DotistDesign.resolve(DotistDesign.accent, in: effectiveAppearance))
+                ctx.setLineWidth(1.75)
+                ctx.strokeEllipse(in: ringRect)
+            }
+        }
+    }
 }

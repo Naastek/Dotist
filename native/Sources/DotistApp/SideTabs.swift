@@ -211,6 +211,11 @@ final class SideTabItemView: FlippedView {
     var onPointer: ((String, NSEvent.EventType, CGPoint) -> Void)?
     var onSelect: ((String?) -> Void)?
 
+    private let glassView = NSGlassEffectView()
+    private let glassMaskLayer = CAShapeLayer()
+    private let glassGlossLayer = CAGradientLayer()
+    private let glassGlossMaskLayer = CAShapeLayer()
+    private let glassRimLayer = CAShapeLayer()
     private let backgroundShapeLayer = CAShapeLayer()
     private let dropOverlayLayer = CAShapeLayer()
     private let backgroundGroupLayer = CALayer()
@@ -227,7 +232,25 @@ final class SideTabItemView: FlippedView {
         wantsLayer = true
         layer?.masksToBounds = true
 
+        glassView.wantsLayer = true
+        glassView.layer?.mask = glassMaskLayer
+        if #available(macOS 27.0, *) {
+            glassView.effectIsInteractive = true
+        }
+        addSubview(glassView)
+
+        glassGlossLayer.type = .axial
+        glassGlossLayer.startPoint = CGPoint(x: 0.5, y: 1.0)
+        glassGlossLayer.endPoint = CGPoint(x: 0.5, y: 0.0)
+        glassGlossLayer.locations = [0.0, 0.5, 1.0]
+        glassGlossLayer.mask = glassGlossMaskLayer
+
+        glassRimLayer.fillColor = NSColor.clear.cgColor
+        glassRimLayer.lineWidth = 0.85
+
         backgroundGroupLayer.addSublayer(backgroundShapeLayer)
+        backgroundGroupLayer.addSublayer(glassGlossLayer)
+        backgroundGroupLayer.addSublayer(glassRimLayer)
         backgroundGroupLayer.addSublayer(dropOverlayLayer)
         layer?.addSublayer(backgroundGroupLayer)
 
@@ -256,9 +279,31 @@ final class SideTabItemView: FlippedView {
         return super.hitTest(point)
     }
 
-    override func mouseDown(with event: NSEvent) { send(event) }
+    override func mouseDown(with event: NSEvent) {
+        if interactive && !DotistMotion.shouldReduceMotion && bounds.width > 1 {
+            var t = CATransform3DIdentity
+            t = CATransform3DTranslate(t, bounds.midX, bounds.midY, 0)
+            t = CATransform3DScale(t, 0.96, 0.96, 1)
+            t = CATransform3DTranslate(t, -bounds.midX, -bounds.midY, 0)
+            CATransaction.begin()
+            CATransaction.setAnimationDuration(0.08)
+            CATransaction.setAnimationTimingFunction(DotistMotion.snappyEaseOut)
+            layer?.transform = t
+            CATransaction.commit()
+        }
+        send(event)
+    }
     override func mouseDragged(with event: NSEvent) { send(event) }
-    override func mouseUp(with event: NSEvent) { send(event) }
+    override func mouseUp(with event: NSEvent) {
+        if !DotistMotion.shouldReduceMotion {
+            CATransaction.begin()
+            CATransaction.setAnimationDuration(0.14)
+            CATransaction.setAnimationTimingFunction(DotistMotion.snappyEaseOut)
+            layer?.transform = CATransform3DIdentity
+            CATransaction.commit()
+        }
+        send(event)
+    }
 
     private func send(_ event: NSEvent) {
         guard interactive else { return }
@@ -286,6 +331,8 @@ final class SideTabItemView: FlippedView {
         self.selected = selected
 
         let resolvedAppearance = appearance ?? effectiveAppearance
+        let isDark = DotistColorScheme.from(resolvedAppearance) == .dark
+        let useLiveGlass = !reduceTransparency && contrast != .increased && window != nil
         let alpha: Float = (reduceTransparency || contrast == .increased) ? 1.0 : Float(min(100, opacity)) / 100.0
         let emphasized = selected || dropTarget
         let tintFraction: CGFloat = emphasized
@@ -294,21 +341,63 @@ final class SideTabItemView: FlippedView {
 
         var fillCG = NSColor.clear.cgColor
         var dropCG = NSColor.clear.cgColor
+        var glassTintNS: NSColor? = nil
         resolvedAppearance.performAsCurrentDrawingAppearance {
             let overlayColor = color == .none ? DotistDesign.ink : DotistTheme.swatch(color)
-            fillCG = DotistTheme.mix(DotistDesign.paper, with: overlayColor, by: tintFraction).cgColor
+            if useLiveGlass {
+                let glassWashAlpha: CGFloat = emphasized
+                    ? (isDark ? 0.22 : 0.14)
+                    : hovered ? (isDark ? 0.14 : 0.08) : (isDark ? 0.06 : 0.04)
+                fillCG = overlayColor.withAlphaComponent(glassWashAlpha).cgColor
+                if color != .none {
+                    glassTintNS = DotistTheme.tint(color, isDark ? .dark : .light)
+                }
+            } else {
+                fillCG = DotistTheme.mix(DotistDesign.paper, with: overlayColor, by: tintFraction).cgColor
+            }
             if dropTarget {
-                dropCG = DotistDesign.accent.withAlphaComponent(contrast == .increased ? 0.24 : 0.14).cgColor
+                dropCG = DotistDesign.accent.withAlphaComponent(contrast == .increased ? 0.24 : 0.16).cgColor
             }
         }
 
         let size = CGSize(width: row.rect.width, height: SideTabGeometry.height)
         let localBounds = CGRect(origin: .zero, size: size)
         let path = SideTabGeometry.tabPath(in: localBounds, inwardProgress: inwardProgress, flipped: true)
+        let rimPath = SideTabGeometry.tabPath(in: localBounds.insetBy(dx: 0.45, dy: 0.45), inwardProgress: inwardProgress, flipped: true)
 
         DotistMotion.disableActions {
+            glassView.isHidden = !useLiveGlass
+            if useLiveGlass {
+                glassView.frame = localBounds
+                glassView.style = .regular
+                glassView.cornerRadius = 8
+                glassView.tintColor = glassTintNS
+                glassView.alphaValue = CGFloat(alpha)
+                glassMaskLayer.frame = localBounds
+                glassMaskLayer.path = path
+            }
+
+            glassGlossLayer.isHidden = !useLiveGlass
+            glassRimLayer.isHidden = !useLiveGlass
+            if useLiveGlass {
+                glassGlossLayer.frame = localBounds
+                glassGlossMaskLayer.frame = localBounds
+                glassGlossMaskLayer.path = path
+                let topAlpha: CGFloat = hovered ? (isDark ? 0.18 : 0.44) : emphasized ? (isDark ? 0.14 : 0.36) : (isDark ? 0.09 : 0.26)
+                glassGlossLayer.colors = [
+                    NSColor.white.withAlphaComponent(topAlpha).cgColor,
+                    NSColor.white.withAlphaComponent(topAlpha * 0.15).cgColor,
+                    NSColor.clear.cgColor
+                ]
+                glassRimLayer.frame = localBounds
+                glassRimLayer.path = rimPath
+                glassRimLayer.strokeColor = NSColor.white.withAlphaComponent(
+                    emphasized ? (isDark ? 0.30 : 0.72) : hovered ? (isDark ? 0.26 : 0.65) : (isDark ? 0.18 : 0.50)
+                ).cgColor
+            }
+
             backgroundGroupLayer.frame = localBounds
-            backgroundGroupLayer.opacity = alpha
+            backgroundGroupLayer.opacity = useLiveGlass ? 1.0 : alpha
             backgroundShapeLayer.frame = localBounds
             backgroundShapeLayer.path = path
             backgroundShapeLayer.fillColor = fillCG

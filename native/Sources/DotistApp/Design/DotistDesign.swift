@@ -42,7 +42,40 @@ enum DotistDesign {
     static let muted = dynamic(0x5b5b61, 0xc0c0c6, highLight: 0x414147, highDark: 0xd8d8dd)
     static let faint = dynamic(0x76767c, 0x8e8e96, highLight: 0x505056, highDark: 0xc8c8cf)
     static let checkStroke = dynamic(0x9a9aa0, 0x77777f)
-    static let accent = dynamic(0x3f6a56, 0x8dbaa2, highLight: 0x2e5c46, highDark: 0xb4ddc6)
+
+    /// Active app-wide accent color preference (bamboo default, or native macOS system accent / curated presets).
+    static var accentPreference: DotistAccentColor = .bamboo
+
+    static let accent = NSColor(name: nil) { appearance in
+        accentColor(for: accentPreference, in: appearance)
+    }
+
+    static func accentColor(for choice: DotistAccentColor, in appearance: NSAppearance) -> NSColor {
+        let dark = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+        let high = increasedContrast(appearance)
+        switch choice {
+        case .system:
+            return NSColor.controlAccentColor
+        case .bamboo:
+            return rgb(dark ? (high ? 0xb4ddc6 : 0x8dbaa2) : (high ? 0x2e5c46 : 0x3f6a56))
+        case .blue:
+            return rgb(dark ? (high ? 0x9bc4ff : 0x6ea8fe) : (high ? 0x1b52b8 : 0x2b63c9))
+        case .purple:
+            return rgb(dark ? (high ? 0xd0b8ff : 0xb392f0) : (high ? 0x5a38a3 : 0x7250ba))
+        case .pink:
+            return rgb(dark ? (high ? 0xffb3cf : 0xf08eb2) : (high ? 0xa33262 : 0xc24878))
+        case .orange:
+            return rgb(dark ? (high ? 0xffb98a : 0xef9860) : (high ? 0xa64a17 : 0xc56028))
+        case .graphite:
+            return rgb(dark ? (high ? 0xe0e0e6 : 0xb8b8c0) : (high ? 0x242428 : 0x3d3d43))
+        }
+    }
+
+    static func accentSwatchColor(_ choice: DotistAccentColor) -> NSColor {
+        NSColor(name: nil) { appearance in
+            accentColor(for: choice, in: appearance)
+        }
+    }
     static let danger = dynamic(0xa63d2f, 0xe5826e, highLight: 0x903024, highDark: 0xf5a18f)
     static let paper = dynamic(0xf5f5f6, 0x1c1c1e)
     static let rule = NSColor(name: nil) { appearance in
@@ -213,8 +246,10 @@ class DotistPlainButton: NSButton {
     var normalColor: NSColor = DotistDesign.muted { didSet { refreshColors() } }
     var hoverColor: NSColor? { didSet { refreshColors() } }
     var focusedColor: NSColor = DotistDesign.accent { didSet { refreshColors() } }
+    var hoverBackground: NSColor?
     var pressedBackground: NSColor?
     var pressedCornerRadius: CGFloat = 7
+    var pressScale: CGFloat = 0.94
     private(set) var isHovered = false
     private var isPressed = false
     private var trackingArea: NSTrackingArea?
@@ -260,12 +295,14 @@ class DotistPlainButton: NSButton {
         isHovered = true
         onHoverChange?(true)
         refreshColors()
+        updatePressedLayer()
     }
 
     override func mouseExited(with event: NSEvent) {
         isHovered = false
         onHoverChange?(false)
         refreshColors()
+        updatePressedLayer()
     }
 
     override func mouseDown(with event: NSEvent) {
@@ -310,19 +347,45 @@ class DotistPlainButton: NSButton {
     }
 
     private func updatePressedLayer() {
-        let targetAlpha: CGFloat = isPressed ? 0.68 : 1.0
+        let targetAlpha: CGFloat = isPressed ? 0.72 : 1.0
+        let targetTransform: CATransform3D
+        if isPressed && pressScale < 0.999 && bounds.width > 1 && bounds.height > 1 {
+            var t = CATransform3DIdentity
+            t = CATransform3DTranslate(t, bounds.midX, bounds.midY, 0)
+            t = CATransform3DScale(t, pressScale, pressScale, 1)
+            t = CATransform3DTranslate(t, -bounds.midX, -bounds.midY, 0)
+            targetTransform = t
+        } else {
+            targetTransform = CATransform3DIdentity
+        }
+        let targetBg: CGColor
+        if isPressed, let pressedBackground {
+            targetBg = DotistDesign.resolve(pressedBackground, in: effectiveAppearance)
+        } else if isHovered, let hoverBackground {
+            targetBg = DotistDesign.resolve(hoverBackground, in: effectiveAppearance)
+        } else {
+            targetBg = NSColor.clear.cgColor
+        }
+
+        let applyLayer = {
+            self.layer?.cornerRadius = self.pressedCornerRadius
+            self.layer?.cornerCurve = .continuous
+            self.layer?.backgroundColor = targetBg
+            self.layer?.transform = targetTransform
+        }
         if DotistMotion.shouldReduceMotion || window?.isVisible != true {
             alphaValue = targetAlpha
+            DotistMotion.disableActions(applyLayer)
         } else {
-            DotistMotion.animate(duration: isPressed ? 0.08 : 0.14, timing: .easeOut) {
+            let duration: TimeInterval = isPressed ? 0.08 : 0.14
+            DotistMotion.animate(duration: duration, timingFunction: DotistMotion.snappyEaseOut) {
                 self.animator().alphaValue = targetAlpha
             }
-        }
-        guard let pressedBackground else { return }
-        DotistMotion.disableActions {
-            layer?.cornerRadius = pressedCornerRadius
-            layer?.cornerCurve = .continuous
-            layer?.backgroundColor = isPressed ? DotistDesign.resolve(pressedBackground, in: effectiveAppearance) : NSColor.clear.cgColor
+            CATransaction.begin()
+            CATransaction.setAnimationDuration(duration)
+            CATransaction.setAnimationTimingFunction(DotistMotion.snappyEaseOut)
+            applyLayer()
+            CATransaction.commit()
         }
     }
 }

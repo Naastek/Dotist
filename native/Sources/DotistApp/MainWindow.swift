@@ -181,6 +181,7 @@ final class MainPanelView: FlippedView {
     let composerBarView = FlippedView()
     let composerTopRule = CALayer()
     let composerFocusGlass = TransientGlassView()
+    let composerGroupDivider = CALayer()
     let composerCueLayer = CAShapeLayer()
     let composerGroupButton = DotistPlainButton()
     let composerGroupLabel = ComposerGroupLabelView()

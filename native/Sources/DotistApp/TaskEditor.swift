@@ -328,6 +328,26 @@ final class TaskTextView: NSTextView {
         super.keyDown(with: event)
     }
 
+    override func setNeedsDisplay(_ invalidRect: NSRect, avoidAdditionalLayout flag: Bool) {
+        var expanded = invalidRect
+        expanded.size.width += 3
+        super.setNeedsDisplay(expanded, avoidAdditionalLayout: flag)
+    }
+
+    override func drawInsertionPoint(in rect: NSRect, color: NSColor, turnedOn flag: Bool) {
+        var thick = rect
+        thick.size.width = max(2.2, thick.size.width)
+        if flag {
+            guard color.alphaComponent > 0.001 else { return }
+            NSGraphicsContext.saveGraphicsState()
+            color.setFill()
+            NSBezierPath(roundedRect: thick, xRadius: 1.1, yRadius: 1.1).fill()
+            NSGraphicsContext.restoreGraphicsState()
+        } else {
+            super.drawInsertionPoint(in: thick, color: color, turnedOn: false)
+        }
+    }
+
     override func resignFirstResponder() -> Bool {
         let action = blur
         let result = super.resignFirstResponder()

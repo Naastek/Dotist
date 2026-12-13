@@ -274,6 +274,7 @@ final class ComposerFieldEditor: NSTextView {
         isFieldEditor = true
         allowsUndo = true
         clipsToBounds = false
+        insertionPointColor = DotistDesign.accent
     }
     required init?(coder: NSCoder) { nil }
     override func becomeFirstResponder() -> Bool {
@@ -311,8 +312,24 @@ final class ComposerFieldEditor: NSTextView {
         result.origin.y = geometry.inkBounds.midY - rect.height / 2
         return result
     }
+    override func setNeedsDisplay(_ invalidRect: NSRect, avoidAdditionalLayout flag: Bool) {
+        var expanded = invalidRect
+        expanded.size.width += 3
+        super.setNeedsDisplay(expanded, avoidAdditionalLayout: flag)
+    }
     override func drawInsertionPoint(in rect: NSRect, color: NSColor, turnedOn flag: Bool) {
-        super.drawInsertionPoint(in: centeredCaretRect(rect), color: color, turnedOn: flag)
+        var thick = centeredCaretRect(rect)
+        thick.size.width = max(2.2, thick.size.width)
+        if flag {
+            let drawColor = color.alphaComponent > 0.001 ? color : color
+            guard drawColor.alphaComponent > 0.001 else { return }
+            NSGraphicsContext.saveGraphicsState()
+            drawColor.setFill()
+            NSBezierPath(roundedRect: thick, xRadius: 1.1, yRadius: 1.1).fill()
+            NSGraphicsContext.restoreGraphicsState()
+        } else {
+            super.drawInsertionPoint(in: thick, color: color, turnedOn: false)
+        }
     }
 }
 

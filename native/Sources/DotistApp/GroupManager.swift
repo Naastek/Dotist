@@ -183,9 +183,16 @@ final class GroupManagerView: FlippedView, NSTextFieldDelegate {
         addSubview(headerDrag)
 
         backBtn.title = ""
-        let backIcon = OpticalSymbolView(name: "chevron.left", size: 11, color: DotistDesign.ink)
+        backBtn.pressedCornerRadius = 12
+        backBtn.pressScale = 0.91
+        backBtn.hoverBackground = DotistDesign.ink.withAlphaComponent(0.065)
+        backBtn.pressedBackground = DotistDesign.ink.withAlphaComponent(0.13)
+        let backIcon = OpticalSymbolView(name: "chevron.left", size: 11.5, weight: .medium, color: DotistDesign.muted)
         backIcon.autoresizingMask = [.width, .height]
         backBtn.addSubview(backIcon)
+        backBtn.onHoverChange = { hovering in
+            backIcon.tintColor = hovering ? DotistDesign.ink : DotistDesign.muted
+        }
         backBtn.onAction = { [weak self] in self?.onClose() }
         addSubview(backBtn)
 
@@ -212,7 +219,8 @@ final class GroupManagerView: FlippedView, NSTextFieldDelegate {
         addInputContainer.wantsLayer = true
         addInputGlass.cornerRadius = 12
         addInputGlass.interactive = true
-        addInputGlass.clearStyle = true
+        addInputGlass.showsSpecularRim = true
+        addInputGlass.clearStyle = false
         addInputGlass.embeddedContentView = addInputHost
         addInputContainer.addSubview(addInputGlass)
 
@@ -380,20 +388,18 @@ final class GroupManagerView: FlippedView, NSTextFieldDelegate {
     }
 
     private func updateAddInputAppearance(animated: Bool) {
-        let shouldUseClear = !addingFocused && !addingHovered
-        if addInputGlass.clearStyle != shouldUseClear {
-            addInputGlass.clearStyle = shouldUseClear
-        }
+        addInputGlass.clearStyle = false
+        addInputGlass.activeGlow = addingFocused
         let strokeColor: CGColor = addingFocused
-            ? DotistDesign.resolve(DotistDesign.accent, opacity: 0.55, in: effectiveAppearance)
+            ? DotistDesign.resolve(DotistDesign.accent, opacity: 0.58, in: effectiveAppearance)
             : addingHovered
-                ? DotistDesign.resolve(DotistDesign.rule, opacity: 0.9, in: effectiveAppearance)
-                : DotistDesign.resolve(DotistDesign.rule, opacity: 0.55, in: effectiveAppearance)
+                ? DotistDesign.resolve(DotistDesign.accent, opacity: 0.22, in: effectiveAppearance)
+                : NSColor.clear.cgColor
         let apply = {
             self.addInputBorderLayer.strokeColor = strokeColor
         }
         if animated && !DotistMotion.shouldReduceMotion && window?.isVisible == true {
-            DotistMotion.animate(duration: 0.15, timing: .easeOut, changes: apply)
+            DotistMotion.animate(duration: 0.15, timingFunction: DotistMotion.snappyEaseOut, changes: apply)
         } else {
             DotistMotion.disableActions(apply)
         }

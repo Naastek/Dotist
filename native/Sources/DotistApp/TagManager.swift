@@ -62,9 +62,16 @@ final class TagManagerView: FlippedView {
     private func setupHeader() {
         addSubview(headerDrag)
         backBtn.title = ""
-        let backIcon = OpticalSymbolView(name: "chevron.left", size: 11, color: DotistDesign.ink)
+        backBtn.pressedCornerRadius = 12
+        backBtn.pressScale = 0.91
+        backBtn.hoverBackground = DotistDesign.ink.withAlphaComponent(0.065)
+        backBtn.pressedBackground = DotistDesign.ink.withAlphaComponent(0.13)
+        let backIcon = OpticalSymbolView(name: "chevron.left", size: 11.5, weight: .medium, color: DotistDesign.muted)
         backIcon.autoresizingMask = [.width, .height]
         backBtn.addSubview(backIcon)
+        backBtn.onHoverChange = { hovering in
+            backIcon.tintColor = hovering ? DotistDesign.ink : DotistDesign.muted
+        }
         backBtn.onAction = { [weak self] in self?.onClose() }
         addSubview(backBtn)
 

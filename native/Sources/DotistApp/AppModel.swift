@@ -27,7 +27,10 @@ final class AppModel: ObservableObject {
     private var todayCache: [TodayKey: TaskTodaySections] = [:]
     @Published private(set) var groups: [DotistGroup]
     @Published private(set) var settings: DotistSettings {
-        didSet { DotistDesign.fontPreferences = settings.fontPreferences }
+        didSet {
+            DotistDesign.fontPreferences = settings.fontPreferences
+            DotistDesign.accentPreference = DotistAccentColor(rawValueOrDefault: settings.accentColor)
+        }
     }
     @Published private(set) var tagDescription: DotistTagDescription
     @Published private(set) var activeTag: String?
@@ -81,11 +84,13 @@ final class AppModel: ObservableObject {
         let snapshot = try core.snapshot()
         tasks = snapshot.tasks
         groups = snapshot.groups
-        settings = try core.settings()
+        let loadedSettings = try core.settings()
+        settings = loadedSettings
         tagDescription = snapshot.tags
         databasePath = try core.databasePath()
         launchAtLogin = SMAppService.mainApp.status == .enabled
-        scope = settings.defaultFilter
+        DotistDesign.accentPreference = DotistAccentColor(rawValueOrDefault: loadedSettings.accentColor)
+        scope = loadedSettings.defaultFilter
         if let url = AppResources.url(forResource: "locales", withExtension: "json"),
            let data = try? Data(contentsOf: url) {
             dictionary = (try? JSONDecoder().decode([String: [String: String]].self, from: data)) ?? [:]

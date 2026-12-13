@@ -196,6 +196,7 @@ public struct DotistSettings: Codable, Equatable, Sendable {
     public var groupColors: String
     public var tagOrder: [String] = []
     public var allColor: String = "none"
+    public var accentColor: String = DotistAccentColor.defaultValue.rawValue
     public var filters: [String]
     public var defaultFilter: String
     public var autoCollapse: Bool
@@ -217,7 +218,7 @@ extension DotistSettings {
         case alwaysOnTop, hoverExpand, showDock, showMenubar, idleFade, locked
         case hoverPreviewTaskId
         case windowWidth, windowHeight, idleOpacity, idleDelaySecs, idleFadeSecs
-        case trayFilter, trayGroup, groupColors, tagOrder, allColor, filters, defaultFilter
+        case trayFilter, trayGroup, groupColors, tagOrder, allColor, accentColor, filters, defaultFilter
         case autoCollapse, autoCollapseSecs, autoCheckUpdates, autoInstallUpdates
         case skippedUpdateVersion, lastUpdateError, mcpEnabled
     }
@@ -259,6 +260,8 @@ extension DotistSettings {
         groupColors = try values.decode(String.self, forKey: .groupColors)
         tagOrder = try values.decodeIfPresent([String].self, forKey: .tagOrder) ?? []
         allColor = try values.decodeIfPresent(String.self, forKey: .allColor) ?? "none"
+        // LEGACY-MIGRATION: existing settings files without accent_color default to bamboo green.
+        accentColor = DotistAccentColor(rawValueOrDefault: try values.decodeIfPresent(String.self, forKey: .accentColor)).rawValue
         filters = try values.decode([String].self, forKey: .filters)
         defaultFilter = try values.decode(String.self, forKey: .defaultFilter)
         autoCollapse = try values.decode(Bool.self, forKey: .autoCollapse)
@@ -271,8 +274,25 @@ extension DotistSettings {
     }
 }
 
+public enum DotistAccentColor: String, CaseIterable, Codable, Sendable {
+    case bamboo
+    case system
+    case blue
+    case purple
+    case pink
+    case orange
+    case graphite
+
+    public static let defaultValue: DotistAccentColor = .bamboo
+
+    public init(rawValueOrDefault raw: String?) {
+        self = raw.flatMap(DotistAccentColor.init(rawValue:)) ?? Self.defaultValue
+    }
+}
+
 public struct DotistSettingsPatch: Encodable, Sendable {
     public var theme: String?
+    public var accentColor: String?
     public var language: String?
     public var fontSerifLatin: String?
     public var fontSansLatin: String?

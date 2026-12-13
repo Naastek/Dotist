@@ -5,15 +5,23 @@ import QuartzCore
 extension MainPanelView: NSTextFieldDelegate {
     func setupComposerArea() {
         composerBarView.wantsLayer = true
-        composerTopRule.backgroundColor = DotistDesign.resolve(DotistDesign.rule, opacity: 0.65, in: effectiveAppearance)
+        composerTopRule.backgroundColor = DotistDesign.resolve(DotistDesign.rule, opacity: 0.25, in: effectiveAppearance)
         composerBarView.layer?.addSublayer(composerTopRule)
 
         composerFocusGlass.cornerRadius = 12
         composerFocusGlass.interactive = true
-        composerFocusGlass.alphaValue = 0
+        composerFocusGlass.showsSpecularRim = true
+        composerFocusGlass.alphaValue = 1
         composerBarView.addSubview(composerFocusGlass)
+        composerBarView.layer?.addSublayer(composerGroupDivider)
 
         composerGroupButton.title = ""
+        composerGroupButton.pressedCornerRadius = 6
+        composerGroupButton.hoverBackground = DotistDesign.ink.withAlphaComponent(0.055)
+        composerGroupButton.pressedBackground = DotistDesign.ink.withAlphaComponent(0.11)
+        composerGroupButton.onHoverChange = { [weak self] hovering in
+            self?.composerGroupLabel.tintColor = hovering ? DotistDesign.ink : DotistDesign.muted
+        }
         composerGroupButton.addSubview(composerGroupLabel)
         composerGroupButton.onAction = { [weak self] in self?.showComposerGroupMenu() }
         composerGroupButton.setAccessibilityIdentifier("composer-group")
@@ -104,15 +112,8 @@ extension MainPanelView: NSTextFieldDelegate {
     }
 
     func updateComposerGlassState(animated: Bool) {
-        let targetAlpha: CGFloat = composerFocused ? 1.0 : composerHovered ? 0.44 : 0
-        let duration: TimeInterval = composerFocused ? 0.18 : 0.14
-        if animated && !DotistMotion.shouldReduceMotion && window?.isVisible == true {
-            DotistMotion.animate(duration: duration, timing: .easeOut) {
-                self.composerFocusGlass.animator().alphaValue = targetAlpha
-            }
-        } else {
-            composerFocusGlass.alphaValue = targetAlpha
-        }
+        composerFocusGlass.alphaValue = 1
+        composerFocusGlass.activeGlow = composerFocused
         updateComposerCue()
     }
 
@@ -191,25 +192,37 @@ extension MainPanelView: NSTextFieldDelegate {
         #endif
 
         DotistMotion.disableActions {
-            composerTopRule.frame = CGRect(x: 12, y: 0, width: max(0, w - 24), height: 0.5)
-            composerTopRule.backgroundColor = DotistDesign.resolve(DotistDesign.rule, opacity: 0.65, in: effectiveAppearance)
+            composerTopRule.frame = CGRect(x: 16, y: 0, width: max(0, w - 32), height: 0.5)
+            composerTopRule.backgroundColor = DotistDesign.resolve(DotistDesign.rule, opacity: 0.25, in: effectiveAppearance)
         }
 
-        let innerMinX: CGFloat = 16
-        let innerMaxX = max(innerMinX, w - 11)
+        let dockInsetX: CGFloat = 10
+        let dockH: CGFloat = 38
+        let dockRect = CGRect(x: dockInsetX, y: (h - dockH) / 2, width: max(0, w - dockInsetX * 2), height: dockH)
+        composerFocusGlass.frame = dockRect
+        composerFocusGlass.updateAppearance()
+
+        let innerMinX: CGFloat = dockInsetX + 10
+        let innerMaxX = max(innerMinX, dockRect.maxX - 4)
         let innerW = innerMaxX - innerMinX
         let rowY = (h - ComposerMetrics.rowHeight) / 2
 
         let dueLabelW: CGFloat = composerDueLabel.isHidden ? 0 : ceil(composerDueLabel.intrinsicContentSize.width) + 4
         let dateW = dueLabelW + ComposerMetrics.rowHeight
         let rawGroupW = ceil(composerGroupLabel.intrinsicContentSize.width)
-        let groupW = min(rawGroupW, max(0, innerW - dateW - 70))
+        let groupW = min(rawGroupW, max(0, innerW - dateW - 76))
 
-        composerGroupButton.frame = CGRect(x: innerMinX - 3, y: rowY, width: groupW, height: ComposerMetrics.rowHeight)
-        composerGroupLabel.frame = composerGroupButton.bounds
+        composerGroupButton.frame = CGRect(x: innerMinX - 4, y: rowY, width: groupW + 8, height: ComposerMetrics.rowHeight)
+        composerGroupLabel.frame = CGRect(x: 4, y: 0, width: groupW, height: ComposerMetrics.rowHeight)
 
-        let inputX = innerMinX + groupW + 8
-        let inputW = max(0, innerW - groupW - dateW - 16)
+        let dividerX = composerGroupButton.frame.maxX + 5
+        DotistMotion.disableActions {
+            composerGroupDivider.frame = CGRect(x: dividerX, y: (h - 14) / 2, width: 0.5, height: 14)
+            composerGroupDivider.backgroundColor = DotistDesign.resolve(DotistDesign.rule, opacity: 0.75, in: effectiveAppearance)
+        }
+
+        let inputX = dividerX + 9
+        let inputW = max(0, innerMaxX - dateW - inputX - 4)
         let inputAlignRect = CGRect(x: inputX, y: rowY, width: inputW, height: ComposerMetrics.rowHeight)
         composerField.frame = composerField.frame(forAlignmentRect: inputAlignRect)
 
@@ -218,11 +231,6 @@ extension MainPanelView: NSTextFieldDelegate {
             composerDueLabel.frame = CGRect(x: 0, y: 0, width: dueLabelW - 4, height: ComposerMetrics.rowHeight)
         }
         composerCalendarIcon.frame = CGRect(x: dateW - ComposerMetrics.rowHeight, y: 0, width: ComposerMetrics.rowHeight, height: ComposerMetrics.rowHeight)
-
-        let glassLeading = inputX - ComposerMetrics.glassLeadingInset
-        let glassWidth = max(0, w - 8 - glassLeading)
-        composerFocusGlass.frame = CGRect(x: glassLeading, y: (h - 36) / 2, width: glassWidth, height: 36)
-        composerFocusGlass.updateAppearance()
 
         DotistMotion.disableActions {
             composerCueLayer.frame = composerFocusGlass.frame
@@ -1069,9 +1077,10 @@ final class ComposerGroupMenuController {
         panel.collectionBehavior = [.transient, .ignoresCycle, .fullScreenDisallowsTiling]
 
         glassView.frame = NSRect(x: 0, y: 0, width: menuW, height: totalH)
-        glassView.cornerRadius = 12
+        glassView.cornerRadius = 14
         glassView.groupColor = groupColor
         glassView.interactive = true
+        glassView.showsSpecularRim = true
         glassView.embeddedContentView = contentView
         glassView.updateAppearance()
         panel.contentView = glassView
@@ -1157,15 +1166,35 @@ final class ComposerGroupMenuController {
             panel.alphaValue = 1
             panel.orderFront(nil)
         } else {
-            let startY = opensDown ? targetY + 5 : targetY - 5
+            let startY = opensDown ? targetY + 6 : targetY - 6
             panel.setFrame(NSRect(x: x, y: startY, width: size.width, height: size.height), display: true)
             panel.alphaValue = 0
+            // Origin-aware scale from trigger corner (emil-design-eng: never scale(0), anchor at trigger)
+            let originX: CGFloat = 18
+            let originY: CGFloat = opensDown ? size.height : 0
+            let startScale: CGFloat = 0.95
+            var startTransform = CATransform3DIdentity
+            startTransform = CATransform3DTranslate(startTransform, originX, originY, 0)
+            startTransform = CATransform3DScale(startTransform, startScale, startScale, 1)
+            startTransform = CATransform3DTranslate(startTransform, -originX, -originY, 0)
+            DotistMotion.disableActions {
+                glassView.layer?.transform = startTransform
+            }
             panel.orderFront(nil)
             NSAnimationContext.runAnimationGroup { ctx in
-                ctx.duration = 0.15
-                ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                ctx.duration = 0.165
+                ctx.timingFunction = DotistMotion.snappyEaseOut
                 panel.animator().alphaValue = 1
                 panel.animator().setFrame(targetFrame, display: true)
+                if let layer = glassView.layer {
+                    let anim = CABasicAnimation(keyPath: "transform")
+                    anim.fromValue = startTransform
+                    anim.toValue = CATransform3DIdentity
+                    anim.duration = 0.165
+                    anim.timingFunction = DotistMotion.snappyEaseOut
+                    layer.transform = CATransform3DIdentity
+                    layer.add(anim, forKey: "menuOriginScale")
+                }
             }
         }
     }
@@ -1178,7 +1207,7 @@ final class ComposerGroupMenuController {
         if animated && !DotistMotion.shouldReduceMotion && panel.isVisible {
             NSAnimationContext.runAnimationGroup({ ctx in
                 ctx.duration = 0.11
-                ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                ctx.timingFunction = DotistMotion.snappyEaseOut
                 self.panel.animator().alphaValue = 0
             }, completionHandler: { [weak panel] in
                 MainActor.assumeIsolated { panel?.orderOut(nil) }
@@ -1248,8 +1277,8 @@ final class ComposerGroupMenuController {
         private var highlighted = false
 
         init(title: String, serif: Bool, selected: Bool, language: String) {
-            self.titleView = OpticalTextView(title: title, size: 13, weight: .regular, serif: serif, language: language, color: DotistDesign.ink)
-            self.checkView = selected ? OpticalSymbolView(name: "checkmark", size: 10.5, weight: .semibold, color: DotistDesign.ink) : nil
+            self.titleView = OpticalTextView(title: title, size: 13, weight: selected ? .medium : .regular, serif: serif, language: language, color: DotistDesign.ink)
+            self.checkView = selected ? OpticalSymbolView(name: "checkmark", size: 10.5, weight: .semibold, color: DotistDesign.accent) : nil
             super.init(frame: .zero)
             wantsLayer = true
             bgLayer.cornerRadius = 7

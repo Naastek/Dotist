@@ -93,6 +93,7 @@ final class SettingsStore: @unchecked Sendable {
         if let value = patch.groupColors { next.groupColors = value }
         if let value = patch.tagOrder { next.tagOrder = value }
         if let value = patch.allColor { next.allColor = value }
+        if let value = patch.accentColor { next.accentColor = DotistAccentColor(rawValueOrDefault: value).rawValue }
         if let value = patch.filters { next.filters = value }
         if let value = patch.defaultFilter { next.defaultFilter = value }
         if let value = patch.autoCollapse { next.autoCollapse = value }
