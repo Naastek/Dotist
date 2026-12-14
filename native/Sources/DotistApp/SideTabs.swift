@@ -622,9 +622,9 @@ final class SideTabsCanvasView: FlippedView {
     var onSelect: ((String?) -> Void)?
 
     private let railGlassView = NSGlassEffectView()
-    private let railRimView = PhysicalLiquidGlassRimView()
     private let railFallbackLayer = CAShapeLayer()
     private let railContentHost = FlippedView()
+    private let trackLayer = CALayer()
     private let selectionSliderLayer = CALayer()
     private var itemViews: [String: SideTabItemView] = [:]
     private var previousFrames: [String: CGRect] = [:]
@@ -646,16 +646,16 @@ final class SideTabsCanvasView: FlippedView {
         }
         addSubview(railGlassView)
 
-        railRimView.wantsLayer = true
-        addSubview(railRimView)
-
         railContentHost.wantsLayer = true
         railContentHost.layer?.masksToBounds = false
+
+        trackLayer.cornerCurve = .continuous
+        railContentHost.layer?.addSublayer(trackLayer)
 
         selectionSliderLayer.cornerCurve = .continuous
         selectionSliderLayer.shadowColor = NSColor.black.cgColor
         selectionSliderLayer.shadowOffset = CGSize(width: 0, height: -1)
-        selectionSliderLayer.shadowRadius = 3
+        selectionSliderLayer.shadowRadius = 3.5
         railContentHost.layer?.addSublayer(selectionSliderLayer)
 
         addSubview(railContentHost)
@@ -741,18 +741,18 @@ final class SideTabsCanvasView: FlippedView {
         var glassTintNS: NSColor? = nil
         var fallbackFillCG = NSColor.clear.cgColor
         var fallbackStrokeCG = NSColor.clear.cgColor
+        var trackFillCG = NSColor.clear.cgColor
         var sliderFillCG = NSColor.clear.cgColor
         var sliderBorderCG = NSColor.clear.cgColor
         var sliderShadowOpacity: Float = 0
 
         resolvedAppearance.performAsCurrentDrawingAppearance {
             if useLiveGlass {
-                if selectedColor != .none {
-                    glassTintNS = DotistTheme.tint(selectedColor, isDark ? .dark : .light)
-                        .withAlphaComponent(isDark ? 0.28 : 0.22)
-                } else {
-                    glassTintNS = nil
-                }
+                // Match FloatingSurfaceView & TransientGlassView 1:1 using full PopAgent chromatic tint.
+                glassTintNS = selectedColor == .none ? nil : DotistTheme.tint(selectedColor, isDark ? .dark : .light)
+                trackFillCG = (isDark
+                    ? NSColor.black.withAlphaComponent(0.16)
+                    : NSColor.black.withAlphaComponent(0.045)).cgColor
             } else {
                 let base = DotistDesign.paper
                 let tinted = selectedColor == .none ? base : DotistTheme.mix(base, with: DotistTheme.swatch(selectedColor), by: isDark ? 0.14 : 0.08)
@@ -760,40 +760,40 @@ final class SideTabsCanvasView: FlippedView {
                 fallbackStrokeCG = DotistDesign.rule.withAlphaComponent(contrast == .increased ? 0.8 : 0.45).cgColor
             }
 
+            // Match DotistTabBarView (.glassSlider) high-contrast elevated selection pill in both Light and Dark mode.
             if isDark {
-                sliderFillCG = NSColor.white.withAlphaComponent(contrast == .increased ? 0.24 : 0.18).cgColor
-                sliderBorderCG = NSColor.white.withAlphaComponent(0.20).cgColor
-                sliderShadowOpacity = 0.14
+                sliderFillCG = NSColor.white.withAlphaComponent(contrast == .increased ? 0.28 : 0.22).cgColor
+                sliderBorderCG = NSColor.white.withAlphaComponent(0.26).cgColor
+                sliderShadowOpacity = 0.22
             } else {
                 let baseWhite = NSColor.white
                 let fill = selectedColor == .none
-                    ? baseWhite.withAlphaComponent(0.76)
-                    : DotistTheme.mix(baseWhite, with: DotistTheme.swatch(selectedColor), by: 0.12).withAlphaComponent(0.84)
+                    ? baseWhite.withAlphaComponent(0.96)
+                    : DotistTheme.mix(baseWhite, with: DotistTheme.swatch(selectedColor), by: 0.08).withAlphaComponent(0.96)
                 sliderFillCG = fill.cgColor
-                sliderBorderCG = NSColor.white.withAlphaComponent(0.68).cgColor
-                sliderShadowOpacity = 0.08
+                sliderBorderCG = NSColor.black.withAlphaComponent(0.07).cgColor
+                sliderShadowOpacity = 0.12
             }
         }
 
         DotistMotion.disableActions {
             railGlassView.isHidden = !useLiveGlass || railOpacity <= 0
-            railRimView.isHidden = !useLiveGlass || railOpacity <= 0
             if useLiveGlass {
                 railGlassView.frame = railRect
                 railGlassView.style = material == .clear ? .clear : .regular
                 railGlassView.cornerRadius = outerR
                 railGlassView.tintColor = glassTintNS
-                railGlassView.alphaValue = CGFloat(alpha * railOpacity)
+                // Keep NSGlassEffectView at full 1.0 optical clarity (modulated only by entrance/dismiss fade),
+                // matching FloatingSurfaceView so Apple's GPU Liquid Glass shader stays vibrant.
+                railGlassView.alphaValue = CGFloat(railOpacity)
                 railContentHost.frame = railGlassView.bounds
-
-                railRimView.frame = railRect
-                railRimView.alphaValue = CGFloat(alpha * railOpacity)
-                railRimView.cornerRadius = outerR
-                railRimView.compact = false
-                railRimView.isDark = isDark
-                railRimView.transitioning = progress > 0.01 && progress < 0.99
+                trackLayer.isHidden = false
+                trackLayer.frame = railContentHost.bounds
+                trackLayer.cornerRadius = outerR
+                trackLayer.backgroundColor = trackFillCG
             } else {
                 railContentHost.frame = railRect
+                trackLayer.isHidden = true
             }
 
             railFallbackLayer.isHidden = useLiveGlass || railOpacity <= 0
@@ -880,19 +880,21 @@ final class SideTabsCanvasView: FlippedView {
 
         if let sliderFrame = selectedSliderFrame, railOpacity > 0 {
             let sliderR = min(innerR, sliderFrame.width / 2, sliderFrame.height / 2)
-            let sliderOpacity: Float = Float(0.76 + 0.24 * Double(progress)) * railOpacity
+            let sliderOpacity: Float = railOpacity
             let selectionChanged = lastSelectedRowID != nil && lastSelectedRowID != selectedRowID
             let shouldSlide = selectionChanged && !reduceMotion && lastSliderFrame != .zero && window?.isVisible == true
 
+            let sliderCurve: CALayerCornerCurve = sliderFrame.width <= sliderR * 2 + 0.5 ? .circular : .continuous
             if shouldSlide {
                 CATransaction.begin()
                 CATransaction.setAnimationDuration(0.18)
                 CATransaction.setAnimationTimingFunction(DotistMotion.snappyEaseOut)
                 selectionSliderLayer.frame = sliderFrame
+                selectionSliderLayer.cornerCurve = sliderCurve
                 selectionSliderLayer.cornerRadius = sliderR
                 selectionSliderLayer.backgroundColor = sliderFillCG
                 selectionSliderLayer.borderColor = sliderBorderCG
-                selectionSliderLayer.borderWidth = progress > 0.2 ? 0.5 : 0
+                selectionSliderLayer.borderWidth = 0.5
                 selectionSliderLayer.shadowOpacity = sliderShadowOpacity
                 selectionSliderLayer.opacity = sliderOpacity
                 selectionSliderLayer.isHidden = false
@@ -900,10 +902,11 @@ final class SideTabsCanvasView: FlippedView {
             } else {
                 DotistMotion.disableActions {
                     selectionSliderLayer.frame = sliderFrame
+                    selectionSliderLayer.cornerCurve = sliderCurve
                     selectionSliderLayer.cornerRadius = sliderR
                     selectionSliderLayer.backgroundColor = sliderFillCG
                     selectionSliderLayer.borderColor = sliderBorderCG
-                    selectionSliderLayer.borderWidth = progress > 0.2 ? 0.5 : 0
+                    selectionSliderLayer.borderWidth = 0.5
                     selectionSliderLayer.shadowOpacity = sliderShadowOpacity
                     selectionSliderLayer.opacity = sliderOpacity
                     selectionSliderLayer.isHidden = false
@@ -1105,7 +1108,7 @@ final class SideTabsController: NSObject {
         window.identifier = NSUserInterfaceItemIdentifier("dotist.side-tabs")
         window.isOpaque = false
         window.backgroundColor = .clear
-        window.hasShadow = true
+        window.hasShadow = false
         window.alphaValue = 0
         window.isReleasedWhenClosed = false
         window.isMovable = false
@@ -1445,7 +1448,6 @@ final class SideTabsController: NSObject {
         let frameSizeChanged = window.frame.size != bounds.size
         if window.frame != bounds {
             window.setFrame(bounds, display: false)
-            window.invalidateShadow()
         }
         if window.appearance != parent.appearance { window.appearance = parent.appearance }
         if window.level != parent.level { window.level = parent.level }
