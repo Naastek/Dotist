@@ -742,7 +742,10 @@ final class SideTabsCanvasView: FlippedView {
 
         railGlassView.wantsLayer = true
         if #available(macOS 27.0, *) {
-            railGlassView.effectIsInteractive = true
+            let selector = NSSelectorFromString("setEffectIsInteractive:")
+            if railGlassView.responds(to: selector) {
+                railGlassView.setValue(true, forKey: "effectIsInteractive")
+            }
         }
         addSubview(railGlassView)
 

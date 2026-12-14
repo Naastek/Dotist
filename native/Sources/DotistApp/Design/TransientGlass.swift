@@ -393,7 +393,10 @@ final class TransientGlassView: NSView {
             glassView.tintColor = base.withAlphaComponent(min(0.36, base.alphaComponent * alphaScale))
         }
         if #available(macOS 27.0, *) {
-            glassView.effectIsInteractive = interactive
+            let selector = NSSelectorFromString("setEffectIsInteractive:")
+            if glassView.responds(to: selector) {
+                glassView.setValue(interactive, forKey: "effectIsInteractive")
+            }
         }
         let showRim = compact || showsSpecularRim
         rimView.isHidden = !showRim
