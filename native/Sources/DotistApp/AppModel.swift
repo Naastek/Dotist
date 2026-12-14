@@ -158,6 +158,36 @@ final class AppModel: ObservableObject {
         formatter.setLocalizedDateFormatFromTemplate(days > 1 && days <= 6 ? "EEE" : sameYear ? "MMMd" : "yyyyMMMd")
         return formatter.string(from: date)
     }
+
+    /// Formats a custom calendar date or date-range filter unambiguously using native locale rules,
+    /// avoiding confusing mixed labels like "12月1日 – 周五" when one endpoint falls within the next 6 days.
+    func dateRangeLabel(start: String, end: String, now: Date = Date()) -> String {
+        guard let startDate = Date.dotistDay(start) else { return start == end ? start : "\(start) – \(end)" }
+        let endDate = Date.dotistDay(end) ?? startDate
+        let calendar = Calendar.current
+        let currentYear = calendar.component(.year, from: now)
+
+        if start == end {
+            let days = calendar.dateComponents([.day], from: calendar.startOfDay(for: now), to: calendar.startOfDay(for: startDate)).day ?? 0
+            if days == -1 { return text("昨天") }
+            if days == 0 { return text("今天") }
+            if days == 1 { return text("明天") }
+            let formatter = DateFormatter()
+            formatter.locale = Locale(identifier: language)
+            let sameYear = calendar.component(.year, from: startDate) == currentYear
+            formatter.setLocalizedDateFormatFromTemplate(sameYear ? "MMMd" : "yyyyMMMd")
+            return formatter.string(from: startDate)
+        }
+
+        let low = min(startDate, endDate)
+        let high = max(startDate, endDate)
+        let sameYearAsNow = calendar.component(.year, from: low) == currentYear
+            && calendar.component(.year, from: high) == currentYear
+        let interval = DateIntervalFormatter()
+        interval.locale = Locale(identifier: language)
+        interval.dateTemplate = sameYearAsNow ? "MMMd" : "yyyyMMMd"
+        return interval.string(from: low, to: high)
+    }
     func group(for task: DotistTask) -> DotistGroup? { task.category == DotistGroup.inboxID ? nil : groupsByID[task.category] }
     var visibleGroups: [DotistGroup] {
         groups.filter { $0.id != DotistGroup.inboxID }.sorted {

@@ -81,7 +81,7 @@ final class TaskPanelState: ObservableObject {
         if includeGroup, let groupID { parts.append(model.groupDisplayName(groupID)) }
         if let start = customStart {
             let end = customEnd ?? start
-            parts.append(start == end ? model.dueLabel(start) : model.dueLabel(start) + " – " + model.dueLabel(end))
+            parts.append(model.dateRangeLabel(start: start, end: end))
         } else if scope != "all" { parts.append(model.text(Self.scopeLabel(scope))) }
         if let activeTag { parts.append("#" + activeTag) }
         return parts

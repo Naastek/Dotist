@@ -72,4 +72,27 @@ final class TaskPanelTests: XCTestCase {
         XCTAssertNil(work.window?.contentView)
         XCTAssertNil(life.window?.contentView)
     }
+
+    func testDateRangeLabelNeverMixesAbsoluteDateAndRelativeWeekday() throws {
+        let store = try TaskStore(databasePath: ":memory:")
+        var patch = DotistSettingsPatch()
+        patch.language = "zh-CN"
+        _ = try store.updateSettings(patch)
+        let model = try AppModel(store: store)
+        let now = try XCTUnwrap(Date.dotistDay("2026-12-14"))
+
+        // Range whose end falls within the next 6 days must NOT render "12月1日 – 周五"
+        let range = model.dateRangeLabel(start: "2026-12-01", end: "2026-12-18", now: now)
+        XCTAssertFalse(range.contains("周"), "Date range must not mix weekday names: \(range)")
+        XCTAssertTrue(range.contains("12") && range.contains("1") && range.contains("18"), "Unexpected zh-CN range: \(range)")
+
+        // Single day 4 days away uses explicit calendar date, not ambiguous weekday
+        let singleFuture = model.dateRangeLabel(start: "2026-12-18", end: "2026-12-18", now: now)
+        XCTAssertFalse(singleFuture.contains("周"), "Single calendar date 4 days out should be explicit: \(singleFuture)")
+        XCTAssertTrue(singleFuture.contains("18"), "Unexpected single future date: \(singleFuture)")
+
+        // Today/tomorrow stay concise
+        XCTAssertEqual(model.dateRangeLabel(start: "2026-12-14", end: "2026-12-14", now: now), "今天")
+        XCTAssertEqual(model.dateRangeLabel(start: "2026-12-15", end: "2026-12-15", now: now), "明天")
+    }
 }
