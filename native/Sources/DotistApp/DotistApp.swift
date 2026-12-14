@@ -64,6 +64,11 @@ final class DotistPanel: NSPanel {
     func dotistHasActiveGlassAppearance() -> Bool { true }
 }
 
+final class ActiveGlassWindow: NSWindow {
+    @objc(_hasActiveAppearance)
+    func dotistHasActiveGlassAppearance() -> Bool { true }
+}
+
 final class QuickPanel: NSPanel {
     override init(contentRect: NSRect, styleMask: NSWindow.StyleMask, backing: NSWindow.BackingStoreType, defer flag: Bool) {
         super.init(contentRect: contentRect, styleMask: styleMask, backing: backing, defer: flag)
@@ -71,6 +76,9 @@ final class QuickPanel: NSPanel {
     }
     override var canBecomeKey: Bool { true }
     override func cancelOperation(_ sender: Any?) { orderOut(sender) }
+
+    @objc(_hasActiveAppearance)
+    func dotistHasActiveGlassAppearance() -> Bool { true }
 }
 
 @MainActor
@@ -427,7 +435,8 @@ final class DotistDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, N
 
     private var needsIdleTimer: Bool {
         let prefs = model.settings
-        if !prefs.locked && (prefs.autoCollapse || prefs.idleFade) { return true }
+        let anyExpanded = !bubble || groupPanels.contains { !$0.compact }
+        if anyExpanded && !prefs.locked && (prefs.autoCollapse || prefs.idleFade) { return true }
         if motion?.needsIdlePolling == true { return true }
         return groupPanels.contains { $0.motion.needsIdlePolling }
     }
@@ -436,7 +445,7 @@ final class DotistDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, N
         if needsIdleTimer {
             guard idleTimer == nil else { return }
             idleTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
-                Task { @MainActor in self?.updateIdleState() }
+                MainActor.assumeIsolated { self?.updateIdleState() }
             }
         } else {
             idleTimer?.invalidate()
@@ -699,7 +708,7 @@ final class DotistDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, N
 
     func showViews() {
         if viewsWindow == nil {
-            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1000, height: 720), styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
+            let window = ActiveGlassWindow(contentRect: NSRect(x: 0, y: 0, width: 1000, height: 720), styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
             window.title = model.text("任务视图")
             window.titlebarAppearsTransparent = true
             window.titleVisibility = .hidden
@@ -719,9 +728,11 @@ final class DotistDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, N
         NSApp.setActivationPolicy(.regular)
         viewsWindow?.level = panel.level
         if let win = viewsWindow {
+            let wasVisible = win.isVisible
+            (win.contentView?.subviews.last as? ViewsWindowView)?.syncIfNeeded()
             presentWindowWithEntrance(win)
+            viewsShadow?.synchronize(fadeIn: !wasVisible)
         }
-        viewsShadow?.synchronize()
         viewsWindow?.makeFirstResponder(nil)
         NSApp.activate(ignoringOtherApps: true)
     }
@@ -756,7 +767,7 @@ final class DotistDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, N
 
     func showSettings() {
         if settingsWindow == nil {
-            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 880, height: 660), styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
+            let window = ActiveGlassWindow(contentRect: NSRect(x: 0, y: 0, width: 880, height: 660), styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
             window.title = model.text("Dotist 设置")
             window.titlebarAppearsTransparent = true
             window.titleVisibility = .hidden
@@ -781,6 +792,7 @@ final class DotistDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, N
             settingsWindow = window
         }
         if let win = settingsWindow {
+            (win.contentView?.subviews.last as? SettingsWindowView)?.syncIfNeeded()
             presentWindowWithEntrance(win)
         }
         NSApp.activate(ignoringOtherApps: true)

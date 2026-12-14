@@ -62,7 +62,11 @@ extension MainPanelView {
         }
     }
 
-    func handleRowPointerDragged(windowPoint: CGPoint) {
+    func handleRowPointerDragged(windowPoint: CGPoint, eventTimestamp: TimeInterval? = nil) {
+        if let ts = eventTimestamp {
+            if ts == lastPointerDragTimestamp { return }
+            lastPointerDragTimestamp = ts
+        }
         guard let task = activePointerTask, let start = activePointerStartInPanel else { return }
         guard !hold.pointerInsideEditor else { return }
         let current = convert(windowPoint, from: nil)
@@ -77,7 +81,11 @@ extension MainPanelView {
         reorderRuntime.send(.move(task.id, current))
     }
 
-    func handleRowPointerUp(windowPoint: CGPoint) {
+    func handleRowPointerUp(windowPoint: CGPoint, eventTimestamp: TimeInterval? = nil) {
+        if let ts = eventTimestamp {
+            if ts == lastPointerUpTimestamp { return }
+            lastPointerUpTimestamp = ts
+        }
         let task = activePointerTask
         let startWindowPoint = activePointerStartWindowPoint
         let wasDragging = activePointerDragStarted
@@ -146,10 +154,13 @@ extension MainPanelView {
         case .move(let id, let point):
             traceReorder("input.move", taskID: id, point: point)
             guard !hold.pointerInsideEditor, editingTaskID != id else { return }
-            guard !dragCancelled, drag?.taskID == id, drag?.committing == false else { return }
+            guard !dragCancelled, let activeDrag = drag, activeDrag.taskID == id, !activeDrag.committing else { return }
             dragMotion.location = point
             retargetReorder()
-            updateLiftedBlock()
+            syncAutoScrollTimer()
+            if let currentDrag = drag {
+                liftedBlockView.updateLocation(point, drag: currentDrag)
+            }
         case .end(let id, let point):
             traceReorder("input.end", taskID: id, point: point)
             guard !dragCancelled, drag?.taskID == id, drag?.committing == false else { return }
@@ -216,10 +227,11 @@ extension MainPanelView {
         next.destination = .init(target: target, region: head.region, slot: anchor, frame: head.frame, date: nil)
 
         drag = next
+        activeDragBaseEntries = buildListEntries()
         ghostFrame = next.startFrame
         model.beginDrag(task.id, scope: "list:\(state.scope)")
         model.focusId = task.id
-        autoScrollTimer.setActive(true, every: 1.0 / 30.0)
+        syncAutoScrollTimer()
         updateComposerBar()
         scheduleReload()
         updateLiftedBlock()
@@ -237,7 +249,8 @@ extension MainPanelView {
             if !groupShelfScroll.isHidden { rebuildGroupShelf() }
         }
 
-        let entries = reorderRestEntries(buildListEntries(), session: next)
+        let baseEntries = activeDragBaseEntries ?? buildListEntries()
+        let entries = reorderRestEntries(baseEntries, session: next)
         let rows = reorderRuntime.pickupFrames(rowFrames)
         let groups = reorderRuntime.pickupGroupFrames(groupFrames)
         func frame(_ entry: TaskListEntry) -> CGRect? {
@@ -290,6 +303,7 @@ extension MainPanelView {
         if state.collapsedGroups.contains(group.id) {
             next.expandedDropGroup = group.id
             state.setGroupCollapsed(false, id: group.id)
+            activeDragBaseEntries = nil
         }
 
         let members = content.compactMap(\.row).filter { $0.region == group.region }
@@ -362,6 +376,7 @@ extension MainPanelView {
         let hadDrag = drag != nil
         resetPointerDragState()
         drag = nil
+        activeDragBaseEntries = nil
         ghostFrame = .zero
         shelfTarget = nil
         sideTabTarget = nil
@@ -374,6 +389,18 @@ extension MainPanelView {
         }
         updateComposerBar()
         reloadListEntries()
+    }
+
+    private func syncAutoScrollTimer() {
+        guard let drag, !drag.committing, shelfTarget == nil, sideTabTarget == nil,
+              dragMotion.location.x >= listViewport.minX, dragMotion.location.x <= listViewport.maxX else {
+            autoScrollTimer.stop()
+            return
+        }
+        let y = dragMotion.location.y
+        let inTopZone = y >= listViewport.minY - 24 && y < listViewport.minY + 24
+        let inBottomZone = y > listViewport.maxY - 24 && y <= listViewport.maxY + 24
+        autoScrollTimer.setActive(inTopZone || inBottomZone, every: 1.0 / 30.0)
     }
 
     func autoScrollReorder() {

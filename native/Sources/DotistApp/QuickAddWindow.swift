@@ -53,7 +53,7 @@ final class QuickAddView: FlippedView, NSTextFieldDelegate {
         setAccessibilityElement(false)
 
         surfaceView.compact = false
-        surfaceView.material = .regular
+        surfaceView.material = model.settings.resolvedPanelMaterial
         surfaceView.groupColor = .none
         addSubview(surfaceView)
         addSubview(shadowView)
@@ -82,18 +82,25 @@ final class QuickAddView: FlippedView, NSTextFieldDelegate {
 
         addSubview(hintLabel)
 
-        model.objectWillChange
-            .receive(on: DispatchQueue.main)
-            .sink { [weak self] _ in
-                self?.refreshUI()
-            }
-            .store(in: &cancellables)
+        model.$groups.dropFirst().receive(on: DispatchQueue.main).sink { [weak self] _ in
+            guard let self, self.window == nil || self.window?.isVisible == true else { return }
+            self.refreshUI()
+        }.store(in: &cancellables)
+        model.$settings.dropFirst().receive(on: DispatchQueue.main).sink { [weak self] _ in
+            guard let self, self.window == nil || self.window?.isVisible == true else { return }
+            self.refreshUI()
+        }.store(in: &cancellables)
+        model.$error.dropFirst().receive(on: DispatchQueue.main).sink { [weak self] _ in
+            guard let self, self.window == nil || self.window?.isVisible == true else { return }
+            self.refreshUI()
+        }.store(in: &cancellables)
 
         DotistTypography.shared.$preferences
             .dropFirst()
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in
-                self?.refreshUI()
+                guard let self, self.window == nil || self.window?.isVisible == true else { return }
+                self.refreshUI()
             }
             .store(in: &cancellables)
 
@@ -166,6 +173,7 @@ final class QuickAddView: FlippedView, NSTextFieldDelegate {
 
     private func refreshUI() {
         appearance = DotistDesign.appearance(for: model.settings.theme)
+        surfaceView.material = model.settings.resolvedPanelMaterial
         let font = DotistDesign.nativeFont(22, language: model.language)
         let placeholder = model.text("写下一件小事")
         inputField.setAccessibilityLabel(model.text("快速添加"))

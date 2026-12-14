@@ -14,7 +14,6 @@ final class GroupCollapseHeaderView: FlippedView {
     private var empty: Bool
     var onToggle: () -> Void
     var onContextMenu: ((NSEvent, NSView) -> Void)?
-    private var motionObserver: AnyCancellable?
     private var typographyObserver: AnyCancellable?
 
     init(
@@ -47,10 +46,6 @@ final class GroupCollapseHeaderView: FlippedView {
         if ownsMotion {
             motion.onFractionChanged = { [weak self] _ in
                 self?.syncInk()
-            }
-        } else {
-            motionObserver = motion.$fraction.dropFirst().sink { [weak self] _ in
-                DispatchQueue.main.async { [weak self] in self?.syncInk() }
             }
         }
         syncInk()

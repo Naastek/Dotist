@@ -28,8 +28,12 @@ import QuartzCore
         var correction: CGFloat { -inkOffset }
     }
 
-    private static var table: [String: Measurement] = [:]
-    static func reset() { table.removeAll() }
+    private static let table: NSCache<NSString, NSNumber> = {
+        let cache = NSCache<NSString, NSNumber>()
+        cache.countLimit = 512
+        return cache
+    }()
+    static func reset() { table.removeAllObjects() }
 
     static func inkBounds(of image: CGImage, threshold: UInt8 = 24) -> CGRect? {
         let width = image.width, height = image.height
@@ -59,7 +63,10 @@ import QuartzCore
         scale: CGFloat = 4,
         draw: (CGContext, CGRect) -> Void
     ) -> Measurement {
-        if let result = table[key] { return result }
+        let nsKey = key as NSString
+        if let cached = table.object(forKey: nsKey) {
+            return Measurement(inkOffset: CGFloat(cached.doubleValue))
+        }
         let pxW = max(1, Int(ceil(width * scale)))
         let pxH = max(1, Int(ceil(height * scale)))
         guard let bitmap = NSBitmapImageRep(
@@ -86,9 +93,26 @@ import QuartzCore
         graphics.flushGraphics()
         NSGraphicsContext.restoreGraphicsState()
 
-        let offset = bitmap.cgImage.flatMap { inkBounds(of: $0) }.map { $0.midY / scale - height / 2 } ?? 0
+        var offset: CGFloat = 0
+        if let data = bitmap.bitmapData {
+            let bpr = bitmap.bytesPerRow
+            var top = pxH
+            var bottom = -1
+            for y in 0..<pxH {
+                let row = y * bpr
+                for x in 0..<pxW where data[row + x * 4 + 3] > 24 {
+                    if y < top { top = y }
+                    if y > bottom { bottom = y }
+                    break
+                }
+            }
+            if bottom >= top {
+                let midY = CGFloat(top + bottom + 1) * 0.5
+                offset = midY / scale - height / 2
+            }
+        }
         let result = Measurement(inkOffset: offset)
-        table[key] = result
+        table.setObject(NSNumber(value: Double(offset)), forKey: nsKey)
         return result
     }
 
@@ -265,8 +289,7 @@ final class OpticalTextView: NSView {
         let attr = NSAttributedString(string: title, attributes: attributes)
         if lineLimit == 1 {
             let measured = attr.size()
-            let sample = title.isEmpty ? " " : title
-            let correction = OpticalMetrics.text(font, sample: sample).correction
+            let correction = OpticalMetrics.text(font, sample: title).correction
             let scale = window?.backingScaleFactor ?? 2
             let y = (((bounds.height - measured.height) / 2 + correction) * scale).rounded() / scale
             let drawRect = CGRect(x: 0, y: y, width: bounds.width, height: measured.height + 2)
@@ -906,7 +929,7 @@ final class DisclosureMotion: ObservableObject {
     }
 
     func stop() { timer?.invalidate(); timer = nil }
-    deinit { timer?.invalidate() }
+    isolated deinit { timer?.invalidate() }
 }
 
 /// One visibility contract for painted collapse rows, input geometry and AX.

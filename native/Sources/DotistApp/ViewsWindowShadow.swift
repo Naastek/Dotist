@@ -65,14 +65,13 @@ final class ViewsWindowShadow {
     }
 
     static func shadowProfile(frameSize: CGSize, reduceTransparency: Bool, increasedContrast: Bool) -> (rect: CGRect, cornerRadius: CGFloat) {
-        let solid = reduceTransparency || increasedContrast
-        let glassInset: CGFloat = solid ? 0 : FloatingSurface.expandedOpticalClearance
-        let cornerRadius = solid ? DotistDesign.windowCornerRadius : DotistDesign.windowCornerRadius - glassInset
-        let rect = CGRect(origin: .zero, size: frameSize).insetBy(dx: Self.margin + glassInset, dy: Self.margin + glassInset)
-        return (rect, cornerRadius)
+        _ = (reduceTransparency, increasedContrast)
+        // ViewsWindowView masks its full NSVisualEffectView canvas to DotistDesign.windowCornerRadius with 0pt clearance.
+        let rect = CGRect(origin: .zero, size: frameSize).insetBy(dx: Self.margin, dy: Self.margin)
+        return (rect, DotistDesign.windowCornerRadius)
     }
 
-    func synchronize() {
+    func synchronize(fadeIn: Bool = false) {
         guard let parent, parent.isVisible, !parent.isMiniaturized,
               !enteringFullScreen, !parent.styleMask.contains(.fullScreen) else {
             detach()
@@ -99,7 +98,20 @@ final class ViewsWindowShadow {
         shadow.shadowPath = outline
         shadow.shadowOpacity = parent.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? 0.25 : 0.14
         CATransaction.commit()
+        let shouldFade = fadeIn && panel.parent == nil && !DotistMotion.shouldReduceMotion
+        if shouldFade {
+            panel.alphaValue = 0
+        }
         if panel.parent == nil { parent.addChildWindow(panel, ordered: .below) }
+        if shouldFade {
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0.18
+                ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                panel.animator().alphaValue = 1
+            }
+        } else {
+            panel.alphaValue = 1
+        }
     }
 
     func detach() {
@@ -112,10 +124,10 @@ final class ViewsWindowShadow {
         synchronize()
     }
 
-    deinit {
+    isolated deinit {
         observations.forEach(NotificationCenter.default.removeObserver)
         workspaceObservations.forEach(NSWorkspace.shared.notificationCenter.removeObserver)
-        MainActor.assumeIsolated { detach() }
+        detach()
     }
 
     private final class ShadowPanel: NSPanel {

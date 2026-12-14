@@ -79,7 +79,7 @@ final class TransientGlassView: NSView {
 
     required init?(coder: NSCoder) { nil }
 
-    deinit {
+    isolated deinit {
         if let workspaceObserver {
             NSWorkspace.shared.notificationCenter.removeObserver(workspaceObserver)
         }
@@ -126,7 +126,9 @@ final class TransientGlassView: NSView {
         let clamped = min(cornerRadius, min(bounds.width, bounds.height) * 0.5)
         DotistMotion.disableActions {
             glassView.frame = bounds
-            rimView.frame = bounds
+            if !rimView.isHidden {
+                rimView.frame = bounds
+            }
             solidLayer.frame = bounds
             solidTintLayer.frame = bounds
             solidLayer.cornerRadius = clamped
@@ -136,7 +138,9 @@ final class TransientGlassView: NSView {
                 content.frame = glassView.isHidden ? bounds : glassView.bounds
             }
         }
-        rimView.cornerRadius = clamped
+        if !rimView.isHidden {
+            rimView.cornerRadius = clamped
+        }
     }
 
     func updateAppearance() {
@@ -200,10 +204,13 @@ final class TransientGlassView: NSView {
         let showRim = compact || showsSpecularRim
         rimView.isHidden = !showRim
         if showRim {
-            rimView.cornerRadius = clamped
-            rimView.compact = compact
-            rimView.isDark = scheme == .dark
-            rimView.transitioning = false
+            rimView.frame = bounds
+            rimView.configure(
+                cornerRadius: clamped,
+                compact: compact,
+                isDark: scheme == .dark,
+                transitioning: false
+            )
         }
     }
 }

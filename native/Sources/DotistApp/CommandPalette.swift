@@ -122,7 +122,7 @@ final class CommandPaletteView: FlippedView, NSTableViewDataSource, NSTableViewD
         setAccessibilityIdentifier("search-drag-handle")
 
         surfaceView.compact = false
-        surfaceView.material = .regular
+        surfaceView.material = model.settings.resolvedPanelMaterial
         surfaceView.groupColor = .none
         addSubview(surfaceView)
 
@@ -174,18 +174,25 @@ final class CommandPaletteView: FlippedView, NSTableViewDataSource, NSTableViewD
         scrollView.borderType = .noBorder
         addSubview(scrollView)
 
-        model.objectWillChange
-            .receive(on: DispatchQueue.main)
-            .sink { [weak self] _ in
-                self?.syncFromModel()
-            }
-            .store(in: &cancellables)
+        model.$tasks.dropFirst().receive(on: DispatchQueue.main).sink { [weak self] _ in
+            guard let self, self.window == nil || self.window?.isVisible == true else { return }
+            self.syncFromModel()
+        }.store(in: &cancellables)
+        model.$groups.dropFirst().receive(on: DispatchQueue.main).sink { [weak self] _ in
+            guard let self, self.window == nil || self.window?.isVisible == true else { return }
+            self.syncFromModel()
+        }.store(in: &cancellables)
+        model.$settings.dropFirst().receive(on: DispatchQueue.main).sink { [weak self] _ in
+            guard let self, self.window == nil || self.window?.isVisible == true else { return }
+            self.syncFromModel()
+        }.store(in: &cancellables)
 
         DotistTypography.shared.$preferences
             .dropFirst()
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in
-                self?.syncFromModel()
+                guard let self, self.window == nil || self.window?.isVisible == true else { return }
+                self.syncFromModel()
             }
             .store(in: &cancellables)
 
@@ -263,6 +270,7 @@ final class CommandPaletteView: FlippedView, NSTableViewDataSource, NSTableViewD
 
     private func applyTheme() {
         appearance = DotistDesign.appearance(for: model.settings.theme)
+        surfaceView.material = model.settings.resolvedPanelMaterial
         updateColors()
     }
 

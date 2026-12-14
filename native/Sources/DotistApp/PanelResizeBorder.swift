@@ -129,6 +129,8 @@ final class PanelResizeBorderView: FlippedView {
         }
     }
 
+    var onLiveResizeChange: ((Bool) -> Void)?
+
     private var perimeterAreas: [NSTrackingArea] = []
     private var isShowingResizeCursor = false
     private var isDragging = false
@@ -222,13 +224,13 @@ final class PanelResizeBorderView: FlippedView {
         }
 
         isDragging = true
+        var didResize = false
         let startFrame = window.frame
         let startMouse = NSEvent.mouseLocation
         let minSize = window.minSize
         let maxSize = window.maxSize
         let visibleFrame = (window.screen ?? NSScreen.main)?.visibleFrame
 
-        NotificationCenter.default.post(name: NSWindow.willStartLiveResizeNotification, object: window)
         cursor(for: edge).set()
         isShowingResizeCursor = true
 
@@ -250,6 +252,11 @@ final class PanelResizeBorderView: FlippedView {
                     visibleFrame: visibleFrame
                 )
                 if nextFrame != window.frame {
+                    if !didResize {
+                        didResize = true
+                        self.onLiveResizeChange?(true)
+                        NotificationCenter.default.post(name: NSWindow.willStartLiveResizeNotification, object: window)
+                    }
                     window.setFrame(nextFrame, display: true)
                 }
                 self.cursor(for: edge).set()
@@ -261,7 +268,10 @@ final class PanelResizeBorderView: FlippedView {
         }
 
         isDragging = false
-        NotificationCenter.default.post(name: NSWindow.didEndLiveResizeNotification, object: window)
+        if didResize {
+            onLiveResizeChange?(false)
+            NotificationCenter.default.post(name: NSWindow.didEndLiveResizeNotification, object: window)
+        }
 
         let screenPoint = NSEvent.mouseLocation
         let winPoint = window.convertPoint(fromScreen: screenPoint)

@@ -127,9 +127,12 @@ extension MainPanelView: NSTableViewDataSource, NSTableViewDelegate {
             && taskTableView.numberOfRows == oldIDs.count
             && Set(oldIDs).count == oldIDs.count
             && Set(newIDs).count == newIDs.count
+        let hasActiveCollapseMotion = isFinalizingGroupCollapse
+            || groupCollapseMotions.values.contains { $0.fraction > 0.001 && $0.fraction < 0.999 }
         let shouldAnimateDrag = drag != nil && canDiffTable
         let shouldAnimateMutation = sameContext
             && drag == nil
+            && !hasActiveCollapseMotion
             && canDiffTable
             && editingTaskID == nil
             && draftAfterTaskID == nil
@@ -308,16 +311,21 @@ extension MainPanelView: NSTableViewDataSource, NSTableViewDelegate {
                 }
             }
         }
+        let settled = fraction <= 0.001 || fraction >= 0.999
         if !affectedRows.isEmpty {
             taskTableView.noteHeightOfRows(withIndexesChanged: affectedRows)
             taskScrollView.layoutSubtreeIfNeeded()
             taskTableView.layoutSubtreeIfNeeded()
-            refreshCachedFramesFromTable()
-            updateGuardRowFrames()
+            if settled {
+                refreshCachedFramesFromTable()
+                updateGuardRowFrames()
+            }
         }
         if fraction <= 0.001 && state.collapsedGroups.contains(groupID) {
             let hasClosingRows = presentedEntries.contains { $0.row?.task.category == groupID && !$0.expanded }
             if hasClosingRows {
+                isFinalizingGroupCollapse = true
+                defer { isFinalizingGroupCollapse = false }
                 reloadListEntries()
             }
         }
@@ -359,6 +367,8 @@ extension MainPanelView: NSTableViewDataSource, NSTableViewDelegate {
 
     func buildListEntries() -> [TaskListEntry] {
         var entries: [TaskListEntry] = []
+        let cachedPanelTasks = panelTasks
+        let cachedPanelTaskIDs = Set(cachedPanelTasks.map(\.id))
 
         func addHeader(_ group: DotistGroup, region: String, date: String? = nil, empty: Bool, after: DotistTask?, inset: CGFloat = 0, visible: Bool = true) {
             entries.append(TaskListEntry(
@@ -402,7 +412,7 @@ extension MainPanelView: NSTableViewDataSource, NSTableViewDelegate {
         func addTree(_ task: DotistTask, region: String, result: TaskFilterResult, previous: String?, next: String?) {
             addRow(task, region: region, context: result.contextIDs.contains(task.id), previous: previous, next: next)
             let children = model.visibleChildren(of: task).filter { child in
-                panelTasks.contains { $0.id == child.id } && !(hideCompleted && child.completed)
+                cachedPanelTaskIDs.contains(child.id) && !(hideCompleted && child.completed)
             }
             for (index, child) in children.enumerated() {
                 addTree(
@@ -477,7 +487,7 @@ extension MainPanelView: NSTableViewDataSource, NSTableViewDelegate {
                 let done = pinFiltered(model.filteredTasks(scope: "done", groupID: group.id, tag: state.activeTag), groupID: group.id, completed: true)
                 let openIDs = Set(open.roots.map(\.id))
                 let completed = done.roots.filter { !openIDs.contains($0.id) }
-                let roots = model.ordered(panelTasks.filter { $0.category == group.id && $0.parentId == nil })
+                let roots = model.ordered(cachedPanelTasks.filter { $0.category == group.id && $0.parentId == nil })
                 let visible = group.id != DotistGroup.inboxID
                 addHeader(group, region: group.id, empty: roots.isEmpty, after: open.roots.last, inset: first ? 6 : 8, visible: visible)
                 if visible || !roots.isEmpty { first = false }
@@ -612,6 +622,7 @@ extension MainPanelView: NSTableViewDataSource, NSTableViewDelegate {
     }
 
     func syncEmptyStateFrame() {
+        guard !emptyStateView.isHidden else { return }
         let scrollY = taskScrollView.contentView.bounds.origin.y
         let listBounds = listHostView.bounds
         let neededH = max(listBounds.height, emptyStateView.minimumTop + emptyStateView.contentHeight + 24)

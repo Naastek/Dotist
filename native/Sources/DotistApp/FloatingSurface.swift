@@ -221,11 +221,10 @@ final class NativeFloatingGlassHostView: NSView {
         let mask = LiquidGlassOpticsRenderer.featheredInteriorMask(
             size: size, cornerRadius: r, insetPt: insetPt, featherPt: featherPt, scale: scale
         )
-        pigmentView.washLayer.contentsScale = scale
+        pigmentView.washLayer.isHidden = true
+        pigmentView.washMaskLayer.contents = nil
         pigmentView.tintLayer.contentsScale = scale
-        pigmentView.washMaskLayer.contentsScale = scale
         pigmentView.tintMaskLayer.contentsScale = scale
-        pigmentView.washMaskLayer.contents = mask
         pigmentView.tintMaskLayer.contents = mask
         lastMaskSize = size
         lastMaskRadius = r
@@ -265,9 +264,12 @@ final class NativeFloatingGlassHostView: NSView {
             )
             glassView.alphaValue = 1.0
             pigmentView.washLayer.backgroundColor = NSColor.clear.cgColor
+            pigmentView.washLayer.isHidden = true
             if profile.tintAlpha > 0 {
-                let featherPt: CGFloat = compact ? min(profile.maskFeatherPt, 6.0) : profile.maskFeatherPt
-                updateInteriorMask(insetPt: profile.maskInsetPt, featherPt: featherPt)
+                if !transitioning {
+                    let featherPt: CGFloat = compact ? min(profile.maskFeatherPt, 6.0) : profile.maskFeatherPt
+                    updateInteriorMask(insetPt: profile.maskInsetPt, featherPt: featherPt)
+                }
                 pigmentView.tintLayer.backgroundColor = DotistTheme.swatch(groupColor)
                     .withAlphaComponent(profile.tintAlpha).cgColor
             } else {
@@ -275,25 +277,49 @@ final class NativeFloatingGlassHostView: NSView {
             }
         }
 
-        rimView.cornerRadius = effectiveRadius
-        rimView.compact = compact
-        rimView.isDark = isDark
-        rimView.transitioning = transitioning
-        rimView.updateRim()
+        rimView.configure(
+            cornerRadius: effectiveRadius,
+            compact: compact,
+            isDark: isDark,
+            transitioning: transitioning
+        )
     }
 }
 
 /// Pure AppKit floating surface combining native Liquid Glass, accessibility solid fallback,
 /// optical insets, reveal clipping, and continuous-corner containment.
 final class FloatingSurfaceView: FlippedView {
-    var material: DotistPanelMaterial = .regular { didSet { if material != oldValue { syncAll() } } }
-    var compact: Bool = false { didSet { if compact != oldValue { syncAll() } } }
-    var transitioning: Bool = false { didSet { if transitioning != oldValue { syncAll() } } }
-    var onRight: Bool = true { didSet { if onRight != oldValue { syncAll() } } }
-    var reveal: CGFloat = 0 { didSet { if abs(reveal - oldValue) > 0.0001 { needsLayout = true; updateLayoutAndClip() } } }
-    var groupColor: DotistGroupColor = .none { didSet { if groupColor != oldValue { syncAll() } } }
-    var baseWidth: CGFloat = 48 { didSet { if baseWidth != oldValue { needsLayout = true; updateLayoutAndClip() } } }
-    var frameInsets: DotistEdgeInsets? = nil { didSet { if frameInsets != oldValue { needsLayout = true; updateLayoutAndClip() } } }
+    private var isBatchSyncing = false
+
+    var material: DotistPanelMaterial = .regular { didSet { if !isBatchSyncing && material != oldValue { syncAll() } } }
+    var compact: Bool = false { didSet { if !isBatchSyncing && compact != oldValue { syncAll() } } }
+    var transitioning: Bool = false { didSet { if !isBatchSyncing && transitioning != oldValue { syncAll() } } }
+    var onRight: Bool = true { didSet { if !isBatchSyncing && onRight != oldValue { syncAll() } } }
+    var reveal: CGFloat = 0 { didSet { if !isBatchSyncing && abs(reveal - oldValue) > 0.0001 { needsLayout = true; updateLayoutAndClip() } } }
+    var groupColor: DotistGroupColor = .none { didSet { if !isBatchSyncing && groupColor != oldValue { syncAll() } } }
+    var baseWidth: CGFloat = 48 { didSet { if !isBatchSyncing && baseWidth != oldValue { needsLayout = true; updateLayoutAndClip() } } }
+    var frameInsets: DotistEdgeInsets? = nil { didSet { if !isBatchSyncing && frameInsets != oldValue { needsLayout = true; updateLayoutAndClip() } } }
+
+    func batchUpdate(
+        frame: CGRect,
+        compact: Bool,
+        transitioning: Bool,
+        onRight: Bool,
+        reveal: CGFloat,
+        baseWidth: CGFloat,
+        frameInsets: DotistEdgeInsets?
+    ) {
+        isBatchSyncing = true
+        self.compact = compact
+        self.transitioning = transitioning
+        self.onRight = onRight
+        self.reveal = reveal
+        self.baseWidth = baseWidth
+        self.frameInsets = frameInsets
+        if self.frame != frame { self.frame = frame }
+        isBatchSyncing = false
+        syncAll()
+    }
     var reduceTransparencyOverride: Bool? = nil { didSet { syncAll() } }
     var increasedContrastOverride: Bool? = nil { didSet { syncAll() } }
     var schemeOverride: DotistColorScheme? = nil { didSet { syncAll() } }
@@ -333,7 +359,7 @@ final class FloatingSurfaceView: FlippedView {
 
     required init?(coder: NSCoder) { nil }
 
-    deinit {
+    isolated deinit {
         if let workspaceObserver {
             NSWorkspace.shared.notificationCenter.removeObserver(workspaceObserver)
         }

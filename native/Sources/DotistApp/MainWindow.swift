@@ -130,6 +130,13 @@ final class MainPanelView: FlippedView {
     var activePointerStartWindowPoint: CGPoint?
     var activePointerDragStarted = false
     var activePointerHoldTimer: Timer?
+    var lastPointerDragTimestamp: TimeInterval?
+    var lastPointerUpTimestamp: TimeInterval?
+    var activeDragBaseEntries: [TaskListEntry]?
+    var isFinalizingGroupCollapse = false
+    var lastToolbarKey: String = ""
+    var lastTagBarKey: String = ""
+    var lastComposerCueKey: String = ""
     var drag: TaskListDrag? {
         get { reorderRuntime.drag }
         set { reorderRuntime.drag = newValue }
@@ -367,10 +374,10 @@ final class MainPanelView: FlippedView {
             self?.hold.dismissedEditingTaskID = nil
         }
         interactionGuardView.onPointerDragged = { [weak self] event in
-            self?.handleRowPointerDragged(windowPoint: event.locationInWindow)
+            self?.handleRowPointerDragged(windowPoint: event.locationInWindow, eventTimestamp: event.timestamp)
         }
         interactionGuardView.onPointerEnded = { [weak self] event in
-            self?.handleRowPointerUp(windowPoint: event.locationInWindow)
+            self?.handleRowPointerUp(windowPoint: event.locationInWindow, eventTimestamp: event.timestamp)
         }
         interactionGuardView.onPointerUp = { [weak self] in
             self?.hold.pointerInsideEditor = false
@@ -540,8 +547,7 @@ final class MainPanelView: FlippedView {
         }.store(in: &subscriptions)
 
         filterPushdownMotion.onFractionChanged = { [weak self] _ in
-            self?.needsLayout = true
-            self?.layout()
+            self?.layoutForFilterFraction()
         }
 
         DotistTypography.shared.$preferences.dropFirst().sink { [weak self] _ in
@@ -732,6 +738,38 @@ final class MainPanelView: FlippedView {
         ghostConnectorView.frame = bounds
         layoutToastAndSuggestions()
         updateGuardRowFrames()
+    }
+
+    /// Lightweight per-frame geometry update during 120Hz filter-strip pushdown (avoids full toolbar/composer/suggestions rebuild).
+    func layoutForFilterFraction() {
+        let w = bounds.width
+        let h = bounds.height
+        guard w > 0, h > 0, groupManagerView == nil, tagManagerView == nil else { return }
+
+        var y: CGFloat = errorLabel.isHidden ? 44 : 66
+        let filterFraction = filterPushdownMotion.fraction
+        let filterH = (TaskDateFilterMetrics.rowHeight * filterFraction).rounded()
+        filterStripClipView.frame = CGRect(x: 0, y: y, width: w, height: filterH)
+        filterStripClipView.alphaValue = filterFraction
+        filterStripClipView.isHidden = filterFraction <= 0.001
+        y += filterH
+
+        let composerH = ComposerMetrics.barHeight
+        let belowH = max(0, h - y - composerH)
+        contentBelowFilterView.frame = CGRect(x: 0, y: y, width: w, height: belowH)
+        contentClickObserver.frame = contentBelowFilterView.bounds
+
+        let by: CGFloat = tagBarView.isHidden ? 22 : 46
+        let listH = max(0, belowH - by)
+        listHostView.frame = CGRect(x: 0, y: by, width: w, height: listH)
+        taskScrollView.frame = listHostView.bounds
+        contentTransitionView.frame = listHostView.bounds
+        syncEmptyStateFrame()
+        listViewport = convert(listHostView.bounds, from: listHostView)
+        if filterFraction <= 0.001 || filterFraction >= 0.999 {
+            refreshCachedFramesFromTable()
+            updateGuardRowFrames()
+        }
     }
 
     func updateGuardRowFrames() {

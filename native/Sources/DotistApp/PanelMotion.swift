@@ -8,8 +8,11 @@ import QuartzCore
 /// list keeps its expanded layout inside the fixed host.
 @MainActor
 final class PanelSurfaceState: ObservableObject {
-    @Published var value = DotistEdgeInsets()
-    @Published var transitionFrame: NSRect?
+    @Published var value = DotistEdgeInsets() { didSet { onChange?() } }
+    @Published var transitionFrame: NSRect? { didSet { onChange?() } }
+    /// Direct synchronous callback invoked inside CADisplayLink ticks so glass & mask
+    /// geometry updates commit in the same VSync transaction without an async runloop hop.
+    var onChange: (@MainActor () -> Void)?
 }
 
 /// All task panels share one motion implementation, with independent window state.

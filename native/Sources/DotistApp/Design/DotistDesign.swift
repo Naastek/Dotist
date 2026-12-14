@@ -170,8 +170,7 @@ enum DotistDesign {
         let preferences = preferences ?? fontPreferences
         let region = ["zh-HK", "zh-Hant-HK"].contains(where: { language.hasPrefix($0) }) ? "HK" : ["zh-TW", "zh-Hant"].contains(where: { language.hasPrefix($0) }) ? "TC" : "SC"
         let key = "\(preferences.cacheKey)|\(size)|\(weight.rawValue)|\(serif)|\(region)" as NSString
-        let localSelection = localFontFamilies(serif ? preferences.serifLatin : preferences.sansLatin) != nil
-        if !localSelection, let cached = fonts.object(forKey: key) { return cached }
+        if let cached = fonts.object(forKey: key) { return cached }
         let latin = serif ? preferences.serifLatin : preferences.sansLatin
         let source = serif ? "Source Serif 4" : "Source Sans 3"
         let primary = serif ? "Newsreader" : "Atkinson Hyperlegible Next"
@@ -477,6 +476,8 @@ final class DotistTabBarView: FlippedView {
     private var itemSpacing: CGFloat { style == .glassSlider ? 2 : 14 }
     private var itemFontSize: CGFloat { style == .glassSlider ? 13.5 : 12.5 }
 
+    private var isUpdatingSelection = false
+
     private func updateSelectionState(animated: Bool = false) {
         for (index, button) in buttons.enumerated() where options.indices.contains(index) {
             let (id, title) = options[index]
@@ -500,7 +501,9 @@ final class DotistTabBarView: FlippedView {
         }
         needsLayout = true
         invalidateIntrinsicContentSize()
+        isUpdatingSelection = true
         layout()
+        isUpdatingSelection = false
         updateSlider(animated: animated && hasPositionedIndicator)
     }
 
@@ -527,7 +530,9 @@ final class DotistTabBarView: FlippedView {
                 trackLayer.isHidden = true
             }
         }
-        updateSlider(animated: false)
+        if !isUpdatingSelection {
+            updateSlider(animated: false)
+        }
         if !buttons.isEmpty { hasPositionedIndicator = true }
     }
 

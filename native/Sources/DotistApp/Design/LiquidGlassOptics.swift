@@ -426,7 +426,8 @@ enum LiquidGlassOpticsRenderer {
 
         let pxW = max(1, Int((wPt * s).rounded()))
         let pxH = max(1, Int((hPt * s).rounded()))
-        let bytesPerRow = pxW * 4
+        // 16-bit premultiplied Gray+Alpha (2 bytes/px, half the memory of RGBA) supported natively by CALayer.mask.
+        let bytesPerRow = pxW * 2
         var buffer = [UInt8](repeating: 0, count: pxH * bytesPerRow)
 
         let sdf = ContinuousRoundedRectSDF(width: Double(wPt), height: Double(hPt), cornerRadius: Double(rPt))
@@ -458,20 +459,17 @@ enum LiquidGlassOpticsRenderer {
                         alpha = UInt8((a * 255.0 + 0.5).rounded(.down))
                     }
                 }
-                let idx = rowBase + px * 4
+                let idx = rowBase + px * 2
                 buffer[idx] = alpha
                 buffer[idx + 1] = alpha
-                buffer[idx + 2] = alpha
-                buffer[idx + 3] = alpha
             }
         }
 
-        guard let space = CGColorSpace(name: CGColorSpace.sRGB),
-              let provider = CGDataProvider(data: Data(buffer) as CFData),
+        guard let provider = CGDataProvider(data: Data(buffer) as CFData),
               let image = CGImage(
-                width: pxW, height: pxH, bitsPerComponent: 8, bitsPerPixel: 32,
-                bytesPerRow: bytesPerRow, space: space,
-                bitmapInfo: CGBitmapInfo(rawValue: CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue),
+                width: pxW, height: pxH, bitsPerComponent: 8, bitsPerPixel: 16,
+                bytesPerRow: bytesPerRow, space: CGColorSpaceCreateDeviceGray(),
+                bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
                 provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent
               ) else { return nil }
 
@@ -530,7 +528,26 @@ final class PhysicalLiquidGlassRimView: NSView {
         updateRim()
     }
 
+    private var isBatchUpdating = false
+
+    func configure(cornerRadius: CGFloat, compact: Bool, isDark: Bool, transitioning: Bool) {
+        let changed = self.cornerRadius != cornerRadius
+            || self.compact != compact
+            || self.isDark != isDark
+            || self.transitioning != transitioning
+        isBatchUpdating = true
+        self.cornerRadius = cornerRadius
+        self.compact = compact
+        self.isDark = isDark
+        self.transitioning = transitioning
+        isBatchUpdating = false
+        if changed || imageLayer.contents == nil {
+            updateRim()
+        }
+    }
+
     func updateRim() {
+        guard !isBatchUpdating, !isHidden else { return }
         let size = bounds.size
         guard size.width > 1, size.height > 1 else {
             DotistMotion.disableActions {

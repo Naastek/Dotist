@@ -375,21 +375,25 @@ final class TaskRowCellView: NSTableCellView {
 
         if showActions {
             actionsContainer.isHidden = false
+            updateTitleFadeMask(actionsVisible: true)
             DotistMotion.animate(duration: 0.15, timing: .easeOut) {
                 self.actionsContainer.animator().alphaValue = 1
             }
         } else {
-            if DotistMotion.shouldReduceMotion || window?.isVisible != true {
+            if DotistMotion.shouldReduceMotion || window?.isVisible != true || actionsContainer.isHidden {
                 DotistMotion.disableActions {
                     actionsContainer.alphaValue = 0
                     actionsContainer.isHidden = true
                 }
+                updateTitleFadeMask(actionsVisible: false)
             } else {
+                // Keep trailing fade mask attached while actions fade out so title text never pops behind buttons.
                 DotistMotion.animate(duration: 0.15, timing: .easeOut, changes: {
                     self.actionsContainer.animator().alphaValue = 0
                 }, completion: { [weak self] in
                     guard let self, self.actionsContainer.alphaValue < 0.01 else { return }
                     self.actionsContainer.isHidden = true
+                    self.updateTitleFadeMask(actionsVisible: false)
                 })
             }
         }
@@ -397,7 +401,6 @@ final class TaskRowCellView: NSTableCellView {
         titleLabel.textColor = task.completed ? DotistDesign.faint : focused ? DotistDesign.accent : DotistDesign.ink
         titleLabel.weight = selected ? .medium : .regular
         checkmark.emphasized = selected || focused || panel.drag?.target?.parentID == task.id
-        updateTitleFadeMask(actionsVisible: showActions)
     }
 
     private func updateTitleFadeMask(actionsVisible: Bool) {
@@ -535,11 +538,11 @@ final class TaskRowCellView: NSTableCellView {
     }
 
     override func mouseDragged(with event: NSEvent) {
-        panel?.handleRowPointerDragged(windowPoint: event.locationInWindow)
+        panel?.handleRowPointerDragged(windowPoint: event.locationInWindow, eventTimestamp: event.timestamp)
     }
 
     override func mouseUp(with event: NSEvent) {
-        panel?.handleRowPointerUp(windowPoint: event.locationInWindow)
+        panel?.handleRowPointerUp(windowPoint: event.locationInWindow, eventTimestamp: event.timestamp)
     }
 
     override func rightMouseDown(with event: NSEvent) {
@@ -596,6 +599,7 @@ final class GroupHeaderCellView: NSTableCellView {
     private var afterTaskID: String?
     private var topInset: CGFloat = 0
     private var isVisibleHeader = true
+    private var isEmptyGroup = false
 
     private var headerView: GroupCollapseHeaderView?
     private let addButton = DotistPlainButton()
@@ -618,6 +622,7 @@ final class GroupHeaderCellView: NSTableCellView {
     override func prepareForReuse() {
         super.prepareForReuse()
         hovered = false
+        isEmptyGroup = false
         group = nil
         region = ""
         afterTaskID = nil
@@ -633,6 +638,7 @@ final class GroupHeaderCellView: NSTableCellView {
         self.afterTaskID = afterTaskID
         self.topInset = topInset
         self.isVisibleHeader = visible
+        self.isEmptyGroup = empty
 
         guard visible else {
             headerView?.isHidden = true
@@ -703,7 +709,7 @@ final class GroupHeaderCellView: NSTableCellView {
         if let panel, let group {
             panel.hoveredGroupID = region
             let collapsed = panel.state.collapsedGroups.contains(group.id)
-            headerView?.configure(title: group.name, language: panel.model.language, collapsed: collapsed, hovered: true, empty: false)
+            headerView?.configure(title: group.name, language: panel.model.language, collapsed: collapsed, hovered: true, empty: isEmptyGroup)
         }
         updateHoverAlpha()
     }
@@ -713,7 +719,7 @@ final class GroupHeaderCellView: NSTableCellView {
         if let panel, let group {
             if panel.hoveredGroupID == region { panel.hoveredGroupID = nil }
             let collapsed = panel.state.collapsedGroups.contains(group.id)
-            headerView?.configure(title: group.name, language: panel.model.language, collapsed: collapsed, hovered: false, empty: false)
+            headerView?.configure(title: group.name, language: panel.model.language, collapsed: collapsed, hovered: false, empty: isEmptyGroup)
         }
         updateHoverAlpha()
     }

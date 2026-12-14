@@ -29,6 +29,7 @@ final class TaskContentTransitionOpacity: ObservableObject {
 }
 
 /// Pure AppKit viewport snapshot crossfade overlay during filter/group switches.
+/// Composites the captured snapshot directly on a GPU CALayer at up to 120Hz via CADisplayLink.
 final class TaskContentTransitionView: NSView {
     static let duration: TimeInterval = 0.18
     #if DEBUG
@@ -37,8 +38,11 @@ final class TaskContentTransitionView: NSView {
     private weak var state: TaskPanelState?
     private var subscriptions: Set<AnyCancellable> = []
     private var selection: TaskContentSelection?
-    private var snapshot: NSImage?
+    private var snapshotImage: CGImage?
     private var timer: Timer?
+    private var displayLink: CADisplayLink?
+    private var linkTarget: TransitionDisplayTarget?
+    private var animationBegan: TimeInterval = 0
     private var pending = false
     private var generation = UUID()
     private var disabled = false
@@ -47,6 +51,15 @@ final class TaskContentTransitionView: NSView {
     override var isFlipped: Bool { true }
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
     override func isAccessibilityElement() -> Bool { false }
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layer?.contentsGravity = .resize
+        layer?.opacity = 0
+    }
+
+    required init?(coder: NSCoder) { nil }
 
     func update(state: TaskPanelState, selection next: TaskContentSelection, disabled: Bool) {
         self.disabled = disabled
@@ -87,7 +100,7 @@ final class TaskContentTransitionView: NSView {
         guard let root = captureRoot else { return }
         guard !pending else { return }
         let rect = convert(bounds, to: root)
-        guard let layer = root.layer else { return }
+        guard let rootLayer = root.layer else { return }
         let scale = window?.backingScaleFactor ?? 2
         guard let context = CGContext(
             data: nil,
@@ -100,19 +113,23 @@ final class TaskContentTransitionView: NSView {
         ) else { return }
         context.scaleBy(x: scale, y: scale)
         context.translateBy(x: -rect.minX, y: -rect.minY)
-        (layer.presentation() ?? layer).render(in: context)
+        (rootLayer.presentation() ?? rootLayer).render(in: context)
         guard let pixels = context.makeImage() else { return }
-        let image = NSImage(cgImage: pixels, size: bounds.size)
-        timer?.invalidate(); timer = nil
-        snapshot = image
+        stopClock()
+        snapshotImage = pixels
         opacity?.hasSnapshot = true
         outgoingOpacity = 1
         pending = true
-        needsDisplay = true
+        wantsLayer = true
+        DotistMotion.disableActions {
+            layer?.contentsScale = scale
+            layer?.contents = pixels
+            layer?.opacity = 1
+        }
         generation = UUID()
         let request = generation
         DispatchQueue.main.async { [weak self] in
-            guard let self, self.generation == request, self.snapshot != nil else { return }
+            guard let self, self.generation == request, self.snapshotImage != nil else { return }
             if self.disabled || LayoutMotionInputs.shouldReduceMotion(false) { self.stop() }
             else {
                 self.opacity?.set(Double(1 - self.outgoingOpacity))
@@ -121,40 +138,95 @@ final class TaskContentTransitionView: NSView {
         }
     }
 
-    private func begin() {
-        pending = false
-        let began = LayoutMotionInputs.now
+    private func stopClock() {
         timer?.invalidate()
-        let clock = Timer(timeInterval: 1 / 60, repeats: true) { [weak self] timer in
-            MainActor.assumeIsolated {
-                guard let self else { timer.invalidate(); return }
-                let t = min(1, max(0, (LayoutMotionInputs.now - began) / Self.duration))
-                if t >= 1 || LayoutMotionInputs.shouldReduceMotion(false) { self.stop(); return }
-                self.outgoingOpacity = 1 - t * t * (3 - 2 * t)
-                self.opacity?.set(Double(1 - self.outgoingOpacity))
-                self.needsDisplay = true
-            }
-        }
-        timer = clock
-        #if DEBUG
-        if let installTimer = Self.installTimer { installTimer(clock); return }
-        #endif
-        RunLoop.main.add(clock, forMode: .common)
+        timer = nil
+        displayLink?.invalidate()
+        displayLink = nil
+        linkTarget = nil
     }
 
-    override func draw(_ dirtyRect: NSRect) {
-        snapshot?.draw(in: bounds, from: .zero, operation: .sourceOver,
-                       fraction: outgoingOpacity, respectFlipped: true, hints: nil)
+    private func begin() {
+        pending = false
+        animationBegan = LayoutMotionInputs.now
+        stopClock()
+
+        #if DEBUG
+        if let installTimer = Self.installTimer {
+            let clock = Timer(timeInterval: 1 / 60, repeats: true) { [weak self] timer in
+                MainActor.assumeIsolated {
+                    guard let self else { timer.invalidate(); return }
+                    self.step()
+                }
+            }
+            timer = clock
+            installTimer(clock)
+            return
+        }
+        #endif
+
+        if let window, window.isVisible {
+            let target = TransitionDisplayTarget(view: self)
+            let link = window.displayLink(target: target, selector: #selector(TransitionDisplayTarget.tick(_:)))
+            link.add(to: .main, forMode: .common)
+            linkTarget = target
+            displayLink = link
+        } else {
+            let clock = Timer(timeInterval: 1 / 60, repeats: true) { [weak self] timer in
+                MainActor.assumeIsolated {
+                    guard let self else { timer.invalidate(); return }
+                    self.step()
+                }
+            }
+            timer = clock
+            RunLoop.main.add(clock, forMode: .common)
+        }
+    }
+
+    fileprivate func step() {
+        let t = min(1, max(0, (LayoutMotionInputs.now - animationBegan) / Self.duration))
+        if t >= 1 || LayoutMotionInputs.shouldReduceMotion(false) {
+            stop()
+            return
+        }
+        outgoingOpacity = 1 - t * t * (3 - 2 * t)
+        DotistMotion.disableActions {
+            layer?.opacity = Float(outgoingOpacity)
+        }
+        opacity?.set(Double(1 - outgoingOpacity))
     }
 
     func stop(publishOpacity: Bool = true) {
         generation = UUID()
-        timer?.invalidate(); timer = nil
-        snapshot = nil; pending = false; outgoingOpacity = 0
+        stopClock()
+        snapshotImage = nil
+        pending = false
+        outgoingOpacity = 0
+        DotistMotion.disableActions {
+            layer?.contents = nil
+            layer?.opacity = 0
+        }
         opacity?.hasSnapshot = false
         if publishOpacity { opacity?.set(1) }
-        needsDisplay = true
     }
 
-    deinit { timer?.invalidate() }
+    isolated deinit { stopClock() }
+}
+
+private final class TransitionDisplayTarget: NSObject {
+    weak var view: TaskContentTransitionView?
+
+    init(view: TaskContentTransitionView) {
+        self.view = view
+    }
+
+    @objc func tick(_ link: CADisplayLink) {
+        MainActor.assumeIsolated {
+            guard let view else {
+                link.invalidate()
+                return
+            }
+            view.step()
+        }
+    }
 }

@@ -33,8 +33,8 @@ final class SettingsWindowView: FlippedView {
     private let lifetimeView: SettingsWindowLifetimeView
 
     // Sidebar controls
-    private let searchGlassHost = NSView()
-    private let searchGlass = NSGlassEffectView()
+    private let searchGlass = TransientGlassView()
+    private let searchGlassContent = FlippedView()
     private let searchRow: SearchRowView
     private let clearSearchButton = DotistPlainButton()
     private let sidebarScrollView = NSScrollView()
@@ -47,6 +47,9 @@ final class SettingsWindowView: FlippedView {
     private var mcpSelectedClient = "codex"
     private var shortcutRecordingActive = false
     private var pendingSyncAfterRecording = false
+    private var isDraggingSlider = false
+    private var pendingSyncAfterSliderDrag = false
+    private var needsSyncWhenVisible = false
     private var pendingSyncScheduled = false
 
     init(
@@ -94,11 +97,12 @@ final class SettingsWindowView: FlippedView {
         addSubview(sidebarBackdrop)
         addSubview(sidebarView)
 
-        searchGlassHost.wantsLayer = true
-        searchGlass.style = .regular
         searchGlass.cornerRadius = 17
-        searchGlassHost.addSubview(searchGlass)
-        sidebarView.addSubview(searchGlassHost)
+        searchGlass.interactive = true
+        searchGlass.showsSpecularRim = false
+        searchGlass.clearStyle = false
+        searchGlass.embeddedContentView = searchGlassContent
+        sidebarView.addSubview(searchGlass)
 
         searchRow.setAccessibilityLabel(model.text("搜索设置"))
         searchRow.toolTip = model.text("搜索设置")
@@ -109,7 +113,7 @@ final class SettingsWindowView: FlippedView {
             self.clearSearchButton.isHidden = text.isEmpty
             self.rebuildSidebarList()
         }
-        sidebarView.addSubview(searchRow)
+        searchGlassContent.addSubview(searchRow)
 
         clearSearchButton.onAction = { [weak self] in
             guard let self else { return }
@@ -125,7 +129,7 @@ final class SettingsWindowView: FlippedView {
         clearSym.frame = CGRect(x: 4, y: 5, width: 10, height: 12)
         clearSearchButton.addSubview(clearSym)
         clearSearchButton.isHidden = true
-        sidebarView.addSubview(clearSearchButton)
+        searchGlassContent.addSubview(clearSearchButton)
 
         sidebarScrollView.documentView = sidebarListDoc
         sidebarScrollView.drawsBackground = false
@@ -229,7 +233,7 @@ final class SettingsWindowView: FlippedView {
 
     required init?(coder: NSCoder) { nil }
 
-    deinit {
+    isolated deinit {
         if let workspaceObserver { NSWorkspace.shared.notificationCenter.removeObserver(workspaceObserver) }
     }
 
@@ -283,11 +287,12 @@ final class SettingsWindowView: FlippedView {
 
         let searchY: CGFloat = 46
         let searchFrame = CGRect(x: 14, y: searchY, width: sidebarW - 28, height: 34)
-        searchGlassHost.frame = searchFrame
-        searchGlass.frame = searchGlassHost.bounds
+        searchGlass.frame = searchFrame
+        searchGlass.updateAppearance()
+        searchGlassContent.frame = searchGlass.bounds
         let clearW: CGFloat = query.isEmpty ? 0 : 22
-        searchRow.frame = CGRect(x: searchFrame.minX + 12, y: searchY, width: searchFrame.width - 24 - clearW, height: 34)
-        clearSearchButton.frame = CGRect(x: searchFrame.maxX - 10 - 18, y: searchY + 6, width: 18, height: 22)
+        searchRow.frame = CGRect(x: 12, y: 0, width: searchFrame.width - 24 - clearW, height: 34)
+        clearSearchButton.frame = CGRect(x: searchFrame.width - 10 - 18, y: 6, width: 18, height: 22)
 
         let listY = searchFrame.maxY + 12
         sidebarScrollView.frame = CGRect(x: 0, y: listY, width: sidebarW, height: max(0, bodyH - listY))
@@ -317,17 +322,40 @@ final class SettingsWindowView: FlippedView {
     }
 
     private func scheduleSyncAll() {
+        if window != nil && window?.isVisible == false {
+            needsSyncWhenVisible = true
+            return
+        }
+        if isDraggingSlider {
+            pendingSyncAfterSliderDrag = true
+            return
+        }
         guard !pendingSyncScheduled else { return }
         pendingSyncScheduled = true
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             self.pendingSyncScheduled = false
+            if self.window != nil && self.window?.isVisible == false {
+                self.needsSyncWhenVisible = true
+                return
+            }
             if self.shortcutRecordingActive {
                 self.pendingSyncAfterRecording = true
                 return
             }
+            if self.isDraggingSlider {
+                self.pendingSyncAfterSliderDrag = true
+                return
+            }
+            self.needsSyncWhenVisible = false
             self.syncAll()
         }
+    }
+
+    func syncIfNeeded() {
+        guard needsSyncWhenVisible else { return }
+        needsSyncWhenVisible = false
+        syncAll()
     }
 
     private func syncAll() {
@@ -1029,9 +1057,15 @@ final class SettingsWindowView: FlippedView {
         valLabel.alignment = .right
         valLabel.frame = CGRect(x: 0, y: 0, width: 56, height: 20)
 
-        let slider = CallbackSlider(value: value, range: range) { [weak self] newValue in
-            valLabel.stringValue = "\(Int(newValue))\(unit == "秒" ? (self?.model.text(" 秒") ?? " 秒") : unit)"
-            self?.update { change(&$0, newValue) }
+        let slider = CallbackSlider(value: value, range: range) { [weak self] newValue, isFinal in
+            guard let self else { return }
+            valLabel.stringValue = "\(Int(newValue))\(unit == "秒" ? self.model.text(" 秒") : unit)"
+            self.isDraggingSlider = !isFinal
+            self.update { change(&$0, newValue) }
+            if isFinal && self.pendingSyncAfterSliderDrag {
+                self.pendingSyncAfterSliderDrag = false
+                self.scheduleSyncAll()
+            }
         }
         slider.controlSize = .small
         slider.frame = CGRect(x: 0, y: 0, width: 110, height: 20)
@@ -1842,8 +1876,8 @@ private final class CallbackSwitch: NSSwitch {
 }
 
 private final class CallbackSlider: NSSlider {
-    private let onChange: (Double) -> Void
-    init(value: Double, range: ClosedRange<Double>, onChange: @escaping (Double) -> Void) {
+    private let onChange: (Double, Bool) -> Void
+    init(value: Double, range: ClosedRange<Double>, onChange: @escaping (Double, Bool) -> Void) {
         self.onChange = onChange
         super.init(frame: .zero)
         minValue = range.lowerBound
@@ -1854,7 +1888,11 @@ private final class CallbackSlider: NSSlider {
         action = #selector(slid)
     }
     required init?(coder: NSCoder) { nil }
-    @objc private func slid() { onChange(doubleValue) }
+    @objc private func slid() {
+        let eventType = NSApp.currentEvent?.type
+        let isDragging = eventType == .leftMouseDown || eventType == .leftMouseDragged
+        onChange(doubleValue, !isDragging)
+    }
 }
 
 private final class CallbackPopUpButton: NSPopUpButton {

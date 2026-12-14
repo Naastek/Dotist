@@ -251,6 +251,9 @@ extension MainPanelView: NSTextFieldDelegate {
     }
 
     func updateComposerCue() {
+        let key = "\(composerCueVisible)|\(composerFocused)|\(effectiveAppearance.name.rawValue)"
+        guard key != lastComposerCueKey else { return }
+        lastComposerCueKey = key
         let color: NSColor
         if composerCueVisible {
             color = DotistDesign.accent.withAlphaComponent(0.55)
@@ -405,12 +408,8 @@ extension MainPanelView: NSTextFieldDelegate {
         for sub in tagSuggestionsPopup.subviews where sub !== tagSuggestionsGlass {
             sub.removeFromSuperview()
         }
-        let h = CGFloat(suggestions.count * 28)
-        let inputOrigin = convert(composerField.alignmentRect(forFrame: composerField.frame), from: composerGlassHost)
-        let popupFrame = CGRect(x: inputOrigin.minX, y: composerAreaView.frame.minY - h - 6, width: max(140, inputOrigin.width), height: h)
-        tagSuggestionsPopup.frame = popupFrame
-        tagSuggestionsGlass.frame = tagSuggestionsPopup.bounds
-        tagSuggestionsGlass.updateAppearance()
+        positionTagSuggestionsPopup(rowCount: suggestions.count)
+        let popupWidth = tagSuggestionsPopup.bounds.width
 
         for (index, tag) in suggestions.enumerated() {
             let btn = DotistPlainButton()
@@ -422,15 +421,32 @@ extension MainPanelView: NSTextFieldDelegate {
                 language: model.language,
                 color: index == selectedSuggestion ? DotistDesign.ink : DotistDesign.muted
             )
-            lbl.frame = CGRect(x: 8, y: 0, width: max(0, popupFrame.width - 16), height: 28)
+            lbl.frame = CGRect(x: 8, y: 0, width: max(0, popupWidth - 16), height: 28)
             btn.addSubview(lbl)
-            btn.frame = CGRect(x: 0, y: CGFloat(index * 28), width: popupFrame.width, height: 28)
+            btn.frame = CGRect(x: 0, y: CGFloat(index * 28), width: popupWidth, height: 28)
             btn.onAction = { [weak self] in
                 guard let self else { return }
                 self.selectedSuggestion = index
                 _ = self.chooseSuggestion(force: true)
             }
             tagSuggestionsPopup.addSubview(btn)
+        }
+    }
+
+    func positionTagSuggestionsPopup(rowCount: Int? = nil) {
+        let count = rowCount ?? tagSuggestionsPopup.subviews.filter({ $0 !== tagSuggestionsGlass }).count
+        guard count > 0 else { return }
+        let h = CGFloat(count * 28)
+        let inputOrigin = convert(composerField.alignmentRect(forFrame: composerField.frame), from: composerGlassHost)
+        let popupFrame = CGRect(x: inputOrigin.minX, y: composerAreaView.frame.minY - h - 6, width: max(140, inputOrigin.width), height: h)
+        tagSuggestionsPopup.frame = popupFrame
+        tagSuggestionsGlass.frame = tagSuggestionsPopup.bounds
+        tagSuggestionsGlass.updateAppearance()
+        for sub in tagSuggestionsPopup.subviews where sub !== tagSuggestionsGlass {
+            sub.frame.size.width = popupFrame.width
+            if let lbl = sub.subviews.first {
+                lbl.frame.size.width = max(0, popupFrame.width - 16)
+            }
         }
     }
 
@@ -526,7 +542,7 @@ extension MainPanelView: NSTextFieldDelegate {
             toastContentHost.frame = toastGlass.bounds
         }
         if !tagSuggestionsPopup.isHidden {
-            updateTagSuggestionsPopup()
+            positionTagSuggestionsPopup()
         }
     }
 

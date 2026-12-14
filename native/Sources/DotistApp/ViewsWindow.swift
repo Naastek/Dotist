@@ -37,7 +37,9 @@ final class ViewsWindowView: FlippedView {
     private var cancellables: Set<AnyCancellable> = []
     private var pendingSyncScheduled = false
     private var pendingRebuildAfterDrag = false
+    private var needsSyncWhenVisible = false
     private var hasInitializedScroll = false
+    private var dateFormatters: [String: DateFormatter] = [:]
 
     private var calendar: Calendar {
         var value = Calendar(identifier: .gregorian)
@@ -83,6 +85,7 @@ final class ViewsWindowView: FlippedView {
         modeTabBar.onSelect = { [weak self] mode in
             guard let self, self.viewMode != mode else { return }
             self.viewMode = mode
+            self.needsLayout = true
             self.rebuildContent(animated: true)
         }
         modeTabGlass.cornerRadius = 17
@@ -123,17 +126,32 @@ final class ViewsWindowView: FlippedView {
     }
 
     private func scheduleModelSync() {
+        if window != nil && window?.isVisible == false {
+            needsSyncWhenVisible = true
+            return
+        }
         guard !pendingSyncScheduled else { return }
         pendingSyncScheduled = true
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             self.pendingSyncScheduled = false
+            if self.window != nil && self.window?.isVisible == false {
+                self.needsSyncWhenVisible = true
+                return
+            }
             if self.model.dragId != nil {
                 self.pendingRebuildAfterDrag = true
                 return
             }
+            self.needsSyncWhenVisible = false
             self.syncFromModel()
         }
+    }
+
+    func syncIfNeeded() {
+        guard needsSyncWhenVisible else { return }
+        needsSyncWhenVisible = false
+        syncFromModel()
     }
 
     required init?(coder: NSCoder) { nil }
@@ -271,10 +289,19 @@ final class ViewsWindowView: FlippedView {
     }
 
     private func dateText(_ date: Date, format: String) -> String {
-        let formatter = DateFormatter()
-        formatter.calendar = calendar
-        formatter.locale = Locale(identifier: model.language)
-        formatter.setLocalizedDateFormatFromTemplate(format)
+        let cal = calendar
+        let key = "\(model.language)|\(cal.firstWeekday)|\(format)"
+        let formatter: DateFormatter
+        if let cached = dateFormatters[key] {
+            formatter = cached
+        } else {
+            let created = DateFormatter()
+            created.calendar = cal
+            created.locale = Locale(identifier: model.language)
+            created.setLocalizedDateFormatFromTemplate(format)
+            dateFormatters[key] = created
+            formatter = created
+        }
         return formatter.string(from: date)
     }
 
@@ -602,10 +629,28 @@ final class ViewsWindowView: FlippedView {
         }
 
         let headerH: CGFloat = 30
+        var tasksByDate: [String: [DotistTask]] = [:]
+        for task in model.tasks {
+            if let due = task.dueDate {
+                tasksByDate[due, default: []].append(task)
+            }
+        }
+        let todayKey = Date().dotistDay
+        let selectedKey = selectedDate.dotistDay
         for week in 0..<6 {
             for weekday in 0..<7 {
                 let date = day(start, week * 7 + weekday)
-                let cell = buildCalendarCell(date, width: colW, height: cellH)
+                let dateKey = date.dotistDay
+                let dayTasks = tasksByDate[dateKey] ?? []
+                let cell = buildCalendarCell(
+                    date,
+                    dateKey: dateKey,
+                    dayTasks: dayTasks,
+                    todayKey: todayKey,
+                    selectedKey: selectedKey,
+                    width: colW,
+                    height: cellH
+                )
                 cell.frame = CGRect(x: CGFloat(weekday) * colW, y: headerH + CGFloat(week) * cellH, width: colW, height: cellH)
                 grid.addSubview(cell)
             }
@@ -615,11 +660,18 @@ final class ViewsWindowView: FlippedView {
         return grid
     }
 
-    private func buildCalendarCell(_ date: Date, width: CGFloat, height: CGFloat) -> CalendarDropZoneView {
-        let dateKey = date.dotistDay
-        let items = model.ordered(model.tasks.filter { $0.dueDate == dateKey })
-        let isToday = dateKey == Date().dotistDay
-        let isSelected = dateKey == selectedDate.dotistDay
+    private func buildCalendarCell(
+        _ date: Date,
+        dateKey: String,
+        dayTasks: [DotistTask],
+        todayKey: String,
+        selectedKey: String,
+        width: CGFloat,
+        height: CGFloat
+    ) -> CalendarDropZoneView {
+        let items = dayTasks.isEmpty ? [] : model.ordered(dayTasks)
+        let isToday = dateKey == todayKey
+        let isSelected = dateKey == selectedKey
         let inMonth = calendar.isDate(date, equalTo: visibleMonth, toGranularity: .month)
 
         let cell = CalendarDropZoneView(model: model, dateKey: dateKey, showTrailingRule: false, showTopRule: true, isSelected: isSelected)
@@ -675,7 +727,7 @@ final class ViewsWindowView: FlippedView {
                 sym.frame = CGRect(x: rx, y: 2, width: 11, height: 12)
                 row.addSubview(sym)
                 rx += 14
-            } else if task.dueDate.map({ $0 < Date().dotistDay }) == true {
+            } else if task.dueDate.map({ $0 < todayKey }) == true {
                 let sym = OpticalSymbolView()
                 sym.configure(name: "exclamationmark.triangle", size: 9, weight: .regular, color: rowColor)
                 sym.frame = CGRect(x: rx, y: 2, width: 11, height: 12)

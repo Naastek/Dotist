@@ -75,17 +75,28 @@ extension MainPanelView {
     }
 
     func rebuildToolbarControls() {
+        let items = sortableToolbarItems
+        let hasClose = !primary && close != nil
+        let key = items.map(\.rawValue).joined(separator: ",") + "|close:\(hasClose)"
+        if key == lastToolbarKey && !toolbarItemViews.isEmpty {
+            updateToolbarButtonStates()
+            updateToolbarVisibility(animated: false)
+            layoutToolbar()
+            return
+        }
+        lastToolbarKey = key
+
         for (_, view) in toolbarItemViews { view.removeFromSuperview() }
         toolbarItemViews.removeAll()
         closePanelButton?.removeFromSuperview()
         closePanelButton = nil
 
-        for item in sortableToolbarItems {
+        for item in items {
             let btn = makeToolbarControl(item)
             headerContainer.addSubview(btn)
             toolbarItemViews[item] = btn
         }
-        if !primary, let close {
+        if hasClose, let close {
             let btn = ToolbarIconButton(item: nil, symbol: "xmark", label: model.text("关闭面板"), isCollapse: false)
             btn.onAction = close
             headerContainer.addSubview(btn)
@@ -463,8 +474,16 @@ extension MainPanelView {
     }
 
     func rebuildTagBar() {
-        tagBarView.subviews.forEach { $0.removeFromSuperview() }
         let tags = model.tagCounts.filter { $0.open > 0 }
+        let key = tags.map { "\($0.tag):\($0.open)" }.joined(separator: ",")
+            + "|active:\(state.activeTag ?? "")|lang:\(model.language)|font:\(DotistDesign.fontCacheKey)"
+        if key == lastTagBarKey {
+            if !tags.isEmpty { layoutTagBar() }
+            return
+        }
+        lastTagBarKey = key
+
+        tagBarView.subviews.forEach { $0.removeFromSuperview() }
         guard !tags.isEmpty else { return }
 
         for tag in tags {

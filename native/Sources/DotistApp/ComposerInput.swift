@@ -150,6 +150,7 @@ private final class ComposerInkCanvas: NSView {
 
 /// AppKit owns the resting label, placeholder and active field editor.
 final class ComposerTextFieldCell: NSTextFieldCell, NSLayoutManagerDelegate {
+    fileprivate static let metricLayoutManager = NSLayoutManager()
     private let composerEditor = ComposerFieldEditor()
     var opticalSample = "中文任务"
     private var measurementKey = ""
@@ -172,7 +173,7 @@ final class ComposerTextFieldCell: NSTextFieldCell, NSLayoutManagerDelegate {
             measurementKey = key
             appearance.performAsCurrentDrawingAppearance {
                 let width = min(2048, max(8, ceil((opticalSample as NSString).size(withAttributes: [.font: font]).width) + 8))
-                let height = NSLayoutManager().defaultLineHeight(for: font)
+                let height = Self.metricLayoutManager.defaultLineHeight(for: font)
                 let canvas = ComposerInkCanvas(frame: CGRect(x: 0, y: 0, width: width, height: height + 16))
                 let dark = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
                 canvas.background = dark ? .black : .white
@@ -206,7 +207,7 @@ final class ComposerTextFieldCell: NSTextFieldCell, NSLayoutManagerDelegate {
                         }
                     }
                     guard last >= first else { return nil }
-                    return NSLayoutManager().defaultBaselineOffset(for: font) - CGFloat(first + last + 1) / (2 * rasterScale)
+                    return Self.metricLayoutManager.defaultBaselineOffset(for: font) - CGFloat(first + last + 1) / (2 * rasterScale)
                 }
                 let fallback = TextLineGeometry(font: font, in: .zero, sample: opticalSample).baseline
                 let fine = offset(at: max(2, scale)) ?? fallback
@@ -215,18 +216,20 @@ final class ComposerTextFieldCell: NSTextFieldCell, NSLayoutManagerDelegate {
             }
         }
         let baseline = ((rect.midY + inkOffset) * scale).rounded() / scale
-        let nativeBaseline = NSLayoutManager().defaultBaselineOffset(for: font)
+        let nativeBaseline = Self.metricLayoutManager.defaultBaselineOffset(for: font)
         return (CGRect(x: rect.minX, y: baseline - nativeBaseline, width: rect.width,
-                       height: NSLayoutManager().defaultLineHeight(for: font)), baseline)
+                       height: Self.metricLayoutManager.defaultLineHeight(for: font)), baseline)
     }
 
-    func layoutManager(_ layoutManager: NSLayoutManager, shouldSetLineFragmentRect lineFragmentRect: UnsafeMutablePointer<NSRect>, lineFragmentUsedRect: UnsafeMutablePointer<NSRect>, baselineOffset: UnsafeMutablePointer<CGFloat>, in textContainer: NSTextContainer, forGlyphRange glyphRange: NSRange) -> Bool {
-        guard let font else { return false }
-        let height = layoutManager.defaultLineHeight(for: font)
-        lineFragmentRect.pointee.size.height = height
-        lineFragmentUsedRect.pointee.size.height = height
-        baselineOffset.pointee = layoutManager.defaultBaselineOffset(for: font)
-        return true
+    nonisolated func layoutManager(_ layoutManager: NSLayoutManager, shouldSetLineFragmentRect lineFragmentRect: UnsafeMutablePointer<NSRect>, lineFragmentUsedRect: UnsafeMutablePointer<NSRect>, baselineOffset: UnsafeMutablePointer<CGFloat>, in textContainer: NSTextContainer, forGlyphRange glyphRange: NSRange) -> Bool {
+        MainActor.assumeIsolated {
+            guard let font else { return false }
+            let height = layoutManager.defaultLineHeight(for: font)
+            lineFragmentRect.pointee.size.height = height
+            lineFragmentUsedRect.pointee.size.height = height
+            baselineOffset.pointee = layoutManager.defaultBaselineOffset(for: font)
+            return true
+        }
     }
 
     override func fieldEditor(for view: NSView) -> NSTextView? {
@@ -343,7 +346,15 @@ final class ComposerTextField: NSTextField {
         if window != nil { requestFocusWhenAttached?() }
     }
     private var referenceFont: NSFont?
-    private var linePadding: CGFloat { ceil(NSLayoutManager().defaultLineHeight(for: font ?? .systemFont(ofSize: ComposerMetrics.fontSize))) }
+    private var cachedLinePadding: (ObjectIdentifier, CGFloat)?
+    private var linePadding: CGFloat {
+        let resolvedFont = font ?? .systemFont(ofSize: ComposerMetrics.fontSize)
+        let id = ObjectIdentifier(resolvedFont)
+        if let cached = cachedLinePadding, cached.0 == id { return cached.1 }
+        let value = ceil(ComposerTextFieldCell.metricLayoutManager.defaultLineHeight(for: resolvedFont))
+        cachedLinePadding = (id, value)
+        return value
+    }
 
     func configure(font: NSFont, reference: String) {
         guard referenceFont != font else { return }

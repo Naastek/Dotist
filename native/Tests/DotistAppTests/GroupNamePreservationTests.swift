@@ -41,9 +41,7 @@ final class GroupNamePreservationTests: XCTestCase {
             for group in groups {
                 let row = try XCTUnwrap(rows.first { $0.id == group.id })
                 XCTAssertEqual(row.name, group.name)
-                let font = DotistDesign.nativeFont(13, weight: .semibold, serif: true, language: model.language)
-                let regular = DotistDesign.nativeFont(13, serif: true, language: model.language)
-                let expectedWidth = max(48, ceil(max((group.name as NSString).size(withAttributes: [.font: font]).width, (group.name as NSString).size(withAttributes: [.font: regular]).width)) + 28)
+                let expectedWidth = SideTabGeometry.expandedWidth(name: group.name, language: model.language)
                 XCTAssertEqual(row.fullWidth, expectedWidth, accuracy: 0.01)
                 XCTAssertEqual(model.groupDisplayName(group.id), group.name)
                 XCTAssertEqual(model.composerGroupDisplayName(group.id), group.name)

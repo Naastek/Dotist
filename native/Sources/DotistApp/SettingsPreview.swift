@@ -361,11 +361,9 @@ final class SettingsSideTabPreviewView: FlippedView, SettingsAutoSizingRow {
             playback.sample()
         }
 
-        deinit {
-            MainActor.assumeIsolated {
-                invalidate()
-                playback.detachClock(owner: owner)
-            }
+        isolated deinit {
+            invalidate()
+            playback.detachClock(owner: owner)
         }
     }
 }

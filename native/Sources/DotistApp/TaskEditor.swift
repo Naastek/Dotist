@@ -126,8 +126,8 @@ final class TaskEditorView: FlippedView, NSTextViewDelegate, NSLayoutManagerDele
         scrollView.frame = bounds
         if abs(textView.frame.width - bounds.width) > 0.5 {
             textView.setFrameSize(NSSize(width: bounds.width, height: max(bounds.height, measuredHeight)))
+            measure()
         }
-        measure()
     }
 
     private func syncSelection() {
@@ -156,7 +156,7 @@ final class TaskEditorView: FlippedView, NSTextViewDelegate, NSLayoutManagerDele
 
     // MARK: - NSLayoutManagerDelegate
 
-    func layoutManager(
+    nonisolated func layoutManager(
         _ layoutManager: NSLayoutManager,
         shouldSetLineFragmentRect lineFragmentRect: UnsafeMutablePointer<NSRect>,
         lineFragmentUsedRect: UnsafeMutablePointer<NSRect>,
@@ -164,11 +164,13 @@ final class TaskEditorView: FlippedView, NSTextViewDelegate, NSLayoutManagerDele
         in textContainer: NSTextContainer,
         forGlyphRange glyphRange: NSRange
     ) -> Bool {
-        let rect = CGRect(x: 0, y: 0, width: lineFragmentRect.pointee.width, height: 20)
-        let scale = textView.window?.backingScaleFactor ?? 1
-        let geometry = TextLineGeometry(font: font, in: rect, sample: textView.opticalSample)
-        baselineOffset.pointee = (geometry.baseline * scale).rounded() / scale
-        return true
+        MainActor.assumeIsolated {
+            let rect = CGRect(x: 0, y: 0, width: lineFragmentRect.pointee.width, height: 20)
+            let scale = textView.window?.backingScaleFactor ?? 1
+            let geometry = TextLineGeometry(font: font, in: rect, sample: textView.opticalSample)
+            baselineOffset.pointee = (geometry.baseline * scale).rounded() / scale
+            return true
+        }
     }
 
     // MARK: - NSTextViewDelegate
@@ -363,11 +365,16 @@ final class TaskTextView: NSTextView {
     }
 
     override func resignFirstResponder() -> Bool {
+        let onBlur = blur
+        let previousWindow = window
         let result = super.resignFirstResponder()
         if result {
-            DispatchQueue.main.async { [weak self] in
-                guard let self, self.window != nil, self.window?.firstResponder !== self else { return }
-                self.blur()
+            DispatchQueue.main.async { [weak self, weak previousWindow] in
+                guard let self else { return }
+                if let previousWindow {
+                    guard self.window === previousWindow, previousWindow.firstResponder !== self else { return }
+                }
+                onBlur()
             }
         }
         return result

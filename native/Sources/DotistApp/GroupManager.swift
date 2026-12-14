@@ -213,6 +213,8 @@ final class GroupManagerView: FlippedView, NSTextFieldDelegate {
     private var addingHovered = false
     private var rowViews: [GroupRowView] = []
     private var activeDrag: ManagerDragState?
+    private var settlingDrag = false
+    private var pendingReloadAfterDrag = false
     private var activePopover: NSPopover?
     private var subscriptions: Set<AnyCancellable> = []
 
@@ -227,9 +229,6 @@ final class GroupManagerView: FlippedView, NSTextFieldDelegate {
         reload()
 
         model.$groups.dropFirst().sink { [weak self] _ in
-            DispatchQueue.main.async { [weak self] in self?.reload() }
-        }.store(in: &subscriptions)
-        model.$tasks.dropFirst().sink { [weak self] _ in
             DispatchQueue.main.async { [weak self] in self?.reload() }
         }.store(in: &subscriptions)
         model.$settings.dropFirst().sink { [weak self] _ in
@@ -313,6 +312,11 @@ final class GroupManagerView: FlippedView, NSTextFieldDelegate {
     }
 
     func reload() {
+        if activeDrag != nil || settlingDrag {
+            pendingReloadAfterDrag = true
+            return
+        }
+        pendingReloadAfterDrag = false
         let lang = model.language
         backBtn.setAccessibilityLabel(model.text("返回任务列表"))
         groupsTitle.title = model.text("分组")
@@ -348,8 +352,7 @@ final class GroupManagerView: FlippedView, NSTextFieldDelegate {
                 model: model
             )
             row.onBeginRename = { [weak self] in
-                self?.renamingID = group.id
-                self?.reload()
+                self?.beginRename(groupID: group.id)
             }
             row.onCommitRename = { [weak self] newName in
                 self?.saveRename(group, newName: newName)
@@ -404,6 +407,19 @@ final class GroupManagerView: FlippedView, NSTextFieldDelegate {
         pop.contentViewController = vc
         pop.show(relativeTo: anchor.bounds, of: anchor, preferredEdge: .maxY)
         activePopover = pop
+    }
+
+    private func beginRename(groupID: String) {
+        if let currentID = renamingID, currentID != groupID,
+           let currentField = renameField,
+           let currentGroup = model.visibleGroups.first(where: { $0.id == currentID }) {
+            let trimmed = currentField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty && trimmed != currentGroup.name {
+                model.change { _ = try $0.updateGroup(currentGroup.id, name: trimmed) }
+            }
+        }
+        renamingID = groupID
+        reload()
     }
 
     private func saveRename(_ group: DotistGroup, newName: String) {
@@ -534,22 +550,32 @@ final class GroupManagerView: FlippedView, NSTextFieldDelegate {
         activeDrag = nil
         let source = drag.source
         let target = drag.target
+        let shouldAnimate = !DotistMotion.shouldReduceMotion && window?.isVisible == true && rowViews.indices.contains(source)
+        let commitAndFlush = { [weak self] in
+            guard let self else { return }
+            self.settlingDrag = false
+            if target != source {
+                self.model.moveGroup(groupID, toIndex: target)
+            } else if self.pendingReloadAfterDrag {
+                self.reload()
+            } else {
+                self.layoutSiblingRows(animated: false)
+            }
+        }
         if rowViews.indices.contains(source) {
             rowViews[source].setDragging(false)
             let targetY = 2 + CGFloat(target) * 40
-            if !DotistMotion.shouldReduceMotion && window?.isVisible == true {
-                DotistMotion.animate(duration: 0.16, timingFunction: DotistMotion.snappyEaseOut) {
+            if shouldAnimate {
+                settlingDrag = true
+                DotistMotion.animate(duration: 0.16, timingFunction: DotistMotion.snappyEaseOut, changes: {
                     self.rowViews[source].animator().frame.origin.y = targetY
-                }
+                }, completion: commitAndFlush)
+                return
             } else {
                 rowViews[source].frame.origin.y = targetY
             }
         }
-        if target != source {
-            model.moveGroup(groupID, toIndex: target)
-        } else {
-            layoutSiblingRows(animated: true)
-        }
+        commitAndFlush()
     }
 
     override func layout() {
@@ -669,7 +695,7 @@ final class GroupManagerView: FlippedView, NSTextFieldDelegate {
         var onDragChanged: ((CGFloat) -> Void)?
         var onDragEnded: (() -> Void)?
 
-        private let dragBgLayer = CALayer()
+        private let dragGlass = TransientGlassView()
         private let dragIcon = DotistGripHandleView()
         private let nameBtn = DotistPlainButton()
         private let nameLabel: OpticalTextView
@@ -689,14 +715,15 @@ final class GroupManagerView: FlippedView, NSTextFieldDelegate {
             super.init(frame: NSRect(x: 0, y: 0, width: 320, height: 40))
             wantsLayer = true
             layer?.masksToBounds = false
-            dragBgLayer.cornerRadius = 10
-            dragBgLayer.cornerCurve = .continuous
-            dragBgLayer.backgroundColor = NSColor.clear.cgColor
-            dragBgLayer.shadowColor = NSColor.black.cgColor
-            dragBgLayer.shadowRadius = 7
-            dragBgLayer.shadowOffset = CGSize(width: 0, height: -2)
-            dragBgLayer.shadowOpacity = 0
-            layer?.addSublayer(dragBgLayer)
+            dragGlass.cornerRadius = 10
+            dragGlass.wantsLayer = true
+            dragGlass.alphaValue = 0
+            dragGlass.isHidden = true
+            dragGlass.layer?.shadowColor = NSColor.black.cgColor
+            dragGlass.layer?.shadowRadius = 7
+            dragGlass.layer?.shadowOffset = CGSize(width: 0, height: -2)
+            dragGlass.layer?.shadowOpacity = 0
+            addSubview(dragGlass)
 
             addSubview(dragIcon)
 
@@ -748,19 +775,27 @@ final class GroupManagerView: FlippedView, NSTextFieldDelegate {
             isDraggingRow = dragging
             dragIcon.accented = dragging
             let isDark = DotistColorScheme.from(effectiveAppearance) == .dark
-            let bg = dragging
-                ? (isDark ? NSColor.white.withAlphaComponent(0.14) : NSColor.white.withAlphaComponent(0.92)).cgColor
-                : NSColor.clear.cgColor
-            let shadowOp: Float = dragging ? (isDark ? 0.30 : 0.14) : 0
-            let apply = {
-                self.dragBgLayer.backgroundColor = bg
-                self.dragBgLayer.shadowOpacity = shadowOp
-                self.layer?.zPosition = dragging ? 10 : 0
+            let shadowOp: Float = dragging ? (isDark ? 0.30 : 0.13) : 0
+            if dragging {
+                dragGlass.isHidden = false
+                dragGlass.updateAppearance()
             }
             if !DotistMotion.shouldReduceMotion && window?.isVisible == true {
-                DotistMotion.animate(duration: 0.14, timingFunction: DotistMotion.snappyEaseOut, changes: apply)
+                DotistMotion.animate(duration: 0.14, timingFunction: DotistMotion.snappyEaseOut, changes: {
+                    self.dragGlass.animator().alphaValue = dragging ? 1 : 0
+                    self.dragGlass.layer?.shadowOpacity = shadowOp
+                    self.layer?.zPosition = dragging ? 10 : 0
+                }, completion: { [weak self] in
+                    guard let self, !self.isDraggingRow else { return }
+                    self.dragGlass.isHidden = true
+                })
             } else {
-                DotistMotion.disableActions(apply)
+                DotistMotion.disableActions {
+                    dragGlass.alphaValue = dragging ? 1 : 0
+                    dragGlass.isHidden = !dragging
+                    dragGlass.layer?.shadowOpacity = shadowOp
+                    layer?.zPosition = dragging ? 10 : 0
+                }
             }
         }
 
@@ -795,7 +830,7 @@ final class GroupManagerView: FlippedView, NSTextFieldDelegate {
         override func layout() {
             super.layout()
             DotistMotion.disableActions {
-                dragBgLayer.frame = bounds.insetBy(dx: -4, dy: 2)
+                dragGlass.frame = bounds.insetBy(dx: -4, dy: 2)
             }
             // Center grip directly under header back button (14 + 13 = 27pt)
             // Align group name left edge directly under header "分组" title (14 + 36 = 50pt)

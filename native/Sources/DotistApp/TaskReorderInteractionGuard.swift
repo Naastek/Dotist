@@ -140,7 +140,7 @@ final class TaskReorderInteractionGuardView: NSView {
         restoreWindowMovement()
     }
 
-    deinit {
+    isolated deinit {
         if let monitor { NSEvent.removeMonitor(monitor) }
         for observer in observers { NotificationCenter.default.removeObserver(observer) }
     }

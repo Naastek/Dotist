@@ -429,15 +429,7 @@ final class SideTabItemView: FlippedView {
 
     override func mouseDown(with event: NSEvent) {
         if interactive && !DotistMotion.shouldReduceMotion && bounds.width > 1 {
-            var t = CATransform3DIdentity
-            t = CATransform3DTranslate(t, bounds.midX, bounds.midY, 0)
-            t = CATransform3DScale(t, 0.96, 0.96, 1)
-            t = CATransform3DTranslate(t, -bounds.midX, -bounds.midY, 0)
-            CATransaction.begin()
-            CATransaction.setAnimationDuration(0.08)
-            CATransaction.setAnimationTimingFunction(DotistMotion.snappyEaseOut)
-            layer?.transform = t
-            CATransaction.commit()
+            animatePressScale(0.96, duration: 0.08)
         }
         send(event)
     }
@@ -446,13 +438,27 @@ final class SideTabItemView: FlippedView {
 
     override func mouseUp(with event: NSEvent) {
         if !DotistMotion.shouldReduceMotion {
-            CATransaction.begin()
-            CATransaction.setAnimationDuration(0.14)
-            CATransaction.setAnimationTimingFunction(DotistMotion.snappyEaseOut)
-            layer?.transform = CATransform3DIdentity
-            CATransaction.commit()
+            animatePressScale(1.0, duration: 0.14)
         }
         send(event)
+    }
+
+    private func animatePressScale(_ scale: CGFloat, duration: TimeInterval) {
+        let target: NSView = !verticalLabelView.isHidden ? verticalLabelView : labelClipView
+        guard let targetLayer = target.layer else { return }
+        let cx = target.bounds.midX
+        let cy = target.bounds.midY
+        var t = CATransform3DIdentity
+        if abs(scale - 1.0) > 0.001 {
+            t = CATransform3DTranslate(t, cx, cy, 0)
+            t = CATransform3DScale(t, scale, scale, 1)
+            t = CATransform3DTranslate(t, -cx, -cy, 0)
+        }
+        CATransaction.begin()
+        CATransaction.setAnimationDuration(duration)
+        CATransaction.setAnimationTimingFunction(DotistMotion.snappyEaseOut)
+        targetLayer.transform = t
+        CATransaction.commit()
     }
 
     private func send(_ event: NSEvent) {
@@ -598,7 +604,7 @@ final class SideTabItemView: FlippedView {
         labelView.frame = CGRect(
             x: 0,
             y: 0,
-            width: max(0, row.fullWidth - SideTabGeometry.railPadding * 2 - 30),
+            width: max(0, max(row.fullWidth - SideTabGeometry.railPadding * 2, size.width) - 30),
             height: size.height
         )
         labelView.alphaValue = horizontalAlpha
@@ -777,26 +783,31 @@ final class SideTabsCanvasView: FlippedView {
         }
 
         DotistMotion.disableActions {
-            railGlassView.isHidden = !useLiveGlass || railOpacity <= 0
+            let hideGlass = !useLiveGlass || railOpacity <= 0
+            if railGlassView.isHidden != hideGlass { railGlassView.isHidden = hideGlass }
             if useLiveGlass {
-                railGlassView.frame = railRect
-                railGlassView.style = material == .clear ? .clear : .regular
-                railGlassView.cornerRadius = outerR
-                railGlassView.tintColor = glassTintNS
+                let targetStyle: NSGlassEffectView.Style = material == .clear ? .clear : .regular
+                if railGlassView.frame != railRect { railGlassView.frame = railRect }
+                if railGlassView.style != targetStyle { railGlassView.style = targetStyle }
+                if abs(railGlassView.cornerRadius - outerR) > 0.01 { railGlassView.cornerRadius = outerR }
+                if railGlassView.tintColor != glassTintNS { railGlassView.tintColor = glassTintNS }
                 // Keep NSGlassEffectView at full 1.0 optical clarity (modulated only by entrance/dismiss fade),
                 // matching FloatingSurfaceView so Apple's GPU Liquid Glass shader stays vibrant.
-                railGlassView.alphaValue = CGFloat(railOpacity)
-                railContentHost.frame = railGlassView.bounds
-                trackLayer.isHidden = false
-                trackLayer.frame = railContentHost.bounds
-                trackLayer.cornerRadius = outerR
+                if abs(railGlassView.alphaValue - CGFloat(railOpacity)) > 0.001 {
+                    railGlassView.alphaValue = CGFloat(railOpacity)
+                }
+                if railContentHost.frame != railGlassView.bounds { railContentHost.frame = railGlassView.bounds }
+                if trackLayer.isHidden { trackLayer.isHidden = false }
+                if trackLayer.frame != railContentHost.bounds { trackLayer.frame = railContentHost.bounds }
+                if abs(trackLayer.cornerRadius - outerR) > 0.01 { trackLayer.cornerRadius = outerR }
                 trackLayer.backgroundColor = trackFillCG
             } else {
-                railContentHost.frame = railRect
-                trackLayer.isHidden = true
+                if railContentHost.frame != railRect { railContentHost.frame = railRect }
+                if !trackLayer.isHidden { trackLayer.isHidden = true }
             }
 
-            railFallbackLayer.isHidden = useLiveGlass || railOpacity <= 0
+            let hideFallback = useLiveGlass || railOpacity <= 0
+            if railFallbackLayer.isHidden != hideFallback { railFallbackLayer.isHidden = hideFallback }
             if !useLiveGlass {
                 railFallbackLayer.frame = railRect
                 railFallbackLayer.path = DotistContinuousPath.roundedRect(
@@ -848,7 +859,7 @@ final class SideTabsCanvasView: FlippedView {
                 DotistMotion.animate(duration: SideTabGeometry.reorderDuration, timing: .easeOut) {
                     item.animator().frame = targetFrame
                 }
-            } else {
+            } else if item.frame != targetFrame {
                 DotistMotion.disableActions {
                     item.frame = targetFrame
                 }
@@ -883,13 +894,24 @@ final class SideTabsCanvasView: FlippedView {
             let sliderOpacity: Float = railOpacity
             let selectionChanged = lastSelectedRowID != nil && lastSelectedRowID != selectedRowID
             let shouldSlide = selectionChanged && !reduceMotion && lastSliderFrame != .zero && window?.isVisible == true
-
             let sliderCurve: CALayerCornerCurve = sliderFrame.width <= sliderR * 2 + 0.5 ? .circular : .continuous
-            if shouldSlide {
-                CATransaction.begin()
-                CATransaction.setAnimationDuration(0.18)
-                CATransaction.setAnimationTimingFunction(DotistMotion.snappyEaseOut)
-                selectionSliderLayer.frame = sliderFrame
+
+            let fromPos = selectionSliderLayer.presentation()?.position ?? selectionSliderLayer.position
+            let fromBounds = selectionSliderLayer.presentation()?.bounds ?? selectionSliderLayer.bounds
+            let fromRadius = selectionSliderLayer.presentation()?.cornerRadius ?? selectionSliderLayer.cornerRadius
+            let fromBg = selectionSliderLayer.presentation()?.backgroundColor ?? selectionSliderLayer.backgroundColor
+
+            let frameChanged = abs(lastSliderFrame.minX - sliderFrame.minX) > 0.01
+                || abs(lastSliderFrame.minY - sliderFrame.minY) > 0.01
+                || abs(lastSliderFrame.width - sliderFrame.width) > 0.01
+                || abs(lastSliderFrame.height - sliderFrame.height) > 0.01
+
+            DotistMotion.disableActions {
+                // Only update model geometry when it actually changed so redundant sync calls
+                // (e.g. async Combine sink or mouse-move) never cancel a running slide animation.
+                if frameChanged || selectionSliderLayer.isHidden {
+                    selectionSliderLayer.frame = sliderFrame
+                }
                 selectionSliderLayer.cornerCurve = sliderCurve
                 selectionSliderLayer.cornerRadius = sliderR
                 selectionSliderLayer.backgroundColor = sliderFillCG
@@ -898,24 +920,45 @@ final class SideTabsCanvasView: FlippedView {
                 selectionSliderLayer.shadowOpacity = sliderShadowOpacity
                 selectionSliderLayer.opacity = sliderOpacity
                 selectionSliderLayer.isHidden = false
-                CATransaction.commit()
-            } else {
-                DotistMotion.disableActions {
-                    selectionSliderLayer.frame = sliderFrame
-                    selectionSliderLayer.cornerCurve = sliderCurve
-                    selectionSliderLayer.cornerRadius = sliderR
-                    selectionSliderLayer.backgroundColor = sliderFillCG
-                    selectionSliderLayer.borderColor = sliderBorderCG
-                    selectionSliderLayer.borderWidth = 0.5
-                    selectionSliderLayer.shadowOpacity = sliderShadowOpacity
-                    selectionSliderLayer.opacity = sliderOpacity
-                    selectionSliderLayer.isHidden = false
+            }
+
+            if shouldSlide {
+                let group = CAAnimationGroup()
+                group.duration = 0.18
+                group.timingFunction = DotistMotion.snappyEaseOut
+
+                let posAnim = CABasicAnimation(keyPath: "position")
+                posAnim.fromValue = NSValue(point: fromPos)
+                posAnim.toValue = NSValue(point: selectionSliderLayer.position)
+
+                let boundsAnim = CABasicAnimation(keyPath: "bounds")
+                boundsAnim.fromValue = NSValue(rect: fromBounds)
+                boundsAnim.toValue = NSValue(rect: selectionSliderLayer.bounds)
+
+                let radiusAnim = CABasicAnimation(keyPath: "cornerRadius")
+                radiusAnim.fromValue = fromRadius
+                radiusAnim.toValue = sliderR
+
+                var animations: [CAAnimation] = [posAnim, boundsAnim, radiusAnim]
+                if let fromBg {
+                    let bgAnim = CABasicAnimation(keyPath: "backgroundColor")
+                    bgAnim.fromValue = fromBg
+                    bgAnim.toValue = sliderFillCG
+                    animations.append(bgAnim)
+                }
+                group.animations = animations
+                selectionSliderLayer.add(group, forKey: "sliderSlide")
+            } else if frameChanged && selectionSliderLayer.animation(forKey: "sliderSlide") != nil && !selectionChanged {
+                // Width/height morphing on CADisplayLink takes ownership smoothly from any finished/stale slide.
+                if abs(lastSliderFrame.width - sliderFrame.width) > 0.5 {
+                    selectionSliderLayer.removeAnimation(forKey: "sliderSlide")
                 }
             }
             lastSelectedRowID = selectedRowID
             lastSliderFrame = sliderFrame
         } else {
             DotistMotion.disableActions {
+                selectionSliderLayer.removeAnimation(forKey: "sliderSlide")
                 selectionSliderLayer.isHidden = true
             }
             lastSelectedRowID = nil
@@ -1040,10 +1083,14 @@ struct SideTabsSnapshot {
 private final class SideTabDisplayTarget: NSObject {
     weak var controller: SideTabsController?
     @objc func tick(_ link: CADisplayLink) {
+        guard let controller else {
+            link.invalidate()
+            return
+        }
         #if DOTIST_BENCH
         BenchPerf.count(.sideTabTick)
         #endif
-        controller?.synchronize()
+        controller.synchronize()
     }
 }
 
@@ -1052,12 +1099,12 @@ private final class SideTabDisplayTarget: NSObject {
 @MainActor
 final class SideTabsController: NSObject {
     struct Environment {
-        var time: () -> TimeInterval = { CACurrentMediaTime() }
-        var mouse: () -> CGPoint = { NSEvent.mouseLocation }
-        var mouseButtons: () -> Int = { NSEvent.pressedMouseButtons }
-        var visible: (NSPanel) -> Bool = { $0.isVisible && $0.isOnActiveSpace }
-        var visibleMinX: (NSPanel) -> CGFloat = { ($0.screen ?? NSScreen.main)?.visibleFrame.minX ?? $0.frame.minX }
-        var reduceMotion: () -> Bool = { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
+        var time: @MainActor () -> TimeInterval = { CACurrentMediaTime() }
+        var mouse: @MainActor () -> CGPoint = { NSEvent.mouseLocation }
+        var mouseButtons: @MainActor () -> Int = { NSEvent.pressedMouseButtons }
+        var visible: @MainActor (NSPanel) -> Bool = { $0.isVisible && $0.isOnActiveSpace }
+        var visibleMinX: @MainActor (NSPanel) -> CGFloat = { ($0.screen ?? NSScreen.main)?.visibleFrame.minX ?? $0.frame.minX }
+        var reduceMotion: @MainActor () -> Bool = { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
         var desktopEvents = true
         var inputMonitors = true
     }
@@ -1163,21 +1210,36 @@ final class SideTabsController: NSObject {
 
         if environment.desktopEvents && environment.inputMonitors {
             localMonitor = NSEvent.addLocalMonitorForEvents(matching: [.mouseMoved, .leftMouseDragged, .leftMouseDown, .leftMouseUp, .keyDown]) { [weak self] event in
-                guard let self else { return event }
-                if event.type == .keyDown, event.keyCode == 53, self.press != nil {
-                    self.cancelDrag(); self.synchronize(); return nil
+                let eventType = event.type
+                let keyCode = event.keyCode
+                let location = event.locationInWindow
+                let eventWindow = event.window
+                let consume = MainActor.assumeIsolated { () -> Bool in
+                    guard let self else { return false }
+                    if eventType == .keyDown, keyCode == 53, self.press != nil {
+                        self.cancelDrag(); self.synchronize(); return true
+                    }
+                    guard eventType != .keyDown else { return false }
+                    // Avoid redundant synchronize() when SideTabItemView handles clicks/drags on our own panel.
+                    if eventWindow === self.window && eventType != .mouseMoved {
+                        return false
+                    }
+                    let point = eventWindow?.convertPoint(toScreen: location) ?? NSEvent.mouseLocation
+                    self.handlePointerEvent(at: point)
+                    return false
                 }
-                guard event.type != .keyDown else { return event }
-                let point = event.window?.convertPoint(toScreen: event.locationInWindow) ?? NSEvent.mouseLocation
-                self.handlePointerEvent(at: point)
-                return event
+                return consume ? nil : event
             }
             globalMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.mouseMoved, .leftMouseDragged, .leftMouseDown, .leftMouseUp]) { [weak self] _ in
-                self?.handlePointerEvent(at: NSEvent.mouseLocation)
+                MainActor.assumeIsolated {
+                    self?.handlePointerEvent(at: NSEvent.mouseLocation)
+                }
             }
         }
         synchronize()
     }
+
+    isolated deinit { stop() }
 
     private func resolveHostVisible() -> Bool {
         guard environment.desktopEvents else { return environment.visible(parent) }
@@ -1467,7 +1529,7 @@ final class SideTabsController: NSObject {
                 groupID: item.groupID,
                 name: item.name,
                 rect: rect.offsetBy(dx: -bounds.minX, dy: -bounds.minY),
-                fullWidth: maxWidth,
+                fullWidth: widths[index],
                 dragged: lifted,
                 opacity: sample.opacities[index],
                 interactive: interactive

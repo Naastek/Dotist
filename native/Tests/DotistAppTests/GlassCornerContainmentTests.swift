@@ -219,8 +219,8 @@ final class GlassCornerContainmentTests: XCTestCase {
         let frameSize = CGSize(width: 1096, height: 816) // 1000x720 + 48pt margin on each side
         let glassProfile = ViewsWindowShadow.shadowProfile(
             frameSize: frameSize, reduceTransparency: false, increasedContrast: false)
-        XCTAssertEqual(glassProfile.cornerRadius, 18)
-        XCTAssertEqual(glassProfile.rect, CGRect(x: 50, y: 50, width: 996, height: 716))
+        XCTAssertEqual(glassProfile.cornerRadius, 20)
+        XCTAssertEqual(glassProfile.rect, CGRect(x: 48, y: 48, width: 1000, height: 720))
 
         let solidProfile = ViewsWindowShadow.shadowProfile(
             frameSize: frameSize, reduceTransparency: true, increasedContrast: false)

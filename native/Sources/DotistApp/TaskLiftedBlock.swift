@@ -50,15 +50,7 @@ final class TaskLiftedBlockView: FlippedView {
             return
         }
         isHidden = false
-        let x = drag.startFrame.minX + location.x - drag.startLocation.x
-        let y = location.y - min(max(drag.startLocation.y - drag.startFrame.minY, 0), Self.height)
-        DotistMotion.disableActions {
-            frame = CGRect(x: x, y: y, width: drag.startFrame.width, height: Self.height)
-            glassBackground.frame = bounds.insetBy(
-                dx: -TaskLiftedSurfaceMetrics.horizontalInset,
-                dy: -TaskLiftedSurfaceMetrics.verticalInset
-            )
-        }
+        updateLocation(location, drag: drag)
         let isDark = DotistColorScheme.from(effectiveAppearance) == .dark
         glassBackground.layer?.shadowOpacity = isDark ? 0.30 : 0.13
         glassBackground.updateAppearance()
@@ -94,5 +86,22 @@ final class TaskLiftedBlockView: FlippedView {
         let lead = TaskRowMetrics.textX(depth) - TaskRowMetrics.inset
         let trailing = badgeWidth > 0 ? badgeWidth + 8 : 0
         titleLabel.frame = CGRect(x: lead, y: (Self.height - 20) / 2, width: max(0, bounds.width - lead - trailing), height: 20)
+    }
+
+    /// Lightweight per-pixel position update during drag without re-resolving appearance, fonts, or child counts.
+    func updateLocation(_ location: CGPoint, drag: TaskListDrag) {
+        let x = drag.startFrame.minX + location.x - drag.startLocation.x
+        let y = location.y - min(max(drag.startLocation.y - drag.startFrame.minY, 0), Self.height)
+        let targetFrame = CGRect(x: x, y: y, width: drag.startFrame.width, height: Self.height)
+        DotistMotion.disableActions {
+            frame = targetFrame
+            let glassRect = bounds.insetBy(
+                dx: -TaskLiftedSurfaceMetrics.horizontalInset,
+                dy: -TaskLiftedSurfaceMetrics.verticalInset
+            )
+            if glassBackground.frame != glassRect {
+                glassBackground.frame = glassRect
+            }
+        }
     }
 }

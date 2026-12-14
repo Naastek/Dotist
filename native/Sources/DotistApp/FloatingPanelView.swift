@@ -57,10 +57,14 @@ final class FloatingPanelHostView: FlippedView {
     let resizeBorderView = PanelResizeBorderView()
 
     private var hoverReveal: CGFloat = 0
+    private var hoverDisplayLink: CADisplayLink?
+    private var hoverLinkTarget: HoverRevealDisplayTarget?
     private var hoverTimer: Timer?
     private var hoverStart: CGFloat = 0
     private var hoverTarget: CGFloat = 0
     private var hoverBegan: CFTimeInterval = 0
+    private var hoverActiveTarget: Bool = false
+    private var isLiveResizing: Bool = false
     private var lastBubbleState: Bool = false
     private var pendingSyncScheduled = false
     private var pendingAnimatedBubbleFade = false
@@ -110,6 +114,11 @@ final class FloatingPanelHostView: FlippedView {
         maskedContainer.addSubview(bubbleView)
         addSubview(maskedContainer)
         addSubview(resizeBorderView)
+        resizeBorderView.onLiveResizeChange = { [weak self] resizing in
+            guard let self else { return }
+            self.isLiveResizing = resizing
+            self.updateSurfaceAndMaskGeometry()
+        }
 
         lastBubbleState = motion.bubble
         motion.filterState = colorState
@@ -122,11 +131,20 @@ final class FloatingPanelHostView: FlippedView {
 
     required init?(coder: NSCoder) { nil }
 
-    deinit {
-        hoverTimer?.invalidate()
+    isolated deinit {
+        stopHoverAnimation()
+        motion.surface.onChange = nil
         if let workspaceObserver {
             NSWorkspace.shared.notificationCenter.removeObserver(workspaceObserver)
         }
+    }
+
+    private func stopHoverAnimation() {
+        hoverDisplayLink?.invalidate()
+        hoverDisplayLink = nil
+        hoverLinkTarget = nil
+        hoverTimer?.invalidate()
+        hoverTimer = nil
     }
 
     private func scheduleSync(animatedBubbleFade: Bool = false, refreshShadow: Bool = false) {
@@ -167,13 +185,10 @@ final class FloatingPanelHostView: FlippedView {
             }
         }.store(in: &subscriptions)
 
-        motion.surface.$value.dropFirst().sink { [weak self] _ in
-            DispatchQueue.main.async { [weak self] in self?.updateSurfaceAndMaskGeometry() }
-        }.store(in: &subscriptions)
-
-        motion.surface.$transitionFrame.dropFirst().sink { [weak self] _ in
-            DispatchQueue.main.async { [weak self] in self?.updateSurfaceAndMaskGeometry() }
-        }.store(in: &subscriptions)
+        // Commit 120Hz CADisplayLink surface & mask updates synchronously in the same VSync transaction.
+        motion.surface.onChange = { [weak self] in
+            self?.updateSurfaceAndMaskGeometry()
+        }
 
         model.$settings.dropFirst().sink { [weak self] _ in
             self?.scheduleSync(animatedBubbleFade: false, refreshShadow: true)
@@ -344,15 +359,18 @@ final class FloatingPanelHostView: FlippedView {
 
         let extra = motion.filterExtra
         let frame = motion.surface.transitionFrame ?? CGRect(origin: .zero, size: size)
+        let hoverAnimating = hoverReveal > 0.001 && hoverReveal < 0.999
+        let dynamicMotion = motion.animationInProgress || hoverAnimating || isLiveResizing
 
-        surfaceView.frame = frame
-        surfaceView.compact = motion.bubble
-        surfaceView.transitioning = motion.animationInProgress
-        surfaceView.onRight = motion.bubbleOnRight
-        surfaceView.reveal = hoverReveal
-        surfaceView.baseWidth = 48 + extra
-        surfaceView.frameInsets = motion.surface.value
-        surfaceView.syncAll()
+        surfaceView.batchUpdate(
+            frame: frame,
+            compact: motion.bubble,
+            transitioning: dynamicMotion,
+            onRight: motion.bubbleOnRight,
+            reveal: hoverReveal,
+            baseWidth: 48 + extra,
+            frameInsets: motion.surface.value
+        )
 
         let solid = NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
             || DotistDesign.increasedContrast(effectiveAppearance)
@@ -384,8 +402,7 @@ final class FloatingPanelHostView: FlippedView {
     }
 
     private func animateHoverReveal(active: Bool) {
-        hoverTimer?.invalidate()
-        hoverTimer = nil
+        stopHoverAnimation()
         let target: CGFloat = active ? 1 : 0
         if DotistMotion.shouldReduceMotion {
             hoverReveal = target
@@ -395,24 +412,39 @@ final class FloatingPanelHostView: FlippedView {
         }
         hoverStart = hoverReveal
         hoverTarget = target
+        hoverActiveTarget = active
         hoverBegan = CACurrentMediaTime()
-        let duration: TimeInterval = 0.26
-        let timer = Timer(timeInterval: 1.0 / 60.0, repeats: true) { [weak self] timer in
-            MainActor.assumeIsolated {
-                guard let self else { timer.invalidate(); return }
-                let t = min(1.0, max(0.0, (CACurrentMediaTime() - self.hoverBegan) / duration))
-                let eased = CGFloat(DotistUnitCurve.easeInOut(t))
-                self.hoverReveal = self.hoverStart + (self.hoverTarget - self.hoverStart) * eased
-                self.updateLayoutGeometry()
-                if t >= 1.0 {
-                    timer.invalidate()
-                    self.hoverTimer = nil
-                    self.motion.finishHover(active)
+
+        if let window, window.isVisible {
+            let linkTarget = HoverRevealDisplayTarget(host: self)
+            let link = window.displayLink(target: linkTarget, selector: #selector(HoverRevealDisplayTarget.tick(_:)))
+            link.add(to: .main, forMode: .common)
+            hoverLinkTarget = linkTarget
+            hoverDisplayLink = link
+        } else {
+            let timer = Timer(timeInterval: 1.0 / 60.0, repeats: true) { [weak self] timer in
+                MainActor.assumeIsolated {
+                    guard let self else { timer.invalidate(); return }
+                    self.stepHoverReveal()
                 }
             }
+            hoverTimer = timer
+            RunLoop.main.add(timer, forMode: .common)
         }
-        hoverTimer = timer
-        RunLoop.main.add(timer, forMode: .common)
+    }
+
+    fileprivate func stepHoverReveal() {
+        let duration: TimeInterval = 0.26
+        let t = min(1.0, max(0.0, (CACurrentMediaTime() - hoverBegan) / duration))
+        let eased = CGFloat(DotistUnitCurve.easeInOut(t))
+        hoverReveal = hoverStart + (hoverTarget - hoverStart) * eased
+        updateLayoutGeometry()
+        if t >= 1.0 {
+            let finishedActive = hoverActiveTarget
+            stopHoverAnimation()
+            updateSurfaceAndMaskGeometry()
+            motion.finishHover(finishedActive)
+        }
     }
 
     override func hitTest(_ point: NSPoint) -> NSView? {
@@ -426,5 +458,23 @@ final class FloatingPanelHostView: FlippedView {
             return resizeHit
         }
         return expandedContentView.hitTest(convert(local, to: expandedContentView.superview))
+    }
+}
+
+private final class HoverRevealDisplayTarget: NSObject {
+    weak var host: FloatingPanelHostView?
+
+    init(host: FloatingPanelHostView) {
+        self.host = host
+    }
+
+    @objc func tick(_ link: CADisplayLink) {
+        MainActor.assumeIsolated {
+            guard let host else {
+                link.invalidate()
+                return
+            }
+            host.stepHoverReveal()
+        }
     }
 }
