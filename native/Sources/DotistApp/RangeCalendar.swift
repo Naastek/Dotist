@@ -224,9 +224,13 @@ final class RangeCalendarViewController: NSViewController {
                 let date = day(week * 7 + weekday)
                 let iso = date.dotistDay
                 let selected = !previewStart.isEmpty && !previewEnd.isEmpty && iso >= previewStart && iso <= previewEnd
-                let edge = iso == previewStart || iso == previewEnd
+                let isRangeStart = selected && iso == previewStart
+                let isRangeEnd = selected && iso == previewEnd
+                let edge = isRangeStart || isRangeEnd
+                let isMultiDayRange = selected && previewStart != previewEnd
                 let inMonth = calendar.isDate(date, equalTo: month, toGranularity: .month)
-                let color: NSColor = selected ? DotistDesign.accent
+                let color: NSColor = edge ? .white
+                    : selected ? DotistDesign.accent
                     : !inMonth ? DotistDesign.faint
                     : (iso == todayISO || marks.contains(iso)) ? DotistDesign.ink : DotistDesign.muted
 
@@ -237,6 +241,9 @@ final class RangeCalendarViewController: NSViewController {
                     color: color,
                     language: model.language,
                     selected: selected,
+                    isRangeEndpoint: edge,
+                    connectsLeft: isMultiDayRange && !isRangeStart && weekday > 0,
+                    connectsRight: isMultiDayRange && !isRangeEnd && weekday < 6,
                     axLabel: format(date, "yyyyMMMMEEEEd"),
                     axValue: selected ? model.text("已选择") : ""
                 )
@@ -265,47 +272,18 @@ final class RangeCalendarViewController: NSViewController {
             y += 28
         }
 
-        if !single {
-            y += 6
-            let footerRule = CALayer()
-            footerRule.frame = CGRect(x: pad, y: y, width: contentW, height: 0.5)
-            footerRule.backgroundColor = DotistDesign.resolve(DotistDesign.rule, opacity: 0.45, in: rootView.effectiveAppearance)
-            rootView.layer?.addSublayer(footerRule)
-            y += 8
-
-            let doneBtn = makeTextButton(
-                title: model.text("完成"),
-                size: 12,
-                weight: .semibold,
-                color: DotistDesign.accent,
-                hoverColor: DotistDesign.accent
-            ) { [weak self] in
-                self?.close()
-            }
-            let dw = ceil(doneBtn.intrinsicContentSize.width)
-            let hintW = max(120, contentW - dw - 12)
-            let hintText = model.text(anchor == nil ? "点一天，再点另一天可选范围；按住 Shift 点击也能延伸。" : "再点一天，选出结束日期。")
-            let hintFont = DotistDesign.textFont(11, weight: .regular, language: model.language)
-            let hintBounds = (hintText as NSString).boundingRect(
-                with: NSSize(width: hintW, height: 40),
-                options: [.usesLineFragmentOrigin, .usesFontLeading],
-                attributes: [.font: hintFont]
-            )
-            let hintH = max(18, ceil(hintBounds.height) + 2)
-            let rowH = max(24, hintH)
-            let hint = OpticalTextView(title: hintText, size: 11, language: model.language, color: DotistDesign.faint)
-            hint.lineLimit = 2
-            hint.frame = CGRect(x: pad, y: y + (rowH - hintH) / 2, width: hintW, height: hintH)
-            rootView.addSubview(hint)
-
-            doneBtn.frame = CGRect(x: 344 - pad - dw, y: y + (rowH - 24) / 2, width: dw, height: 24)
-            rootView.addSubview(doneBtn)
-            y += rowH
-        }
-
         y += pad
-        preferredContentSize = NSSize(width: 344, height: y)
-        rootView.frame = CGRect(origin: .zero, size: preferredContentSize)
+        let targetSize = NSSize(width: 344, height: y)
+        if preferredContentSize != targetSize {
+            preferredContentSize = targetSize
+        }
+        // Preserve NSPopoverFrame's inset origin once attached to a superview;
+        // resetting origin to .zero shifts the entire calendar left and clips its edges.
+        if rootView.superview == nil {
+            rootView.frame = CGRect(origin: .zero, size: targetSize)
+        } else if rootView.frame.size != targetSize {
+            rootView.frame = CGRect(origin: rootView.frame.origin, size: targetSize)
+        }
     }
 
     private func handleDaySelect(_ chosen: String) {
@@ -405,12 +383,31 @@ final class RangeCalendarViewController: NSViewController {
         var onMove: ((Int) -> Void)?
         var onEscape: (() -> Void)?
         private let labelView: OpticalTextView
+        private let rangeBand = CALayer()
         private let selectedPill = CALayer()
         private let isDaySelected: Bool
+        private let isRangeEndpoint: Bool
+        private let connectsLeft: Bool
+        private let connectsRight: Bool
 
-        init(dayNumber: String, iso: String, weight: NSFont.Weight, color: NSColor, language: String, selected: Bool, axLabel: String, axValue: String) {
+        init(
+            dayNumber: String,
+            iso: String,
+            weight: NSFont.Weight,
+            color: NSColor,
+            language: String,
+            selected: Bool,
+            isRangeEndpoint: Bool,
+            connectsLeft: Bool,
+            connectsRight: Bool,
+            axLabel: String,
+            axValue: String
+        ) {
             self.iso = iso
             self.isDaySelected = selected
+            self.isRangeEndpoint = isRangeEndpoint
+            self.connectsLeft = connectsLeft
+            self.connectsRight = connectsRight
             self.labelView = OpticalTextView(title: dayNumber, size: 12, weight: weight, language: language, color: color)
             super.init(frame: .zero)
             self.title = ""
@@ -418,9 +415,10 @@ final class RangeCalendarViewController: NSViewController {
             self.pressScale = 0.92
             self.hoverBackground = DotistDesign.ink.withAlphaComponent(0.06)
             self.pressedBackground = DotistDesign.ink.withAlphaComponent(0.11)
+            rangeBand.cornerCurve = .continuous
             selectedPill.cornerCurve = .continuous
-            selectedPill.cornerRadius = 11
-            layer?.insertSublayer(selectedPill, at: 0)
+            layer?.insertSublayer(rangeBand, at: 0)
+            layer?.insertSublayer(selectedPill, above: rangeBand)
             labelView.alignment = .center
             labelView.autoresizingMask = [.width, .height]
             addSubview(labelView)
@@ -447,20 +445,42 @@ final class RangeCalendarViewController: NSViewController {
         override func layout() {
             super.layout()
             let pillSize = min(bounds.width - 8, bounds.height - 4)
+            let pillY = (bounds.height - pillSize) / 2
+            let pillX = (bounds.width - pillSize) / 2
             DotistMotion.disableActions {
-                selectedPill.frame = CGRect(
-                    x: (bounds.width - pillSize) / 2,
-                    y: (bounds.height - pillSize) / 2,
-                    width: pillSize,
-                    height: pillSize
-                )
+                selectedPill.frame = CGRect(x: pillX, y: pillY, width: pillSize, height: pillSize)
                 selectedPill.cornerRadius = pillSize / 2
+
+                if isDaySelected && (connectsLeft || connectsRight) {
+                    let leftX: CGFloat = connectsLeft ? 0 : (isRangeEndpoint ? bounds.midX : pillX)
+                    let rightX: CGFloat = connectsRight ? bounds.width : (isRangeEndpoint ? bounds.midX : pillX + pillSize)
+                    rangeBand.frame = CGRect(x: leftX, y: pillY, width: max(0, rightX - leftX), height: pillSize)
+                    var corners: CACornerMask = []
+                    if !connectsLeft && !isRangeEndpoint {
+                        corners.formUnion([.layerMinXMinYCorner, .layerMinXMaxYCorner])
+                    }
+                    if !connectsRight && !isRangeEndpoint {
+                        corners.formUnion([.layerMaxXMinYCorner, .layerMaxXMaxYCorner])
+                    }
+                    rangeBand.maskedCorners = corners
+                    rangeBand.cornerRadius = corners.isEmpty ? 0 : pillSize / 2
+                    rangeBand.isHidden = false
+                } else {
+                    rangeBand.isHidden = true
+                }
             }
         }
 
         private func updateSelectedAppearance() {
             DotistMotion.disableActions {
-                selectedPill.backgroundColor = isDaySelected
+                if isRangeEndpoint {
+                    selectedPill.backgroundColor = DotistDesign.resolve(DotistDesign.accent, opacity: 0.92, in: effectiveAppearance)
+                } else if isDaySelected && !connectsLeft && !connectsRight {
+                    selectedPill.backgroundColor = DotistDesign.resolve(DotistDesign.accent, opacity: 0.14, in: effectiveAppearance)
+                } else {
+                    selectedPill.backgroundColor = NSColor.clear.cgColor
+                }
+                rangeBand.backgroundColor = isDaySelected
                     ? DotistDesign.resolve(DotistDesign.accent, opacity: 0.14, in: effectiveAppearance)
                     : NSColor.clear.cgColor
             }

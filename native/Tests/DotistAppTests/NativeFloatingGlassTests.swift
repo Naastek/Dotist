@@ -134,4 +134,33 @@ final class NativeFloatingGlassTests: XCTestCase {
                 1, accuracy: 0.01)
         }
     }
+
+    func testRangeCalendarPreservesPopoverInsetOriginOnRebuildAndOmitsDoneFooter() throws {
+        _ = NSApplication.shared
+        let model = try AppModel(store: TaskStore(databasePath: ":memory:"))
+        let controller = RangeCalendarViewController(
+            model: model,
+            start: "2026-12-14",
+            end: "2026-12-14",
+            choose: { _, _ in },
+            close: {}
+        )
+        let host = NSView(frame: NSRect(x: 0, y: 0, width: 370, height: 320))
+        let calendarView = controller.view
+        let popoverInset = CGPoint(x: 13, y: 13)
+        calendarView.frame = NSRect(origin: popoverInset, size: controller.preferredContentSize)
+        host.addSubview(calendarView)
+
+        // Ensure no redundant Done button remains in the popover
+        func allButtons(_ root: NSView) -> [NSButton] {
+            root.subviews.flatMap { ($0 as? NSButton).map { [$0] } ?? [] } + root.subviews.flatMap(allButtons)
+        }
+        let buttons = allButtons(calendarView)
+        XCTAssertFalse(buttons.contains { $0.accessibilityLabel() == model.text("完成") })
+
+        // Triggering a day click rebuilds the calendar; NSPopoverFrame's inset origin must never reset to .zero
+        let dayButton = try XCTUnwrap(buttons.first { $0.accessibilityLabel()?.contains("20") == true })
+        dayButton.performClick(nil)
+        XCTAssertEqual(calendarView.frame.origin, popoverInset, "Rebuilding calendar must preserve NSPopover inset origin")
+    }
 }
