@@ -400,21 +400,21 @@ final class TransientGlassTests: XCTestCase {
             let actualHost = FlippedView(frame: CGRect(origin: .zero, size: canvasSize))
             let lifted = TaskLiftedBlockView()
             lifted.configure(drag: drag, location: drag.startLocation, model: model, selected: false)
-            if let glass = lifted.subviews.first(where: { $0 is TransientGlassView }) as? TransientGlassView {
-                glass.solidOverride = false
-                glass.schemeOverride = scheme
-            }
+            let glass = try XCTUnwrap(lifted.subviews.first(where: { $0 is TransientGlassView }) as? TransientGlassView)
+            glass.solidOverride = false
+            glass.schemeOverride = scheme
             actualHost.addSubview(lifted)
             let actual = try bitmap(actualHost, size: canvasSize, scheme: scheme)
+            XCTAssertTrue(glass.debugUsesNativeGlass, "Lifted rows must use native NSGlassEffectView with solid layers hidden")
 
             let refHost = FlippedView(frame: CGRect(origin: .zero, size: canvasSize))
-            refHost.wantsLayer = true
-            let refGlass = NSGlassEffectView(frame: CGRect(x: 16, y: 100, width: 280, height: 32).insetBy(
+            let refGlass = TransientGlassView(frame: CGRect(x: 16, y: 100, width: 280, height: 32).insetBy(
                 dx: -TaskLiftedSurfaceMetrics.horizontalInset,
                 dy: -TaskLiftedSurfaceMetrics.verticalInset
             ))
-            refGlass.style = .regular
-            refGlass.cornerRadius = 12
+            refGlass.cornerRadius = (TaskLiftedBlockView.height + TaskLiftedSurfaceMetrics.verticalInset * 2) / 2
+            refGlass.solidOverride = false
+            refGlass.schemeOverride = scheme
             refHost.addSubview(refGlass)
             let reference = try bitmap(refHost, size: canvasSize, scheme: scheme)
 
@@ -422,6 +422,12 @@ final class TransientGlassTests: XCTestCase {
             let a = try XCTUnwrap(actual.colorAt(x: 240 * 2, y: 116 * 2))
             let b = try XCTUnwrap(reference.colorAt(x: 240 * 2, y: 116 * 2))
             XCTAssertEqual(a.alphaComponent, b.alphaComponent, accuracy: 0.01, "Lifted rows must use native glass, with opaque paper only for accessibility")
+
+            // Accessibility solid fallback must fill the lifted surface opaquely.
+            glass.solidOverride = true
+            let solidActual = try bitmap(actualHost, size: canvasSize, scheme: scheme)
+            let solidPixel = try XCTUnwrap(solidActual.colorAt(x: 240 * 2, y: 116 * 2))
+            XCTAssertEqual(solidPixel.alphaComponent, 1, accuracy: 0.01, "Accessibility fallback must render opaque paper")
         }
     }
 

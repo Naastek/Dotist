@@ -50,6 +50,7 @@ final class TransientGlassView: NSView {
     #if DEBUG
     var debugParameters: GlassDebugParameters? = nil { didSet { if debugParameters != oldValue { updateAppearance() } } }
     var debugUsesNestedOpticalLens: Bool { nestedInGlass && glassView.isHidden && !lensGradientLayer.isHidden }
+    var debugUsesNativeGlass: Bool { !glassView.isHidden && solidLayer.isHidden && solidTintLayer.isHidden }
     #endif
 
     private let glassView = NSGlassEffectView()
