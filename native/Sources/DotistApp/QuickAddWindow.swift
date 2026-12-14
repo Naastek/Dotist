@@ -46,7 +46,7 @@ final class QuickAddView: FlippedView, NSTextFieldDelegate {
     init(model: AppModel, close: @escaping () -> Void) {
         self.model = model
         self.close = close
-        self.category = UserDefaults.standard.string(forKey: "dotist.quick.group") ?? DotistGroup.inboxID
+        self.category = DotistProcessDefaults.standard.string(forKey: "dotist.quick.group") ?? DotistGroup.inboxID
         super.init(frame: NSRect(x: 0, y: 0, width: 520, height: 108))
 
         wantsLayer = true
@@ -270,7 +270,7 @@ final class QuickAddView: FlippedView, NSTextFieldDelegate {
         guard !groupIDs.isEmpty else { return }
         let index = groupIDs.firstIndex(of: category) ?? 0
         category = groupIDs[(index + step + groupIDs.count) % groupIDs.count]
-        UserDefaults.standard.set(category, forKey: "dotist.quick.group")
+        DotistProcessDefaults.standard.set(category, forKey: "dotist.quick.group")
         refreshUI()
     }
 

@@ -392,15 +392,9 @@ final class MainPanelView: FlippedView {
         }
 
         autoScrollTimer.action = { [weak self] in
-            #if DOTIST_BENCH
-            BenchPerf.count(.timer30Hz)
-            #endif
             self?.autoScrollReorder()
         }
         toastTimer.action = { [weak self] in
-            #if DOTIST_BENCH
-            BenchPerf.count(.timer10Hz)
-            #endif
             self?.tickToasts()
         }
     }

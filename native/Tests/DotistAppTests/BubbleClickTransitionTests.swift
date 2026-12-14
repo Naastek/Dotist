@@ -103,7 +103,7 @@ final class BubbleClickTransitionTests: XCTestCase {
                 host.layoutSubtreeIfNeeded()
                 // Same action used by both the native pointer and keyboard button.
                 motion.toggleBubble()
-                try await Task.sleep(for: .milliseconds(400))
+                try await waitUntil(timeout: 2.0) { !motion.hoverAnimating && motion.animationInProgress }
                 host.layoutSubtreeIfNeeded()
                 XCTAssertFalse(motion.hoverAnimating)
                 XCTAssertTrue(motion.animationInProgress)

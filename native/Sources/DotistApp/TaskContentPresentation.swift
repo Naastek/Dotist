@@ -17,8 +17,8 @@ struct TaskContentSelection: Equatable {
 }
 
 @MainActor
-final class TaskContentTransitionOpacity: ObservableObject {
-    @Published private(set) var value: Double = 1
+final class TaskContentTransitionOpacity {
+    private(set) var value: Double = 1
     private(set) var offsetY: CGFloat = 0
     var onValueChanged: ((Double) -> Void)?
     /// Callback invoked on every 120Hz transition frame with `(incomingOpacity, incomingOffsetY)`.

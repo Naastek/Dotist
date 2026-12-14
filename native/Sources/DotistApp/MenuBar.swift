@@ -13,6 +13,9 @@ final class MenuBarController: NSObject {
     private var rotateTimer: Timer?
     private var rotateInterval: UInt16?
     private var rotation = 0
+    #if DEBUG
+    var rotateIntervalOverride: TimeInterval?
+    #endif
 
     init(model: AppModel, now: @escaping () -> Date = Date.init, perform: @escaping (String) -> Void) {
         self.model = model
@@ -57,7 +60,13 @@ final class MenuBarController: NSObject {
         if model.settings.trayMode == "rotate" && (rotateTimer == nil || rotateInterval != model.settings.trayRotateSecs) {
             rotateTimer?.invalidate()
             rotateInterval = model.settings.trayRotateSecs
-            rotateTimer = Timer.scheduledTimer(withTimeInterval: Double(model.settings.trayRotateSecs), repeats: true) { [weak self] _ in
+            let interval: TimeInterval
+            #if DEBUG
+            interval = rotateIntervalOverride ?? Double(model.settings.trayRotateSecs)
+            #else
+            interval = Double(model.settings.trayRotateSecs)
+            #endif
+            rotateTimer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in
                 Task { @MainActor in self?.rotate() }
             }
         } else if model.settings.trayMode != "rotate" {

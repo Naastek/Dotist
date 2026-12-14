@@ -7,9 +7,9 @@ import QuartzCore
 /// Only the material and silhouette observe the animation clock. The task
 /// list keeps its expanded layout inside the fixed host.
 @MainActor
-final class PanelSurfaceState: ObservableObject {
-    @Published var value = DotistEdgeInsets() { didSet { onChange?() } }
-    @Published var transitionFrame: NSRect? { didSet { onChange?() } }
+final class PanelSurfaceState {
+    var value = DotistEdgeInsets() { didSet { onChange?() } }
+    var transitionFrame: NSRect? { didSet { onChange?() } }
     /// Direct synchronous callback invoked inside CADisplayLink ticks so glass & mask
     /// geometry updates commit in the same VSync transaction without an async runloop hop.
     var onChange: (@MainActor () -> Void)?
@@ -43,7 +43,7 @@ final class PanelMotion: ObservableObject {
     @Published private(set) var bubble = false
     let surface = PanelSurfaceState()
     var surfaceInsets: DotistEdgeInsets { surface.value }
-    @Published private(set) var hovering = false
+    @PostSetPublished private(set) var hovering = false
     @Published var bubbleOnRight = true
     /// Active-filter wording shown beside the collapsed ball (nil for "All").
     var filterLines: [String] = []
@@ -189,11 +189,6 @@ final class PanelMotion: ObservableObject {
             pendingHover = nil; pendingBubbleToggle = true
             return
         }
-        #if DOTIST_BENCH
-        if BenchPerf.enabled, animated, environment.animateFrame == nil, panel.isVisible, panel.screen != nil {
-            BenchPerf.begin(bubble ? "expand" : "collapse")
-        }
-        #endif
         let beganAt = CACurrentMediaTime()
         hoverClose?.cancel(); hoverClose = nil
         panel.makeFirstResponder(nil)

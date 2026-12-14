@@ -2,15 +2,65 @@ import AppKit
 import Combine
 import DotistCore
 
+/// Ephemeral in-memory UserDefaults used under XCTest so parallel xctest
+/// worker processes never race via cfprefsd or pollute ~/Library/Preferences.
+final class EphemeralTestDefaults: UserDefaults {
+    private let lock = NSLock()
+    private var storage: [String: Any] = [:]
+
+    override func object(forKey defaultName: String) -> Any? {
+        lock.withLock { storage[defaultName] }
+    }
+    override func set(_ value: Any?, forKey defaultName: String) {
+        lock.lock()
+        defer { lock.unlock() }
+        if let value { storage[defaultName] = value } else { storage.removeValue(forKey: defaultName) }
+    }
+    override func removeObject(forKey defaultName: String) {
+        lock.withLock { _ = storage.removeValue(forKey: defaultName) }
+    }
+    override func string(forKey defaultName: String) -> String? { object(forKey: defaultName) as? String }
+    override func stringArray(forKey defaultName: String) -> [String]? { object(forKey: defaultName) as? [String] }
+    override func array(forKey defaultName: String) -> [Any]? { object(forKey: defaultName) as? [Any] }
+    override func dictionary(forKey defaultName: String) -> [String: Any]? { object(forKey: defaultName) as? [String: Any] }
+    override func data(forKey defaultName: String) -> Data? { object(forKey: defaultName) as? Data }
+    override func bool(forKey defaultName: String) -> Bool {
+        if let b = object(forKey: defaultName) as? Bool { return b }
+        if let n = object(forKey: defaultName) as? NSNumber { return n.boolValue }
+        return false
+    }
+    override func integer(forKey defaultName: String) -> Int {
+        if let i = object(forKey: defaultName) as? Int { return i }
+        if let n = object(forKey: defaultName) as? NSNumber { return n.intValue }
+        return 0
+    }
+    override func double(forKey defaultName: String) -> Double {
+        if let d = object(forKey: defaultName) as? Double { return d }
+        if let n = object(forKey: defaultName) as? NSNumber { return n.doubleValue }
+        return 0
+    }
+    override func float(forKey defaultName: String) -> Float {
+        if let f = object(forKey: defaultName) as? Float { return f }
+        if let n = object(forKey: defaultName) as? NSNumber { return n.floatValue }
+        return 0
+    }
+}
+
+enum DotistProcessDefaults {
+    static let standard: UserDefaults = NSClassFromString("XCTestCase") != nil
+        ? EphemeralTestDefaults()
+        : .standard
+}
+
 /// One shared store keeps independent panels in sync without touching task data.
 @MainActor
 final class TaskGroupCollapseStore: ObservableObject {
-    static let shared = TaskGroupCollapseStore()
+    static let shared = TaskGroupCollapseStore(defaults: DotistProcessDefaults.standard)
     static let key = "dotist.collapsedGroups"
     @Published private(set) var ids: Set<String>
     private let defaults: UserDefaults
 
-    init(defaults: UserDefaults = .standard) {
+    init(defaults: UserDefaults = DotistProcessDefaults.standard) {
         self.defaults = defaults
         ids = Set(defaults.stringArray(forKey: Self.key) ?? []).subtracting([DotistGroup.inboxID])
     }

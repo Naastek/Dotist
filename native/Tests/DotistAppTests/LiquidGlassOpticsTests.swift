@@ -362,4 +362,70 @@ final class LiquidGlassOpticsTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(button.feedbackLayer.borderWidth, 1.0)
     }
 
+    func testTransitioningRimWhitePurityChromaBoundAndPerimeterContinuity() throws {
+        let specimens: [(size: CGSize, radius: CGFloat, form: LiquidGlassOpticsRenderer.FormKind, compact: Bool)] = [
+            (CGSize(width: 48, height: 48), 24, .bubble, true),
+            (CGSize(width: 240, height: 48), 24, .strip, true),
+            (CGSize(width: 364, height: 620), 20, .expanded, false)
+        ]
+
+        for scheme in [DotistColorScheme.light, .dark] {
+            let isDark = scheme == .dark
+            for spec in specimens {
+                // 1. Transitioning pure-white hairline rim must stay > 0.95 white pigment.
+                let rim = PhysicalLiquidGlassRimView(frame: NSRect(origin: .zero, size: spec.size))
+                rim.cornerRadius = spec.radius
+                rim.compact = spec.compact
+                rim.transitioning = true
+                rim.isDark = isDark
+                let transRep = try XCTUnwrap(renderAppKitView(rim, size: spec.size, scale: 2, appearance: isDark ? .darkAqua : .aqua))
+                let transBuf = try XCTUnwrap(FastPixelBuffer(transRep, colorSpace: .sRGB))
+                var checkedTrans = 0
+                for y in stride(from: 0, to: transBuf.height, by: 2) {
+                    for x in stride(from: 0, to: transBuf.width, by: 2) {
+                        guard transBuf.alphaByte(x: x, y: y) >= 26 else { continue }
+                        let px = transBuf.rgba(x: x, y: y)
+                        checkedTrans += 1
+                        XCTAssertGreaterThan(px.r, 0.95)
+                        XCTAssertGreaterThan(px.g, 0.95)
+                        XCTAssertGreaterThan(px.b, 0.95)
+                    }
+                }
+                XCTAssertGreaterThan(checkedTrans, 0)
+
+                // 2. Full physical rim stays low-chroma with bright top specular and continuous flanks.
+                let cg = try XCTUnwrap(LiquidGlassOpticsRenderer.rimImage(
+                    size: spec.size, cornerRadius: spec.radius, form: spec.form, dark: isDark, scale: 2
+                ))
+                let buf = try XCTUnwrap(FastPixelBuffer(NSBitmapImageRep(cgImage: cg)))
+                let minChannel: CGFloat = isDark ? 0.30 : 0.65
+                let minTopSpecular: CGFloat = isDark ? 0.88 : 0.95
+                var topPeak: CGFloat = 0
+                var leftPeak: CGFloat = 0
+                var rightPeak: CGFloat = 0
+                let midY = buf.height / 2
+                for y in stride(from: 0, to: buf.height, by: 2) {
+                    for x in stride(from: 0, to: buf.width, by: 2) {
+                        guard buf.alphaByte(x: x, y: y) >= 26 else { continue }
+                        let px = buf.rgba(x: x, y: y)
+                        let lo = min(px.r, px.g, px.b)
+                        let hi = max(px.r, px.g, px.b)
+                        XCTAssertGreaterThan(lo, minChannel)
+                        XCTAssertLessThanOrEqual(hi - lo, 0.20)
+                        if y < 4 && abs(x - buf.width / 2) <= 6 { topPeak = max(topPeak, lo) }
+                    }
+                }
+                for dx in 0..<8 {
+                    let lp = buf.rawBytes(x: dx, y: midY)
+                    leftPeak = max(leftPeak, CGFloat(min(lp.r, lp.g, lp.b)) / 255.0)
+                    let rp = buf.rawBytes(x: buf.width - 1 - dx, y: midY)
+                    rightPeak = max(rightPeak, CGFloat(min(rp.r, rp.g, rp.b)) / 255.0)
+                }
+                XCTAssertGreaterThan(topPeak, minTopSpecular)
+                XCTAssertGreaterThanOrEqual(leftPeak, 0.05, "Continuous left perimeter must stay visible")
+                XCTAssertGreaterThanOrEqual(rightPeak, 0.05, "Continuous right perimeter must stay visible")
+                XCTAssertEqual(buf.alphaByte(x: buf.width / 2, y: midY), 0, "Rim interior must remain crystal clear")
+            }
+        }
+    }
 }

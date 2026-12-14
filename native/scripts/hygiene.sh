@@ -159,37 +159,12 @@ if gitignore.is_file():
 else:
     err("Missing .gitignore")
 
-# 4. GlassDebug must be isolated by #if DEBUG
-glass_debug = root / "native/Sources/DotistApp/Design/GlassDebug.swift"
-if glass_debug.is_file():
-    gd_lines = [line.strip() for line in glass_debug.read_text().splitlines() if line.strip()]
-    if not gd_lines or gd_lines[0] != "#if DEBUG" or gd_lines[-1] != "#endif":
-        err("GlassDebug.swift must be wrapped in #if DEBUG ... #endif")
-
+# 4. Retired GlassDebug must not reappear in native/Sources
 for swift in (root / "native/Sources").rglob("*.swift"):
-    if swift == glass_debug:
-        continue
-    depth = 0
-    debug_depths: list[int] = []
     for lineno, line in enumerate(swift.read_text().splitlines(), 1):
-        stripped = line.strip()
-        if stripped.startswith("#if "):
-            depth += 1
-            if "DEBUG" in stripped and "!" not in stripped:
-                debug_depths.append(depth)
-        elif stripped.startswith("#else") or stripped.startswith("#elseif"):
-            if debug_depths and debug_depths[-1] == depth:
-                debug_depths.pop()
-                if stripped.startswith("#elseif") and "DEBUG" in stripped and "!" not in stripped:
-                    debug_depths.append(depth)
-        elif stripped.startswith("#endif"):
-            if debug_depths and debug_depths[-1] == depth:
-                debug_depths.pop()
-            depth = max(0, depth - 1)
-        elif "GlassDebug" in line or "glassDebug" in line:
-            if not debug_depths:
-                rel = swift.relative_to(root).as_posix()
-                err(f"Unguarded GlassDebug reference outside #if DEBUG: {rel}:{lineno}")
+        if "GlassDebug" in line or "glassDebug" in line:
+            rel = swift.relative_to(root).as_posix()
+            err(f"Retired GlassDebug reference found: {rel}:{lineno}")
 
 # 5. Tests must use makeTestDefaults instead of raw UserDefaults(suiteName:)
 app_tests = root / "native/Tests/DotistAppTests"

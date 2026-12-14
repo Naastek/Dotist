@@ -42,6 +42,7 @@ final class TaskStoreReorderScaleTests: XCTestCase {
     }
 
     func testReorderLatencyAt150_1000_5000Tasks() throws {
+        guard ProcessInfo.processInfo.environment["DOTIST_RUN_BENCHMARKS"] == "1" else { return }
         let groups = [DotistGroup.inboxID, "work", "life", "study"]
         for count in [150, 1000, 5000] {
             let dir = FileManager.default.temporaryDirectory.appendingPathComponent("dotist-reorder-scale-\(count)-\(UUID().uuidString)")

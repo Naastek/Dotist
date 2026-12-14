@@ -49,9 +49,6 @@ final class PanelFrameAnimation {
             guard let view = window.contentView else { currentProgress = 1; return }
             let link = view.displayLink(target: PanelFrameDisplayTarget(animation: self),
                                         selector: #selector(PanelFrameDisplayTarget.tick(_:)))
-            #if DOTIST_BENCH
-            if BenchPerf.enabled { BenchPerf.driverStarted(kind: target.height < start.height ? "collapse" : "expand", period: link.duration) }
-            #endif
             displayLink = link
             link.add(to: .main, forMode: .common)
             // The view's clock can pause if its window is ordered out mid-morph.
@@ -109,9 +106,6 @@ final class PanelFrameAnimation {
         let done = completion
         completion = nil
         stopDrivers()
-        #if DOTIST_BENCH
-        if BenchPerf.enabled { BenchPerf.end() }
-        #endif
         done?()
     }
     var currentProgress: Float = 0 {
@@ -149,18 +143,7 @@ final class PanelFrameAnimation {
     private func applyWindowFrame(_ window: NSWindow, progress: CGFloat) {
         let frame = Self.frame(from: start, to: target, progress: progress, previous: previous)
         if window.frame != frame {
-            #if DOTIST_BENCH
-            let setStart = CACurrentMediaTime()
-            BenchPerf.count(.panelSetFrame)
-            #endif
             window.setFrame(frame, display: progress >= 1 || displayLink == nil)
-            #if DOTIST_BENCH
-            BenchPerf.recordSetFrameMs((CACurrentMediaTime() - setStart) * 1000)
-            #endif
-        } else {
-            #if DOTIST_BENCH
-            BenchPerf.count(.panelSetFrameSkipped)
-            #endif
         }
         previous = window.frame
     }
@@ -214,14 +197,8 @@ private final class PanelFrameDisplayTarget: NSObject {
     init(animation: PanelFrameAnimation) { self.animation = animation }
     @objc func tick(_ link: CADisplayLink) {
         guard let animation else { link.invalidate(); return }
-        #if DOTIST_BENCH
-        if BenchPerf.enabled { BenchPerf.tickStart(linkTimestamp: link.timestamp, linkTargetTimestamp: link.targetTimestamp) }
-        #endif
         animation.advanceFrame(at: max(CACurrentMediaTime(), link.targetTimestamp),
                                displayPeriod: link.targetTimestamp - link.timestamp)
-        #if DOTIST_BENCH
-        if BenchPerf.enabled { BenchPerf.tickEnd() }
-        #endif
     }
 }
 

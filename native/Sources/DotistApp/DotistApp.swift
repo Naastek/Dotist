@@ -119,9 +119,6 @@ final class DotistDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, N
     private var appliedShortcutSignature: ShortcutSignature?
     private(set) var expandedSize = NSSize(width: 364, height: 620)
     private var idleTimer: Timer?
-    #if DOTIST_BENCH
-    private var benchDriver: BenchPerfDriver?
-    #endif
     private var moveCheck: DispatchWorkItem?
     private var menuStates: [(NSMenuItem, Bool)] = []
     private var preferredWindowFrame = NSRect.zero
@@ -278,21 +275,9 @@ final class DotistDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, N
         }
         NotificationCenter.default.addObserver(self, selector: #selector(screensChanged), name: NSApplication.didChangeScreenParametersNotification, object: nil)
         if !CommandLine.arguments.contains("--background") {
-            #if DOTIST_BENCH
-            if BenchPerf.noActivate {
-                panel.orderFrontRegardless()
-            } else {
-                panel.makeKeyAndOrderFront(nil)
-                NSApp.activate(ignoringOtherApps: true)
-            }
-            #else
             panel.makeKeyAndOrderFront(nil)
             NSApp.activate(ignoringOtherApps: true)
-            #endif
         }
-        #if DEBUG
-        GlassDebugState.shared.showPanel(avoiding: panel)
-        #endif
         model.mcp.focus = { [weak self] task in
             guard let self else { return }
             self.performMenuAction("show")
@@ -301,12 +286,6 @@ final class DotistDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, N
         if model.settings.mcpEnabled { model.mcp.start() }
         motion.onIdlePollingChange = { [weak self] in self?.syncIdleTimer() }
         syncIdleTimer()
-        #if DOTIST_BENCH
-        if BenchPerf.enabled {
-            benchDriver = BenchPerfDriver(toggle: { [weak self] in self?.toggleBubble() })
-            benchDriver?.start()
-        }
-        #endif
     }
 
     func windowDidResize(_ notification: Notification) {
@@ -454,9 +433,6 @@ final class DotistDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, N
     }
 
     private func updateIdleState() {
-        #if DOTIST_BENCH
-        BenchPerf.count(.idleTimer)
-        #endif
         motion.updateIdleState()
         groupPanels.forEach { $0.motion.updateIdleState() }
         syncIdleTimer()

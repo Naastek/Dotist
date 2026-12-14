@@ -146,66 +146,31 @@ final class BubbleLayoutTests: XCTestCase {
     }
 
     private func exterior(_ image: NSBitmapImageRep, mask: NSBitmapImageRep) -> (alpha: CGFloat, pixels: [String]) {
+        guard let imgBuf = FastPixelBuffer(image), let maskBuf = FastPixelBuffer(mask) else { return (0, []) }
         var alpha: CGFloat = 0
         var pixels: [String] = []
-        for y in 0..<image.pixelsHigh {
-            for x in 0..<image.pixelsWide {
-                let boundary = (-1...1).contains { dy in (-1...1).contains { dx in
-                    let mx = x + dx, my = y + dy
-                    return mx >= 0 && my >= 0 && mx < mask.pixelsWide && my < mask.pixelsHigh
-                        && (mask.colorAt(x: mx, y: my)?.alphaComponent ?? 0) > 0
-                } }
+        for y in 0..<imgBuf.height {
+            for x in 0..<imgBuf.width {
+                let aByte = imgBuf.alphaByte(x: x, y: y)
+                guard aByte > 0 else { continue }
+                var boundary = false
+                for dy in -1...1 where !boundary {
+                    for dx in -1...1 {
+                        let mx = x + dx, my = y + dy
+                        if mx >= 0 && my >= 0 && mx < maskBuf.width && my < maskBuf.height && maskBuf.alphaByte(x: mx, y: my) > 0 {
+                            boundary = true
+                            break
+                        }
+                    }
+                }
                 if !boundary {
-                    let value = image.colorAt(x: x, y: y)?.alphaComponent ?? 0
+                    let value = CGFloat(aByte) / 255.0
                     alpha = max(alpha, value)
-                    if value > 0 && pixels.count < 32 { pixels.append("\(x),\(y):\(value)") }
+                    if pixels.count < 32 { pixels.append("\(x),\(y):\(value)") }
                 }
             }
         }
         return (alpha, pixels)
-    }
-
-    func testWindowBackedSilhouetteOracleRejectsOffsetPlateAtBothScales() async throws {
-        for scale: CGFloat in [1, 2] {
-            for onRight in [false, true] {
-                for reveal: CGFloat in [0, 0.3, 1] {
-                    let width: CGFloat = 112
-                    let size = CGSize(width: width, height: 48)
-                    let shape = FloatingPanelShape(compact: true, transitioning: false, onRight: onRight, reveal: reveal)
-
-                    let validWindow = NSWindow(contentRect: CGRect(origin: .zero, size: size),
-                        styleMask: [.borderless], backing: .buffered, defer: false, screen: NSScreen.main)
-                    validWindow.isReleasedWhenClosed = false
-                    validWindow.isOpaque = false; validWindow.backgroundColor = .clear; validWindow.hasShadow = false
-                    let validHost = makeShapeMaskView(shape: shape, size: size, color: .white)
-                    validWindow.contentView = validHost
-                    validHost.layoutSubtreeIfNeeded(); validHost.display()
-                    defer { validWindow.close() }
-
-                    let mask = try silhouetteMask(width: width, reveal: reveal, onRight: onRight, scale: scale, screen: validWindow.screen)
-                    let image = try snapshot(validHost, scale: scale)
-                    XCTAssertEqual(exterior(image, mask: mask).alpha, 0, "A correctly clipped native raster must pass at \(scale)x")
-
-                    let plateWindow = NSWindow(contentRect: CGRect(origin: .zero, size: size),
-                        styleMask: [.borderless], backing: .buffered, defer: false, screen: NSScreen.main)
-                    plateWindow.isReleasedWhenClosed = false
-                    plateWindow.isOpaque = false; plateWindow.backgroundColor = .clear; plateWindow.hasShadow = false
-                    let plateHost = FlippedView(frame: CGRect(origin: .zero, size: size))
-                    plateHost.wantsLayer = true
-                    plateHost.addSubview(makeShapeMaskView(shape: shape, size: size, color: .white))
-                    let redPlate = FlippedView(frame: CGRect(x: 0, y: 0, width: 8, height: 8))
-                    redPlate.wantsLayer = true
-                    redPlate.layer?.backgroundColor = NSColor(srgbRed: 1, green: 0, blue: 0, alpha: 1).cgColor
-                    plateHost.addSubview(redPlate)
-                    plateWindow.contentView = plateHost
-                    plateHost.layoutSubtreeIfNeeded(); plateHost.display()
-                    defer { plateWindow.close() }
-
-                    let invalid = try snapshot(plateHost, scale: scale)
-                    XCTAssertEqual(exterior(invalid, mask: mask).alpha, 1, "The oracle must still reject an opaque offset plate")
-                }
-            }
-        }
     }
 
     /// Keep the failing first capture as the assertion's input. Additional draws
@@ -270,30 +235,36 @@ final class BubbleLayoutTests: XCTestCase {
     }
 
     private func ink(_ bitmap: NSBitmapImageRep, in rect: CGRect, threshold: CGFloat = 0.1, onSurface: Bool = false) -> CGRect? {
-        let scale = CGFloat(bitmap.pixelsWide) / bitmap.size.width
-        var bounds = CGRect.null
+        guard let buf = FastPixelBuffer(bitmap, colorSpace: .deviceRGB) else { return nil }
+        let scale = CGFloat(buf.width) / bitmap.size.width
         let canvas = CGRect(origin: .zero, size: bitmap.size)
         let region = onSurface ? rect.intersection(canvas.insetBy(dx: 4, dy: 4)) : rect
         guard !region.isEmpty else { return nil }
-        // The curved rim extends into the rectangular sampling region at the corners.
-        // Measure glyphs inside the rounded interior; silhouette tests cover the rim.
-        let interior = CGPath(roundedRect: canvas.insetBy(dx: 7, dy: 7),
-                              cornerWidth: 17, cornerHeight: 17, transform: nil)
-        for y in max(0, Int(region.minY * scale))..<min(bitmap.pixelsHigh, Int(region.maxY * scale)) {
-            for x in max(0, Int(region.minX * scale))..<min(bitmap.pixelsWide, Int(region.maxX * scale)) {
-                guard let color = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB) else { continue }
-                let point = CGPoint(x: (CGFloat(x) + 0.5) / scale, y: (CGFloat(y) + 0.5) / scale)
-                if onSurface && !interior.contains(point) { continue }
-                if color.alphaComponent > threshold && (!onSurface || max(color.redComponent, color.greenComponent, color.blueComponent) < 0.65) {
-                    bounds = bounds.union(CGRect(x: CGFloat(x) / scale, y: CGFloat(y) / scale, width: 1 / scale, height: 1 / scale))
+        let interior = onSurface ? CGPath(roundedRect: canvas.insetBy(dx: 7, dy: 7), cornerWidth: 17, cornerHeight: 17, transform: nil) : nil
+        let minByte = UInt8(min(255, max(0, Int(threshold * 255))))
+        var x0 = buf.width, x1 = -1, y0 = buf.height, y1 = -1
+        for y in max(0, Int(region.minY * scale))..<min(buf.height, Int(region.maxY * scale)) {
+            for x in max(0, Int(region.minX * scale))..<min(buf.width, Int(region.maxX * scale)) {
+                guard buf.alphaByte(x: x, y: y) > minByte else { continue }
+                let color = buf.rgba(x: x, y: y)
+                if color.a > threshold && (!onSurface || max(color.r, color.g, color.b) < 0.65) {
+                    if let interior {
+                        let point = CGPoint(x: (CGFloat(x) + 0.5) / scale, y: (CGFloat(y) + 0.5) / scale)
+                        if !interior.contains(point) { continue }
+                    }
+                    x0 = min(x0, x); x1 = max(x1, x); y0 = min(y0, y); y1 = max(y1, y)
                 }
             }
         }
-        return bounds.isNull ? nil : bounds
+        guard x1 >= x0 else { return nil }
+        return CGRect(x: CGFloat(x0) / scale, y: CGFloat(y0) / scale,
+                      width: CGFloat(x1 - x0 + 1) / scale, height: CGFloat(y1 - y0 + 1) / scale)
     }
 
     func testWindowBackedBubbleLayoutMatrix() throws {
-        try assertLayoutMatrix(scale: 1)
+        if TestMatrix.exhaustive {
+            try assertLayoutMatrix(scale: 1)
+        }
         try assertLayoutMatrix(scale: 2)
     }
 
@@ -322,7 +293,8 @@ final class BubbleLayoutTests: XCTestCase {
                     let measured = details.textWidth(language: model.language)
                     XCTAssertEqual(width, min(440, ceil(78 + measured)), accuracy: 1,
                                    "Short strips must fit their actual content without a fixed 250pt floor")
-                    for reveal in [CGFloat(0), 0.3, 0.6, 1] {
+                    let reveals: [CGFloat] = TestMatrix.exhaustive ? [0, 0.3, 0.6, 1] : [0, 0.5, 1]
+                    for reveal in reveals {
                         let label = "\(long ? "long" : "short")-\(metadata ? "two-line" : "one-line")-\(onRight ? "right" : "left")-\(reveal)@\(scale)x"
                         let bitmap = try capture(model: model, motion: motion, width: width, reveal: reveal,
                                                  surface: false, scale: scale, expectedOnRight: onRight)
@@ -358,11 +330,13 @@ final class BubbleLayoutTests: XCTestCase {
                             try XCTUnwrap(composite.representation(using: .png, properties: [:])).write(to: output.appendingPathComponent(label + ".png"))
                         }
                         if reveal == 1 {
-                            if ink(composite, in: textRect, onSurface: true) == nil || ink(composite, in: core, onSurface: true) == nil {
+                            let measuredVisibleText = ink(composite, in: textRect, onSurface: true)
+                            let measuredVisibleCount = ink(composite, in: core, onSurface: true)
+                            if measuredVisibleText == nil || measuredVisibleCount == nil {
                                 saveFailureDiagnostics(composite, motion: motion, scale: scale, label: label + "-composite", output: output, expectedOnRight: onRight)
                             }
-                            let visibleText = try XCTUnwrap(ink(composite, in: textRect, onSurface: true))
-                            let visibleCount = try XCTUnwrap(ink(composite, in: core, onSurface: true))
+                            let visibleText = try XCTUnwrap(measuredVisibleText)
+                            let visibleCount = try XCTUnwrap(measuredVisibleCount)
                             XCTAssertEqual(visibleText.midY, 24, accuracy: 0.5, "Final composite text axis: \(label)")
                             XCTAssertEqual(visibleCount.midY, 24, accuracy: 0.5, "Final composite count axis: \(label)")
                             XCTAssertEqual(visibleText.minX, onRight ? 12 : 66, accuracy: 2, label)

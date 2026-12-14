@@ -214,7 +214,7 @@ final class DateFilterContentClickView: NSView {
 
 /// Bounded ease-out motion clock for date filter pushdown and label selection scale/weight crossfade.
 @MainActor
-final class DateFilterSelectionMotion: ObservableObject {
+final class DateFilterSelectionMotion {
     static let duration = 0.16
     #if DEBUG
     struct Sample {
@@ -233,7 +233,7 @@ final class DateFilterSelectionMotion: ObservableObject {
     }
     #endif
 
-    @Published private(set) var fraction: CGFloat
+    private(set) var fraction: CGFloat
     var onFractionChanged: ((CGFloat) -> Void)?
     private var timer: Timer?
 

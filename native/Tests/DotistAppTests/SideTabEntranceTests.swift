@@ -30,8 +30,8 @@ final class SideTabEntranceTests: XCTestCase {
 
     func testHiddenRowsHaveNoNativeCaptureSurface() async throws {
         _ = NSApplication.shared
-        let directory = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-            .deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent(".cache/side-tabs-entrance/hidden-" + UUID().uuidString)
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("dotist-sidetabs-hidden-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let model = try AppModel(store: TaskStore(databasePath: directory.appendingPathComponent("tasks.sqlite").path))
         let panel = DotistPanel(contentRect: CGRect(x: 500, y: 100, width: 364, height: 620),
@@ -53,13 +53,11 @@ final class SideTabEntranceTests: XCTestCase {
 
 @MainActor
 final class SideTabEntranceSamplingTests: XCTestCase {
-    private var evidence: URL {
-        URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-            .deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent(".cache/side-tabs-entrance/frames")
+    private var evidence: URL? {
+        TestArtifacts.optionalDirectory(subdir: "side-tabs-entrance")
     }
 
     func testOneSeveralAndOneHundredRowsUseOrderedCurvedSamplesWithBoundedCompletion() throws {
-        try FileManager.default.createDirectory(at: evidence, withIntermediateDirectories: true)
         var records = ["count,time,row,progress,width,pixelAlpha"]
         for count in [1, 3, 100] {
             let ids = (0..<count).map(String.init)
@@ -68,14 +66,13 @@ final class SideTabEntranceSamplingTests: XCTestCase {
             let initial = entrance.values(ids: ids, at: 10)
             XCTAssertTrue(initial.allSatisfy { $0 == 0 }, "Opening must begin with no painted rows")
             let interval = min(0.035, 0.28 / Double(max(1, count - 1)))
-            for step in 0...56 {
+            let steps = TestMatrix.exhaustive ? Array(0...56) : [0, 4, 12, 24, 36, 48, 56]
+            for step in steps {
                 let elapsed = Double(step) / 120
-                // Sampling/update on every display tick must not reset the origin.
                 entrance.update(ids: ids, visible: true, at: 10 + elapsed, reduceMotion: false)
                 let values = entrance.values(ids: ids, at: 10 + elapsed)
                 let image = try XCTUnwrap(SideTabsSnapshot.render(names: ids, language: "en", scheme: .light,
                     inward: false, expanded: false, showLabels: false, entrance: values))
-                let bitmap = NSBitmapImageRep(cgImage: image.image)
                 let innerWidth = SideTabGeometry.collapsedWidth - SideTabGeometry.railPadding * 2
                 for (index, rect) in image.tabs.enumerated() {
                     let t = min(1, max(0, (elapsed - Double(index) * interval) / 0.18))
@@ -85,7 +82,8 @@ final class SideTabEntranceSamplingTests: XCTestCase {
                     XCTAssertEqual(rect.width, innerWidth, accuracy: 0.000001)
                     records.append("\(count),\(elapsed),\(index),\(values[index]),\(rect.width),\(values[index])")
                 }
-                if count == 3 && step.isMultiple(of: 4) {
+                if let evidence, count == 3 && step.isMultiple(of: 4) {
+                    let bitmap = NSBitmapImageRep(cgImage: image.image)
                     try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
                         .write(to: evidence.appendingPathComponent("entrance-\(step)-120s.png"))
                 }
@@ -95,7 +93,9 @@ final class SideTabEntranceSamplingTests: XCTestCase {
                 XCTAssertGreaterThan(entrance.values(ids: ids, at: 10.09)[0], 0.5, "Ease-out must exceed linear progress halfway")
             }
         }
-        try records.joined(separator: "\n").write(to: evidence.appendingPathComponent("samples.csv"), atomically: true, encoding: .utf8)
+        if let evidence {
+            try records.joined(separator: "\n").write(to: evidence.appendingPathComponent("samples.csv"), atomically: true, encoding: .utf8)
+        }
     }
 
     func testRapidReverseRetargetsEachIDWithoutJumpOrRecurringDelay() throws {
@@ -147,7 +147,6 @@ final class SideTabEntranceSamplingTests: XCTestCase {
     }
 
     func testSelectedPixelDistinctionAndSolidAccessibilityFallbackAcrossThemes() throws {
-        try FileManager.default.createDirectory(at: evidence, withIntermediateDirectories: true)
         for scheme in [DotistColorScheme.light, .dark] {
             for inward in [false, true] {
                 for color in DotistGroupColor.allCases {
@@ -179,7 +178,7 @@ final class SideTabEntranceSamplingTests: XCTestCase {
                         XCTAssertGreaterThan(delta, 0.05, "\(scheme), \(color), protection=\(protection)")
                         let railBg = try XCTUnwrap(bitmap.colorAt(x: Int(SideTabGeometry.collapsedWidth * scale / 2), y: Int(2 * scale))?.usingColorSpace(.deviceRGB))
                         XCTAssertEqual(railBg.alphaComponent, protection == 0 ? 0.85 : 1, accuracy: 0.03)
-                        if color == .none || color == .teal {
+                        if let evidence, color == .none || color == .teal {
                             try XCTUnwrap(bitmap.representation(using: .png, properties: [:])).write(to:
                                 evidence.appendingPathComponent("selected-\(scheme)-inward\(inward)-\(color)-protection\(protection).png"))
                         }
@@ -210,8 +209,7 @@ final class SideTabEntranceControllerTests: XCTestCase {
         let child: NSWindow
         init(inward: Bool = false) throws {
             _ = NSApplication.shared
-            let directory = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-                .deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent(".cache/side-tabs-entrance/fixture-" + UUID().uuidString)
+            let directory = FileManager.default.temporaryDirectory.appendingPathComponent("dotist-sidetabs-fixture-" + UUID().uuidString)
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             model = try AppModel(store: TaskStore(databasePath: directory.appendingPathComponent("tasks.sqlite").path))
             state.groupID = model.visibleGroups.first?.id

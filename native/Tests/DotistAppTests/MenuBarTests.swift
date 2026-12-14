@@ -157,9 +157,11 @@ final class MenuBarTests: XCTestCase {
 
     func testTemplateButtonsInLightAndDarkAppearances() throws {
         _ = NSApplication.shared
+        let counts: [Int?] = TestMatrix.exhaustive ? [nil, 0, 1, 9, 10, 99, 100] : [nil, 9, 100]
+        let scales = TestMatrix.exhaustive ? [1, 2] : [2]
         for (theme, name) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
-            for scale in [1, 2] {
-                for count in [nil, 0, 1, 9, 10, 99, 100] as [Int?] {
+            for scale in scales {
+                for count in counts {
                     let image = MenuBarImage.make(count: count, accessibilityDescription: "test")
                     let button = NSButton(image: image, target: nil, action: nil)
                     button.isBordered = false
@@ -176,11 +178,12 @@ final class MenuBarTests: XCTestCase {
                         button.displayIgnoringOpacity(button.bounds, in: NSGraphicsContext.current!)
                     }
                     NSGraphicsContext.restoreGraphicsState()
+                    let buf = try XCTUnwrap(FastPixelBuffer(rep, colorSpace: .deviceRGB))
                     var contrastPixels = 0
-                    for y in 0..<rep.pixelsHigh {
-                        for x in 0..<rep.pixelsWide {
-                            let color = try XCTUnwrap(rep.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB))
-                            if theme == "dark" ? color.redComponent > 0.5 : color.redComponent < 0.5 { contrastPixels += 1 }
+                    for y in 0..<buf.height {
+                        for x in 0..<buf.width {
+                            let c = buf.rgba(x: x, y: y)
+                            if theme == "dark" ? c.r > 0.5 : c.r < 0.5 { contrastPixels += 1 }
                         }
                     }
                     XCTAssertGreaterThan(contrastPixels, 40 * scale * scale, "Template must contrast with \(theme) background")
@@ -211,12 +214,10 @@ final class MenuBarTests: XCTestCase {
         func expected(_ count: Int) -> String {
             model.todayCountLabel(count)
         }
-        func waitForCount(_ count: Int) async {
-            let predicate = NSPredicate { _, _ in controller.item?.button?.toolTip == expected(count) }
-            let update = expectation(for: predicate, evaluatedWith: nil)
-            await fulfillment(of: [update], timeout: 3)
+        func waitForCount(_ count: Int) async throws {
+            try await waitUntil(timeout: 3) { controller.item?.button?.toolTip == expected(count) }
         }
-        await waitForCount(0)
+        try await waitForCount(0)
         let item = try XCTUnwrap(controller.item)
         let button = try XCTUnwrap(item.button)
         XCTAssertEqual(button.title, "")
@@ -227,31 +228,27 @@ final class MenuBarTests: XCTestCase {
         XCTAssertTrue(item.isVisible)
         XCTAssertEqual(item.length, NSStatusItem.variableLength)
         XCTAssertGreaterThan(button.frame.width, 0)
-        print("Status item width=\(button.frame.width) visible=\(item.isVisible) window=\(String(describing: button.window?.frame))")
 
         _ = try store.addTask(title: "overdue", dueDate: "2026-11-01")
-        await waitForCount(1)
+        try await waitForCount(1)
         XCTAssertEqual(button.title, "")
         XCTAssertEqual(button.image?.size, MenuBarImage.size(count: 1))
         XCTAssertEqual(button.accessibilityLabel(), expected(1))
         _ = try store.addTask(title: "tomorrow", dueDate: "2026-11-03")
         _ = try store.addTask(title: "undated")
-        let snapshotArrived = expectation(for: NSPredicate { _, _ in model.tasks.count == 3 }, evaluatedWith: nil)
-        await fulfillment(of: [snapshotArrived], timeout: 3)
+        try await waitUntil(timeout: 3) { model.tasks.count == 3 }
         XCTAssertEqual(button.toolTip, expected(1))
         now = calendar.date(byAdding: .day, value: 1, to: now)!
         NotificationCenter.default.post(name: .NSCalendarDayChanged, object: nil)
-        await waitForCount(2)
+        try await waitForCount(2)
         XCTAssertEqual(button.accessibilityLabel(), expected(2))
         XCTAssertEqual(button.title, "")
 
-        // Switching trayFilter to "all" updates both count and tooltip to reflect all open top-level tasks.
         var allPatch = DotistSettingsPatch()
         allPatch.trayFilter = "all"
         model.updateSettings(allPatch)
         let expectedAll = model.text("共有 {n} 件未完成任务").replacingOccurrences(of: "{n}", with: "3")
-        let allUpdated = expectation(for: NSPredicate { _, _ in controller.item?.button?.toolTip == expectedAll }, evaluatedWith: nil)
-        await fulfillment(of: [allUpdated], timeout: 3)
+        try await waitUntil(timeout: 3) { controller.item?.button?.toolTip == expectedAll }
         XCTAssertEqual(button.accessibilityLabel(), expectedAll)
         XCTAssertEqual(button.image?.size, MenuBarImage.size(count: 3))
     }
@@ -271,11 +268,12 @@ final class MenuBarTests: XCTestCase {
         for index in 0..<100 { _ = try store.addTask(title: "Task \(index)", dueDate: today) }
         let model = try AppModel(store: store)
         let controller = MenuBarController(model: model, perform: { _ in })
+        #if DEBUG
+        controller.rotateIntervalOverride = 0.05
+        #endif
         defer { if let item = controller.item { NSStatusBar.system.removeStatusItem(item) } }
-        func wait(_ description: String, _ condition: @escaping () -> Bool) async {
-            let ready = expectation(for: NSPredicate { _, _ in condition() }, evaluatedWith: nil, handler: nil)
-            ready.expectationDescription = description
-            await fulfillment(of: [ready], timeout: 4)
+        func wait(_ description: String, _ condition: @MainActor @escaping () -> Bool) async throws {
+            try await waitUntil(timeout: 4) { condition() }
         }
         func publish(_ patch: DotistSettingsPatch) async {
             let succeeded = await withCheckedContinuation { continuation in
@@ -284,32 +282,32 @@ final class MenuBarTests: XCTestCase {
             XCTAssertTrue(succeeded, "Settings update must publish through AppModel")
             XCTAssertNil(model.error)
         }
-        await wait("Initial count", { controller.item?.button?.toolTip?.contains("100") == true })
+        try await wait("Initial count", { controller.item?.button?.toolTip?.contains("100") == true })
         XCTAssertTrue(try XCTUnwrap(controller.item).isVisible)
         XCTAssertTrue(try XCTUnwrap(controller.item?.button?.accessibilityLabel()).contains("100"))
         for mode in ["icon", "next", "next_date", "rotate", "count"] {
             patch = DotistSettingsPatch(); patch.trayMode = mode
             await publish(patch)
             XCTAssertEqual(model.settings.trayMode, mode)
-            await wait("Mode \(mode)", { model.settings.trayMode == mode && (mode == "icon" || mode == "count" ? controller.item?.button?.title == "" : controller.item?.button?.title.isEmpty == false) })
+            try await wait("Mode \(mode)", { model.settings.trayMode == mode && (mode == "icon" || mode == "count" ? controller.item?.button?.title == "" : controller.item?.button?.title.isEmpty == false) })
             XCTAssertNotNil(controller.item?.button?.image?.tiffRepresentation)
             XCTAssertTrue(controller.item?.button?.image?.isTemplate == true)
             XCTAssertLessThan(try XCTUnwrap(controller.item?.button).frame.width, 600, "Text mode must remain bounded")
             if mode == "rotate" {
                 let initial = controller.item?.button?.title
-                await wait("Rotation advances", { controller.item?.button?.title != initial })
+                try await wait("Rotation advances", { controller.item?.button?.title != initial })
             }
         }
         let work = try store.addGroup(name: "Work")
         patch = DotistSettingsPatch(); patch.trayGroup = work.id
         await publish(patch)
         XCTAssertEqual(model.settings.trayGroup, work.id)
-        await wait("Empty group count", { controller.item?.button?.toolTip?.contains("0") == true && controller.item?.button?.toolTip?.contains("100") == false })
+        try await wait("Empty group count", { controller.item?.button?.toolTip?.contains("0") == true && controller.item?.button?.toolTip?.contains("100") == false })
         for enabled in [false, true, false, true] {
             patch = DotistSettingsPatch(); patch.showMenubar = enabled
             await publish(patch)
             XCTAssertEqual(model.settings.showMenubar, enabled)
-            await wait("showMenubar=\(enabled)", { enabled ? controller.item?.isVisible == true : controller.item == nil })
+            try await wait("showMenubar=\(enabled)", { enabled ? controller.item?.isVisible == true : controller.item == nil })
         }
         XCTAssertFalse(try store.settings().showDock, "Do not change user settings to recover the menu bar")
     }

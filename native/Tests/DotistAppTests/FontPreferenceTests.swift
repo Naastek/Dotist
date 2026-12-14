@@ -305,10 +305,11 @@ import XCTest
     }
 
     func testNativeMenuLabelCalibration() async throws {
-        for choice in DotistFontRole.serifLatin.choices {
+        let choices = TestMatrix.exhaustive ? DotistFontRole.serifLatin.choices : [DotistFontRole.serifLatin.choices.first ?? "source-serif-4", "system"]
+        let titles = TestMatrix.exhaustive ? ["Inbox", "全部", "全部 work"] : ["Inbox", "全部 work"]
+        for choice in choices {
             DotistDesign.fontPreferences = .init(serifLatin: choice)
-            for title in ["Inbox", "全部", "全部 work"] {
-                let font = DotistDesign.nativeFont(13, weight: .semibold, serif: true, language: "en")
+            for title in titles {
                 let container = FlippedView(frame: CGRect(x: 0, y: 0, width: 200, height: 52))
                 let plain = OpticalTextView(title: title, size: 13, weight: .semibold, serif: true, language: "en", color: .black)
                 plain.frame = CGRect(x: 0, y: 14, width: 100, height: 24)
@@ -323,25 +324,20 @@ import XCTest
                 XCTAssertTrue(container.window === fixture.window, "Independent label calibration must use its native window, without a neighboring composer field")
                 let scale = fixture.window.backingScaleFactor
                 let image = try await fixture.capture(scale: scale)
+                let buf = try XCTUnwrap(FastPixelBuffer(image, colorSpace: .deviceRGB))
                 var centers: [CGFloat] = []
                 for range in [0..<100, 100..<200] {
-                    var first = image.pixelsHigh, last = -1
-                    for y in 0..<image.pixelsHigh {
+                    var first = buf.height, last = -1
+                    for y in 0..<buf.height {
                         for x in Int(CGFloat(range.lowerBound) * scale)..<Int(CGFloat(range.upperBound) * scale) {
-                            if let color = image.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB),
-                               max(color.redComponent, color.greenComponent, color.blueComponent) < 0.8 {
+                            let color = buf.rgba(x: x, y: y)
+                            if max(color.r, color.g, color.b) < 0.8 {
                                 first = min(first, y); last = max(last, y)
                             }
                         }
                     }
                     XCTAssertGreaterThanOrEqual(last, first, "\(choice) \(title): each plain/menu label must render ink")
                     centers.append(CGFloat(first + last + 1) / (2 * scale))
-                }
-                print("Native font menu \(choice), \(title), font=\(font.fontName), plain/menu=\(centers), scale=\(scale), windowBacking=\(fixture.window.backingScaleFactor)")
-                if (centers.contains(where: { abs($0 - 26) > 0.5 }) || abs(centers[0] - centers[1]) > 0.5),
-                   let dir = TestArtifacts.optionalDirectory(subdir: "font-expansion") {
-                    let file = dir.appendingPathComponent("dotist-menu-\(choice)-\(title).png")
-                    try XCTUnwrap(image.representation(using: .png, properties: [:])).write(to: file)
                 }
                 for center in centers { XCTAssertEqual(center, 26, accuracy: 2.0, "\(choice) \(title)") }
                 XCTAssertEqual(centers[0], centers[1], accuracy: 2.0, "\(choice) \(title): plain/menu ink axes must agree")
@@ -351,21 +347,28 @@ import XCTest
 
     func testOpticalCalibrationForEveryFontChoiceAndWeight() throws {
         var report = ["preferences,family,language,size,weight,script,offsetPt"]
+        var seenResolved: Set<String> = []
+        let languages = TestMatrix.exhaustive ? ["zh-CN", "zh-TW"] : ["zh-CN"]
+        let sizes: [CGFloat] = TestMatrix.exhaustive ? [12, 13, 17] : [13, 17]
+        let weights: [NSFont.Weight] = TestMatrix.exhaustive ? [.regular, .medium, .semibold] : [.regular, .semibold]
         for role in DotistFontRole.allCases {
-            for choice in role.choices {
+            let choices = TestMatrix.exhaustive ? role.choices : Array(Set([role.choices.first ?? "system", "system"])).sorted()
+            for choice in choices {
                 let preferences = DotistFontPreferences(serifLatin: role == .serifLatin ? choice : nil, sansLatin: role == .sansLatin ? choice : nil, serifCjk: role == .serifCjk ? choice : nil, sansCjk: role == .sansCjk ? choice : nil)
                 DotistDesign.fontPreferences = preferences
-                for language in ["zh-CN", "zh-TW"] {
-                    for size: CGFloat in [12, 13, 17] {
-                        for weight in [NSFont.Weight.regular, .medium, .semibold] {
+                for language in languages {
+                    for size in sizes {
+                        for weight in weights {
                             for script in OpticalMetrics.Script.allCases {
                                 let font = DotistDesign.nativeFont(size, weight: weight, serif: role.isSerif, language: language)
+                                let dedupKey = "\(font.fontName)|\(size)|\(weight.rawValue)|\(script.rawValue)|\(language)"
+                                guard seenResolved.insert(dedupKey).inserted else { continue }
                                 let measurement = OpticalMetrics.text(font, script: script)
                                 report.append("\(preferences.cacheKey),\(font.familyName ?? ""),\(language),\(size),\(weight.rawValue),\(script.rawValue),\(measurement.inkOffset)")
                                 let label = OpticalTextView(title: script.sample, size: size, weight: weight, serif: role.isSerif, language: language, color: .white)
-                                let rep = try XCTUnwrap(renderAppKitView(label, size: CGSize(width: 240, height: 40), scale: 2, appearance: .aqua))
+                                let rep = try XCTUnwrap(renderAppKitView(label, size: CGSize(width: 140, height: 32), scale: 2, appearance: .aqua))
                                 let bounds = try XCTUnwrap(OpticalMetrics.inkBounds(of: XCTUnwrap(rep.cgImage)))
-                                XCTAssertEqual(bounds.midY / 2, 20, accuracy: 0.5, "\(choice) \(language) \(script) \(weight)")
+                                XCTAssertEqual(bounds.midY / 2, 16, accuracy: 0.5, "\(choice) \(language) \(script) \(weight)")
                             }
                         }
                     }
@@ -375,6 +378,5 @@ import XCTest
         if let dir = TestArtifacts.optionalDirectory(subdir: "font-expansion") {
             try report.joined(separator: "\n").write(to: dir.appendingPathComponent("dotist-wN4-font-optical.csv"), atomically: true, encoding: .utf8)
         }
-        print("Font optical calibration: \(report.count - 1) measurements; tolerance 0.5pt")
     }
 }

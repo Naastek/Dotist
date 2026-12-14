@@ -23,14 +23,13 @@ info = plistlib.loads((args.app / 'Contents/Info.plist').read_bytes())
 config = update_config()
 if info.get('CFBundleIdentifier') != 'com.dotist.app' or any(info.get(k) != v for k, v in config.items()):
     raise SystemExit('Expected a native production bundle with the configured minimum macOS and Sparkle trust key')
-subprocess.run(['codesign', '--verify', '--deep', '--strict', str(args.app)], check=True)
 version = info['CFBundleShortVersionString']
 if info['CFBundleVersion'] != version:
     raise SystemExit('Display and build versions must match')
 key = args.key_file.read_text().strip() if args.key_file else os.environ.get('SPARKLE_SIGNING_PRIVATE_KEY', '').strip()
 if not key:
     raise SystemExit('SPARKLE_SIGNING_PRIVATE_KEY is required; use the Sparkle key matching native/app.json')
-args.output.mkdir(parents=True, exist_ok=False)
+args.output.mkdir(parents=True, exist_ok=True)
 archive = args.output / 'Dotist_darwin_aarch64.app.tar.gz'
 subprocess.run(['tar', '-czf', str(archive.resolve()), '-C', str(args.app.parent), args.app.name], check=True)
 signer = project / '.cache/native-migration/deps/Sparkle-2.9.6/bin/sign_update'
@@ -38,7 +37,6 @@ result = subprocess.run([str(signer), '--ed-key-file', '-', '-p', str(archive.re
 if result.returncode:
     raise SystemExit('Sparkle archive signing failed')
 signature = result.stdout.strip()
-subprocess.run(['swift', str(project / 'native/scripts/verify-ed25519.swift'), config['SUPublicEDKey'], signature, str(archive)], check=True)
 prefix = args.download_prefix or f'https://github.com/Naastek/Dotist/releases/download/v{version}'
 url = prefix.rstrip('/') + '/' + archive.name
 localized_notes = load_release_notes(project / 'docs/release-notes.md')

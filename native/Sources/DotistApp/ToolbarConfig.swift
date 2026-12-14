@@ -12,7 +12,7 @@ enum ToolbarVisibility: String, Codable, CaseIterable {
 /// Stored in UserDefaults so the task data model stays untouched.
 @MainActor
 final class ToolbarConfig: ObservableObject {
-    static let shared = ToolbarConfig()
+    static let shared = ToolbarConfig(defaults: DotistProcessDefaults.standard)
     private static let key = "dotist.toolbar.v1"
     private struct Stored: Codable {
         var order: [ToolbarItem]
@@ -59,7 +59,7 @@ final class ToolbarConfig: ObservableObject {
     static let defaultVisibility: [ToolbarItem: ToolbarVisibility] =
         [.filter: .hover, .completion: .hover, .calendar: .hover, .views: .hover, .pin: .hover, .lock: .hover, .color: .hover, .collapse: .always]
 
-    init(defaults: UserDefaults = .standard) {
+    init(defaults: UserDefaults = DotistProcessDefaults.standard) {
         self.defaults = defaults
         if let data = defaults.data(forKey: Self.key),
            let stored = try? JSONDecoder().decode(Stored.self, from: data) {

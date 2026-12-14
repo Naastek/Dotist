@@ -50,9 +50,6 @@ final class ShadowInvalidationView: NSView {
 
     func refresh() {
         guard !closed, let window, window.hasShadow else { return }
-        #if DOTIST_BENCH
-        BenchPerf.count(.shadowRefresh)
-        #endif
         window.invalidateShadow()
         deadline = now.addingTimeInterval(0.45)
         guard timer == nil, refreshDisplayLink == nil else { return }
@@ -79,9 +76,6 @@ final class ShadowInvalidationView: NSView {
     }
 
     fileprivate func refreshFrame() {
-        #if DOTIST_BENCH
-        BenchPerf.count(.shadowTick)
-        #endif
         window?.invalidateShadow()
         if window == nil || now >= deadline {
             timer?.invalidate(); timer = nil

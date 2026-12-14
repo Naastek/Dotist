@@ -18,14 +18,20 @@ final class GlassCornerContainmentTests: XCTestCase {
     }
 
     func testPhysicalRimHasZeroPixelsOutsideContinuousCornerAcrossAllScales() throws {
-        let specs: [(LiquidGlassOpticsRenderer.FormKind, CGSize, CGFloat)] = [
-            (.bubble, CGSize(width: 44, height: 44), 22),
-            (.strip, CGSize(width: 236, height: 44), 22),
-            (.expanded, CGSize(width: 360, height: 616), 18),
-            (.expanded, CGSize(width: 556, height: 108), 18), // QuickAddWindow inner glass
-            (.expanded, CGSize(width: 636, height: 436), 18), // CommandPalette inner glass
-        ]
-        let scales: [CGFloat] = [1.0, 1.25, 1.5, 2.0, 3.0]
+        let specs: [(LiquidGlassOpticsRenderer.FormKind, CGSize, CGFloat)] = TestMatrix.exhaustive
+            ? [
+                (.bubble, CGSize(width: 44, height: 44), 22),
+                (.strip, CGSize(width: 236, height: 44), 22),
+                (.expanded, CGSize(width: 360, height: 616), 18),
+                (.expanded, CGSize(width: 556, height: 108), 18),
+                (.expanded, CGSize(width: 636, height: 436), 18),
+            ]
+            : [
+                (.bubble, CGSize(width: 44, height: 44), 22),
+                (.strip, CGSize(width: 236, height: 44), 22),
+                (.expanded, CGSize(width: 360, height: 616), 18),
+            ]
+        let scales: [CGFloat] = TestMatrix.exhaustive ? [1.0, 1.25, 1.5, 2.0, 3.0] : [1.0, 2.0]
 
         for scale in scales {
             for dark in [false, true] {
@@ -38,7 +44,7 @@ final class GlassCornerContainmentTests: XCTestCase {
                     XCTAssertEqual(cg.width, expectedW, "Width mismatch for scale=\(scale) form=\(form)")
                     XCTAssertEqual(cg.height, expectedH, "Height mismatch for scale=\(scale) form=\(form)")
 
-                    let rep = NSBitmapImageRep(cgImage: cg)
+                    let buf = try XCTUnwrap(FastPixelBuffer(NSBitmapImageRep(cgImage: cg)))
                     let rect = CGRect(origin: .zero, size: size)
                     let path = DotistContinuousPath.roundedRect(in: rect, cornerRadius: radius)
                     let invScale = 1.0 / scale
@@ -46,18 +52,17 @@ final class GlassCornerContainmentTests: XCTestCase {
 
                     var exteriorLeakCount = 0
                     var maxLeakAlpha: CGFloat = 0
-                    for py in 0..<rep.pixelsHigh {
-                        if py >= cornerZone && py < rep.pixelsHigh - cornerZone { continue }
+                    for py in 0..<buf.height {
+                        if py >= cornerZone && py < buf.height - cornerZone { continue }
                         let yPt = (CGFloat(py) + 0.5) * invScale
-                        for px in 0..<rep.pixelsWide {
-                            if px >= cornerZone && px < rep.pixelsWide - cornerZone { continue }
+                        for px in 0..<buf.width {
+                            if px >= cornerZone && px < buf.width - cornerZone { continue }
+                            let aByte = buf.alphaByte(x: px, y: py)
+                            guard aByte > 0 else { continue }
                             let xPt = (CGFloat(px) + 0.5) * invScale
                             if !path.contains(CGPoint(x: xPt, y: yPt)) {
-                                let alpha = try XCTUnwrap(rep.colorAt(x: px, y: py)).alphaComponent
-                                if alpha > 0 {
-                                    exteriorLeakCount += 1
-                                    maxLeakAlpha = max(maxLeakAlpha, alpha)
-                                }
+                                exteriorLeakCount += 1
+                                maxLeakAlpha = max(maxLeakAlpha, CGFloat(aByte) / 255.0)
                             }
                         }
                     }
@@ -74,26 +79,28 @@ final class GlassCornerContainmentTests: XCTestCase {
         let rect = CGRect(origin: .zero, size: size)
         let path = DotistContinuousPath.roundedRect(in: rect, cornerRadius: radius)
 
-        for scale: CGFloat in [1.0, 1.5, 2.0, 3.0] {
+        let scales: [CGFloat] = TestMatrix.exhaustive ? [1.0, 1.5, 2.0, 3.0] : [1.5, 2.0]
+        for scale in scales {
             let cg = try XCTUnwrap(LiquidGlassOpticsRenderer.featheredInteriorMask(
                 size: size, cornerRadius: radius, insetPt: 1.75, featherPt: 10.0, scale: scale
             ))
             XCTAssertEqual(cg.width, Int((size.width * scale).rounded()), "Mask must scale with display scale \(scale)")
             XCTAssertEqual(cg.height, Int((size.height * scale).rounded()))
 
-            let rep = NSBitmapImageRep(cgImage: cg)
+            let buf = try XCTUnwrap(FastPixelBuffer(NSBitmapImageRep(cgImage: cg)))
             let invScale = 1.0 / scale
             let cornerZone = Int(ceil((radius * 1.6 + 2) * scale))
-            for py in 0..<rep.pixelsHigh {
-                if py >= cornerZone && py < rep.pixelsHigh - cornerZone { continue }
+            for py in 0..<buf.height {
+                if py >= cornerZone && py < buf.height - cornerZone { continue }
                 let yPt = (CGFloat(py) + 0.5) * invScale
-                for px in 0..<rep.pixelsWide {
-                    if px >= cornerZone && px < rep.pixelsWide - cornerZone { continue }
+                for px in 0..<buf.width {
+                    if px >= cornerZone && px < buf.width - cornerZone { continue }
+                    let aByte = buf.alphaByte(x: px, y: py)
+                    guard aByte > 0 else { continue }
                     let xPt = (CGFloat(px) + 0.5) * invScale
                     if !path.contains(CGPoint(x: xPt, y: yPt)) {
-                        let alpha = try XCTUnwrap(rep.colorAt(x: px, y: py)).alphaComponent
-                        XCTAssertEqual(alpha, 0, accuracy: 0.001,
-                            "Interior mask leaked outside continuous corner at (\(px), \(py)) scale=\(scale)")
+                        XCTFail("Interior mask leaked outside continuous corner at (\(px), \(py)) scale=\(scale) alpha=\(aByte)")
+                        return
                     }
                 }
             }
@@ -298,21 +305,29 @@ final class GlassCornerContainmentTests: XCTestCase {
 
                 let mask = try continuousMask(size: size, scale: scale)
 
+                let repBuf = try XCTUnwrap(FastPixelBuffer(rep))
+                let maskBuf = try XCTUnwrap(FastPixelBuffer(mask))
+
                 let cornerZone = Int(ceil(28 * scale))
                 var maxExteriorAlpha: CGFloat = 0
-                for py in 0..<rep.pixelsHigh {
-                    if py >= cornerZone && py < rep.pixelsHigh - cornerZone { continue }
-                    for px in 0..<rep.pixelsWide {
-                        if px >= cornerZone && px < rep.pixelsWide - cornerZone { continue }
-                        let hasMaskNeighbor = (-1...1).contains { dy in
-                            (-1...1).contains { dx in
+                for py in 0..<repBuf.height {
+                    if py >= cornerZone && py < repBuf.height - cornerZone { continue }
+                    for px in 0..<repBuf.width {
+                        if px >= cornerZone && px < repBuf.width - cornerZone { continue }
+                        let aByte = repBuf.alphaByte(x: px, y: py)
+                        guard aByte > 0 else { continue }
+                        var hasMaskNeighbor = false
+                        for dy in -1...1 where !hasMaskNeighbor {
+                            for dx in -1...1 {
                                 let mx = px + dx, my = py + dy
-                                return mx >= 0 && my >= 0 && mx < mask.pixelsWide && my < mask.pixelsHigh
-                                    && (mask.colorAt(x: mx, y: my)?.alphaComponent ?? 0) > 0
+                                if mx >= 0 && my >= 0 && mx < maskBuf.width && my < maskBuf.height && maskBuf.alphaByte(x: mx, y: my) > 0 {
+                                    hasMaskNeighbor = true
+                                    break
+                                }
                             }
                         }
                         if !hasMaskNeighbor {
-                            maxExteriorAlpha = max(maxExteriorAlpha, try XCTUnwrap(rep.colorAt(x: px, y: py)).alphaComponent)
+                            maxExteriorAlpha = max(maxExteriorAlpha, CGFloat(aByte) / 255.0)
                         }
                     }
                 }

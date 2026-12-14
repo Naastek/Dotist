@@ -1389,9 +1389,6 @@ private final class SideTabDisplayTarget: NSObject {
             link.invalidate()
             return
         }
-        #if DOTIST_BENCH
-        BenchPerf.count(.sideTabTick)
-        #endif
         controller.synchronize()
     }
 }
@@ -1680,9 +1677,6 @@ final class SideTabsController: NSObject {
             return
         }
         let hostVisible = resolveHostVisible()
-        #if DOTIST_BENCH
-        BenchPerf.count(.sideTabsSynchronize)
-        #endif
         let mouse = taskDragPoint ?? mouse ?? environment.mouse()
         let groups = model.visibleGroups
         let ids = groups.map(\.id)
@@ -1914,9 +1908,6 @@ final class SideTabsController: NSObject {
             appearanceOverride: DotistDesign.appearance(for: model.settings.theme)
         )
         if frameSizeChanged && painted {
-            #if DOTIST_BENCH
-            BenchPerf.count(.sideTabsLayout)
-            #endif
             canvasView.layoutSubtreeIfNeeded()
         }
 

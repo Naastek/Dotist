@@ -4,6 +4,11 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      full_visual_matrix:
+        description: Run exhaustive visual matrix (slow)
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -34,9 +39,28 @@ jobs:
           with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
               output.write(f'version={version}\n')
           PY
+      - name: Cache bundled fonts and Sparkle
+        uses: actions/cache@v4
+        with:
+          path: |
+            .cache/native-migration/fonts
+            .cache/native-migration/deps
+          key: assets-${{ runner.os }}-${{ hashFiles('native/scripts/fonts.tsv', 'native/scripts/prepare-fonts.sh', 'native/scripts/prepare-sparkle.sh') }}
+      - name: Cache SwiftPM build artifacts
+        uses: actions/cache@v4
+        with:
+          path: |
+            .cache/native-consolidation/swift-build
+            .cache/native-consolidation/swift-modules
+            .cache/native-consolidation/clang
+          key: spm-${{ runner.os }}-arm64-${{ hashFiles('native/Package.resolved', 'native/Package.swift') }}-${{ github.sha }}
+          restore-keys: |
+            spm-${{ runner.os }}-arm64-${{ hashFiles('native/Package.resolved', 'native/Package.swift') }}-
       - name: Check repository hygiene
         run: bash native/scripts/hygiene.sh --check --repo-only
       - name: Test the native application
+        env:
+          DOTIST_FULL_VISUAL_MATRIX: ${{ inputs.full_visual_matrix && '1' || '0' }}
         run: bash native/scripts/test-native.sh
       - name: Build the native application
         run: |
@@ -45,18 +69,25 @@ jobs:
           cat "$RUNNER_TEMP/native-build.log"
           app=$(sed -n 's/^Local application: //p' "$RUNNER_TEMP/native-build.log" | tail -n 1)
           echo "DOTIST_RELEASE_APP=$app" >> "$GITHUB_ENV"
-      - name: Sign and verify native Sparkle update
+      - name: Package and verify Sparkle update and DMG in parallel
         env:
           SPARKLE_SIGNING_PRIVATE_KEY: ${{ secrets.SPARKLE_SIGNING_PRIVATE_KEY }}
         run: |
-          python3 native/scripts/package-update.py "$DOTIST_RELEASE_APP" --output .cache/native-release
-          python3 native/scripts/verify-update.py .cache/native-release
-      - name: Package and verify drag-to-Applications image
-        run: |
-          python3 native/scripts/test-dmg.py
-          python3 native/scripts/package-dmg.py "$DOTIST_RELEASE_APP" --output .cache/native-release
-          python3 native/scripts/verify-dmg.py .cache/native-release/Dotist-arm64.dmg --version "${{ steps.version.outputs.version }}"
-      - name: Upload the complete draft and publish
+          set -euo pipefail
+          mkdir -p .cache/native-release
+          (
+            python3 native/scripts/package-update.py "$DOTIST_RELEASE_APP" --output .cache/native-release
+            python3 native/scripts/verify-update.py .cache/native-release
+          ) &
+          pid_sparkle=$!
+          (
+            python3 native/scripts/package-dmg.py "$DOTIST_RELEASE_APP" --output .cache/native-release
+            python3 native/scripts/verify-dmg.py .cache/native-release/Dotist-arm64.dmg --version "${{ steps.version.outputs.version }}"
+          ) &
+          pid_dmg=$!
+          wait "$pid_sparkle"
+          wait "$pid_dmg"
+      - name: Upload draft, verify remote SHA-256 digests, and publish
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -71,8 +102,27 @@ jobs:
             echo 'A newer commit is on main; leaving this release as a draft.'
             exit 0
           fi
-          gh release download "$tag" --dir "$RUNNER_TEMP/published-assets"
-          python3 native/scripts/verify-update.py "$RUNNER_TEMP/published-assets"
-          cmp .cache/native-release/Dotist-arm64.dmg.sha256 "$RUNNER_TEMP/published-assets/Dotist-arm64.dmg.sha256"
-          python3 native/scripts/verify-dmg.py "$RUNNER_TEMP/published-assets/Dotist-arm64.dmg" --version "$version"
+          gh release view "$tag" --json assets | python3 - <<'PY'
+          import hashlib, json, sys
+          from pathlib import Path
+          remote = {a["name"]: a for a in json.load(sys.stdin)["assets"]}
+          expected = [
+              "Dotist_darwin_aarch64.app.tar.gz",
+              "appcast.xml",
+              "Dotist-arm64.dmg",
+              "Dotist-arm64.dmg.sha256",
+          ]
+          for name in expected:
+              local = Path(".cache/native-release") / name
+              asset = remote.get(name)
+              if not asset:
+                  raise SystemExit(f"Missing uploaded asset: {name}")
+              local_size = local.stat().st_size
+              if asset["size"] != local_size:
+                  raise SystemExit(f"Size mismatch for {name}: remote={asset['size']} local={local_size}")
+              local_sha = "sha256:" + hashlib.sha256(local.read_bytes()).hexdigest()
+              if asset.get("digest") != local_sha:
+                  raise SystemExit(f"Digest mismatch for {name}: remote={asset.get('digest')} local={local_sha}")
+          print("Verified all 4 uploaded release asset sizes and SHA-256 digests via GitHub API.")
+          PY
           gh release edit "$tag" --draft=false --latest

@@ -196,8 +196,8 @@ final class ExpandedGlassMaterialTests: XCTestCase {
 
     func testRealPanelMotionKeepsMaterialContainedAtNormalAndReducedDurations() throws {
         _ = NSApplication.shared
-        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-            .deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent(".cache/expanded-glass/motion-tests/" + UUID().uuidString)
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("dotist-expanded-motion-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         let store = try TaskStore(databasePath: root.appendingPathComponent("fixture.sqlite").path)
         let model = try AppModel(store: store)

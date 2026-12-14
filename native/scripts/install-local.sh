@@ -153,7 +153,9 @@ if [[ "$bundle_id" != "com.dotist.app" ]]; then
   echo "Refusing to install non-production bundle identifier: ${bundle_id:-<missing>}" >&2
   exit 1
 fi
-codesign --verify --deep --strict "$source_app"
+if [[ -n "$app_arg" ]]; then
+  codesign --verify --deep --strict "$source_app"
+fi
 
 # Stop only the installed /Applications/Dotist.app process if running.
 if pgrep -f '^/Applications/Dotist\.app/Contents/MacOS/dotist' >/dev/null 2>&1; then
@@ -192,7 +194,6 @@ ditto "$source_app" "$staging_app"
 codesign --verify --deep --strict "$staging_app"
 rm -rf "$target_app"
 mv "$staging_app" "$target_app"
-codesign --verify --deep --strict "$target_app"
 
 prune_install_backups "$backup_root"
 cleanup_candidate

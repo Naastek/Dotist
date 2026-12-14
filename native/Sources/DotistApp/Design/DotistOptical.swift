@@ -887,7 +887,7 @@ enum LayoutMotionInputs {
 
 /// A run-loop clock advancing group disclosure smoothly with retargeting support.
 @MainActor
-final class DisclosureMotion: ObservableObject {
+final class DisclosureMotion {
     #if DEBUG
     struct Sample {
         let id: ObjectIdentifier
@@ -910,7 +910,7 @@ final class DisclosureMotion: ObservableObject {
     }
     #endif
 
-    @Published private(set) var fraction: CGFloat
+    private(set) var fraction: CGFloat
     var onFractionChanged: ((CGFloat) -> Void)?
     private var timer: Timer?
 

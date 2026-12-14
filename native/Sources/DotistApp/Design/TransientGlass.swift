@@ -48,7 +48,6 @@ final class TransientGlassView: NSView {
         }
     }
     #if DEBUG
-    var debugParameters: GlassDebugParameters? = nil { didSet { if debugParameters != oldValue { updateAppearance() } } }
     var debugUsesNestedOpticalLens: Bool { nestedInGlass && glassView.isHidden && !lensGradientLayer.isHidden }
     var debugUsesNativeGlass: Bool { !glassView.isHidden && solidLayer.isHidden && solidTintLayer.isHidden }
     #endif
@@ -264,27 +263,7 @@ final class TransientGlassView: NSView {
             } else {
                 solidLayer.isHidden = true
                 solidTintLayer.isHidden = true
-                #if DEBUG
-                if let debug = debugParameters {
-                    lensGradientLayer.isHidden = true
-                    lensOuterRimGradient.isHidden = true
-                    lensInnerBevelGradient.isHidden = true
-                    glassView.isHidden = false
-                    glassView.cornerRadius = clamped
-                    glassView.style = debug.style == .clear ? .clear : .regular
-                    let tint = groupColor == .none || debug.tint == .none
-                        ? nil
-                        : DotistTheme.tint(groupColor, scheme).withAlphaComponent(
-                            DotistTheme.tint(groupColor, scheme).alphaComponent * debug.tint.scale
-                        )
-                    glassView.tintColor = tint
-                    rimView.isHidden = !compact
-                } else {
-                    applyProductionGlass(scheme: scheme, appearance: appearance, clamped: clamped)
-                }
-                #else
                 applyProductionGlass(scheme: scheme, appearance: appearance, clamped: clamped)
-                #endif
             }
             attachEmbeddedContent()
         }

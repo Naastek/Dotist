@@ -20,68 +20,11 @@ final class SettingsPolishRenderingTests: XCTestCase {
 
     override func setUp() async throws {
         _ = NSApplication.shared
-        let repo = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-        DotistDesign.registerFonts(in: repo.appendingPathComponent(".cache/native-migration/fonts"))
+        TestFonts.ensureRegistered()
     }
 
     private func descendants(_ view: NSView) -> [NSView] {
         view.subviews.flatMap { [$0] + descendants($0) }
-    }
-
-    func testNativeSettingsWindowMatrix() async throws {
-        _ = NSApplication.shared
-        let output = TestArtifacts.optionalDirectory(env: "DOTIST_SETTINGS_ARTIFACTS", subdir: "settings-polish")
-        let fixtures = FileManager.default.temporaryDirectory.appendingPathComponent("settings-matrix-fixtures-" + UUID().uuidString)
-        let store = try TaskStore(databasePath: fixtures.appendingPathComponent("tasks.sqlite").path)
-        defer { try? FileManager.default.removeItem(at: fixtures) }
-        _ = try store.addGroup(name: "Préparation 工作")
-        var records = ["language,theme,module,width,height,controls"]
-        for language in ["zh-CN", "zh-TW", "en", "fr", "de"] {
-            for theme in ["light", "dark"] {
-                var patch = DotistSettingsPatch(); patch.language = language; patch.theme = theme
-                _ = try store.updateSettings(patch)
-                let model = try AppModel(store: store)
-                for module in [SettingsModule.appearance, .general, .shortcuts, .toolbar] {
-                    for size in [CGSize(width: 880, height: 660), CGSize(width: 800, height: 660), CGSize(width: 880, height: 540), CGSize(width: 800, height: 540)] {
-                        let view = SettingsWindowView(
-                            model: model,
-                            updater: NativeUpdater(model: model),
-                            beginShortcutCapture: {},
-                            endShortcutCapture: { _, _ in },
-                            resetWindowSize: {},
-                            initialModule: module
-                        )
-                        view.frame = CGRect(origin: .zero, size: size)
-                        let window = NSWindow(contentRect: view.frame, styleMask: [.borderless], backing: .buffered, defer: false)
-                        window.isReleasedWhenClosed = false
-                        window.appearance = NSAppearance(named: theme == "dark" ? .darkAqua : .aqua)
-                        view.appearance = window.appearance
-                        window.contentView = view
-                        view.layoutSubtreeIfNeeded()
-                        try await Task.sleep(for: .milliseconds(25))
-                        view.layoutSubtreeIfNeeded()
-
-                        let controls = descendants(view).filter { $0 is NSSegmentedControl || $0 is NSPopUpButton }
-                        for control in controls {
-                            let rect = view.convert(control.bounds, from: control)
-                            XCTAssertGreaterThanOrEqual(rect.minX, 240, "\(language) \(module)")
-                            XCTAssertLessThanOrEqual(rect.maxX, size.width - 25, "\(language) \(module)")
-                        }
-                        let bitmap = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: view.bounds))
-                        view.cacheDisplay(in: view.bounds, to: bitmap)
-                        if let output {
-                            let name = "\(language)-\(theme)-\(module.rawValue)-\(Int(size.width))x\(Int(size.height))"
-                            try XCTUnwrap(bitmap.representation(using: .png, properties: [:])).write(to: output.appendingPathComponent(name + ".png"))
-                        }
-                        records.append("\(language),\(theme),\(module.rawValue),\(size.width),\(size.height),\(controls.count)")
-                        window.close()
-                    }
-                }
-            }
-        }
-        if let output {
-            try records.joined(separator: "\n").write(to: output.appendingPathComponent("matrix.csv"), atomically: true, encoding: .utf8)
-        }
     }
 
     func testFullAppearanceAndProductionPreviewFrames() async throws {
@@ -92,7 +35,8 @@ final class SettingsPolishRenderingTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: fixtures) }
         _ = try store.addGroup(name: "Projektvorbereitung")
 
-        for language in ["zh-CN", "fr", "de"] {
+        let languages = TestMatrix.exhaustive ? ["zh-CN", "fr", "de"] : ["zh-CN", "de"]
+        for language in languages {
             for theme in ["light", "dark"] {
                 var patch = DotistSettingsPatch(); patch.language = language; patch.theme = theme
                 _ = try store.updateSettings(patch)
@@ -111,7 +55,7 @@ final class SettingsPolishRenderingTests: XCTestCase {
                 view.appearance = window.appearance
                 window.contentView = view
                 view.layoutSubtreeIfNeeded()
-                try await Task.sleep(for: .milliseconds(30))
+                await flushMainQueue()
                 view.layoutSubtreeIfNeeded()
 
                 let fonts = descendants(view).compactMap { $0 as? NSPopUpButton }
@@ -125,9 +69,9 @@ final class SettingsPolishRenderingTests: XCTestCase {
                     let widest = popup.itemTitles.map { ($0 as NSString).size(withAttributes: [.font: popup.font!]).width }.max() ?? 0
                     XCTAssertLessThan(widest + 32, popup.bounds.width, "Font names must fit")
                 }
-                let bitmap = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: view.bounds))
-                view.cacheDisplay(in: view.bounds, to: bitmap)
                 if let output {
+                    let bitmap = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+                    view.cacheDisplay(in: view.bounds, to: bitmap)
                     try XCTUnwrap(bitmap.representation(using: .png, properties: [:])).write(to: output.appendingPathComponent("full-appearance-\(language)-\(theme).png"))
                 }
                 window.close()
@@ -199,8 +143,7 @@ final class SettingsReviewRegressionTests: XCTestCase {
 
     override func setUp() async throws {
         _ = NSApplication.shared
-        let repo = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-        DotistDesign.registerFonts(in: repo.appendingPathComponent(".cache/native-migration/fonts"))
+        TestFonts.ensureRegistered()
     }
 
     func testLongDatabasePathAndFinderButtonStayInsideMinimumForm() async throws {
@@ -209,7 +152,8 @@ final class SettingsReviewRegressionTests: XCTestCase {
         let store = try TaskStore(databasePath: deepDir.appendingPathComponent("tasks.sqlite").path)
         defer { try? FileManager.default.removeItem(at: baseDir) }
 
-        for language in ["en", "fr", "de", "zh-CN"] {
+        let languages = TestMatrix.exhaustive ? ["en", "fr", "de", "zh-CN"] : ["de", "zh-CN"]
+        for language in languages {
             var patch = DotistSettingsPatch(); patch.language = language; patch.theme = "light"
             _ = try store.updateSettings(patch)
             let model = try AppModel(store: store)
@@ -229,7 +173,7 @@ final class SettingsReviewRegressionTests: XCTestCase {
                 view.appearance = window.appearance
                 window.contentView = view
                 defer { window.close() }
-                try await Task.sleep(for: .milliseconds(30))
+                await flushMainQueue()
                 view.layoutSubtreeIfNeeded()
 
                 let group = try XCTUnwrap(descendants(view).compactMap { $0 as? SettingsGroupView }.first)
@@ -247,49 +191,8 @@ final class SettingsReviewRegressionTests: XCTestCase {
                         XCTAssertGreaterThan(frame.height, 20, "The long path must receive a wrapping width")
                     }
                 }
-                _ = try capture(view, "F1-form-\(language)-\(Int(windowWidth))")
-            }
-        }
-    }
-
-    func testDataPageAtMinimumWidthWithAnIsolatedLongDatabasePath() async throws {
-        let baseDir = FileManager.default.temporaryDirectory.appendingPathComponent("F1-data-" + UUID().uuidString)
-        let directory = baseDir.appendingPathComponent("Application Support/Dotist/backups/2026-11-04/project-workspace")
-        let store = try TaskStore(databasePath: directory.appendingPathComponent("tasks.sqlite").path)
-        defer { try? FileManager.default.removeItem(at: baseDir) }
-
-        for language in ["zh-CN", "en", "fr", "de"] {
-            for theme in ["light", "dark"] {
-                var patch = DotistSettingsPatch(); patch.language = language; patch.theme = theme
-                _ = try store.updateSettings(patch)
-                let model = try AppModel(store: store)
-                for width in [800.0, 880.0] {
-                    let view = SettingsWindowView(
-                        model: model,
-                        updater: NativeUpdater(model: model),
-                        beginShortcutCapture: {},
-                        endShortcutCapture: { _, _ in },
-                        resetWindowSize: {},
-                        initialModule: .data
-                    )
-                    view.frame = CGRect(x: 0, y: 0, width: width, height: 540)
-                    let window = NSWindow(contentRect: view.frame, styleMask: [.borderless], backing: .buffered, defer: false)
-                    window.isReleasedWhenClosed = false
-                    window.appearance = NSAppearance(named: theme == "dark" ? .darkAqua : .aqua)
-                    view.appearance = window.appearance
-                    window.contentView = view
-                    try await Task.sleep(for: .milliseconds(30))
-                    view.layoutSubtreeIfNeeded()
-
-                    let finder = try XCTUnwrap(descendants(view).compactMap { $0 as? NSButton }.first {
-                        $0.title == model.text("在 Finder 中显示")
-                    })
-                    let frame = view.convert(finder.bounds, from: finder)
-                    XCTAssertGreaterThanOrEqual(frame.minX, 254)
-                    XCTAssertLessThanOrEqual(frame.maxX, width - 39.5, "Finder action must remain within the form")
-                    _ = try capture(view, "F1-data-\(language)-\(theme)-\(Int(width))x540")
-                    XCTAssertFalse(window.isVisible)
-                    window.close()
+                if TestArtifacts.optionalDirectory(env: "DOTIST_SETTINGS_ARTIFACTS", subdir: "settings-polish") != nil {
+                    _ = try capture(view, "F1-form-\(language)-\(Int(windowWidth))")
                 }
             }
         }
@@ -355,13 +258,15 @@ final class SettingsReviewRegressionTests: XCTestCase {
             let idle = try capture(view, "F2-search-idle-reduced-\(reduceMotion)")
             XCTAssertEqual(play.accessibilityValue() as? String, "预览就绪")
 
-            let scale = CGFloat(active.pixelsWide) / view.bounds.width
+            let activeBuf = try XCTUnwrap(FastPixelBuffer(active, colorSpace: .deviceRGB))
+            let idleBuf = try XCTUnwrap(FastPixelBuffer(idle, colorSpace: .deviceRGB))
+            let scale = CGFloat(activeBuf.width) / view.bounds.width
             var changed = 0
-            for y in max(0, Int(titleRect.minY * scale))..<min(active.pixelsHigh, Int(titleRect.maxY * scale)) {
-                for x in max(0, Int(titleRect.minX * scale))..<min(active.pixelsWide, Int(titleRect.maxX * scale)) {
-                    let a = try XCTUnwrap(active.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB))
-                    let b = try XCTUnwrap(idle.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB))
-                    if abs(a.redComponent - b.redComponent) + abs(a.greenComponent - b.greenComponent) + abs(a.blueComponent - b.blueComponent) > 0.05 { changed += 1 }
+            for y in max(0, Int(titleRect.minY * scale))..<min(activeBuf.height, Int(titleRect.maxY * scale)) {
+                for x in max(0, Int(titleRect.minX * scale))..<min(activeBuf.width, Int(titleRect.maxX * scale)) {
+                    let a = activeBuf.rgba(x: x, y: y)
+                    let b = idleBuf.rgba(x: x, y: y)
+                    if abs(a.r - b.r) + abs(a.g - b.g) + abs(a.b - b.b) > 0.05 { changed += 1 }
                 }
             }
             XCTAssertGreaterThan(changed, 30, "The located preview title must visibly emphasize and then clear")

@@ -1,4 +1,5 @@
 import AppKit
+import DotistCore
 import XCTest
 @testable import DotistApp
 
@@ -95,17 +96,24 @@ final class ComposerAlignmentTests: XCTestCase {
     func testWindowHostedComposerAcrossMenuFontsLanguagesFocusAndRasterScales() async throws {
         let saved = DotistDesign.fontPreferences
         defer { DotistDesign.fontPreferences = saved }
-        for serif in ["newsreader", "source-serif-4", "system"] {
-            DotistDesign.fontPreferences = .init(serifLatin: serif)
-            let cases: [(title: String, placeholder: String, language: String, width: CGFloat)] = [
+        let serifs = TestMatrix.exhaustive ? ["newsreader", "source-serif-4", "system"] : ["newsreader", "system"]
+        let allCases: [(title: String, placeholder: String, language: String, width: CGFloat)] = TestMatrix.exhaustive
+            ? [
                 ("All", "Jot something down", "en", 364),
                 ("生活", "写下一件小事", "zh-CN", 364),
                 ("Travail", "Notez quelque chose", "fr", 364),
                 ("产品设计与研发协作项目进度和交付事项", "写下一件小事", "zh-CN", 320),
             ]
-            for (title, placeholder, language, width) in cases {
+            : [
+                ("All", "Jot something down", "en", 364),
+                ("产品设计与研发协作项目进度和交付事项", "写下一件小事", "zh-CN", 320),
+            ]
+        let backings: [CGFloat] = TestMatrix.exhaustive ? [1, 2] : [2]
+        for serif in serifs {
+            DotistDesign.fontPreferences = .init(serifLatin: serif)
+            for (title, placeholder, language, width) in allCases {
                 let content = ComposerBarTestView(title: title, placeholder: placeholder, language: language)
-                for backing: CGFloat in [1, 2] {
+                for backing in backings {
                     let fixture = NativeRenderingFixture(
                         content,
                         size: CGSize(width: width, height: 52),
@@ -122,6 +130,7 @@ final class ComposerAlignmentTests: XCTestCase {
                         if focused { try XCTUnwrap(field.currentEditor() as? NSTextView).insertionPointColor = .clear }
                         for scale: CGFloat in [1, 2] {
                             let image = try await fixture.capture(scale: scale)
+                            let buf = try XCTUnwrap(FastPixelBuffer(image, colorSpace: .deviceRGB))
                             XCTAssertEqual(groupLabel.title, title)
                             XCTAssertEqual(groupLabel.intrinsicContentSize, initialIntrinsic, "Optical placement must preserve group label geometry")
                             let input = fixture.host.convert(field.alignmentRect(forFrame: field.bounds), from: field)
@@ -129,19 +138,19 @@ final class ComposerAlignmentTests: XCTestCase {
                             let ranges = [CGFloat(13)..<(input.minX - 6), input.minX..<input.maxX, (width - 35)..<(width - 11)]
                             var centers: [CGFloat] = []
                             for range in ranges {
-                                var first = image.pixelsHigh, last = -1
-                                for y in 0..<image.pixelsHigh {
-                                    for x in max(0, Int(ceil(range.lowerBound * scale)))..<min(image.pixelsWide, Int(floor(range.upperBound * scale))) {
-                                        guard let c = image.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB),
-                                              c.alphaComponent > 0.1, max(c.redComponent, c.greenComponent, c.blueComponent) < 0.8 else { continue }
+                                var first = buf.height, last = -1
+                                let xStart = max(0, Int(ceil(range.lowerBound * scale)))
+                                let xEnd = min(buf.width, Int(floor(range.upperBound * scale)))
+                                for y in 0..<buf.height {
+                                    for x in xStart..<xEnd {
+                                        let c = buf.rgba(x: x, y: y)
+                                        guard c.a > 0.1, max(c.r, c.g, c.b) < 0.8 else { continue }
                                         first = min(first, y); last = max(last, y)
                                     }
                                 }
                                 XCTAssertGreaterThanOrEqual(last, first, "Each native component must contain ink")
                                 let center = CGFloat(first + last + 1) / (2 * scale)
                                 centers.append(center)
-                                // The group name is aligned by shared text baseline with the input, so its
-                                // ink center may differ from the input's by the two faces' glyph proportions.
                                 XCTAssertEqual(center, 26, accuracy: 1.5, "\(serif), \(title), focus=\(focused), capture=\(scale)x, backing=\(fixture.window.backingScaleFactor)x")
                             }
                             XCTAssertLessThanOrEqual(try XCTUnwrap(centers.max()) - XCTUnwrap(centers.min()), 3.0, "Whole composer must share its visual axis: \(centers), \(serif), \(title), \(scale)x")
@@ -166,19 +175,20 @@ final class ComposerAlignmentTests: XCTestCase {
         if let dir = TestArtifacts.optionalDirectory(subdir: "composer-alignment") {
             try XCTUnwrap(rep.representation(using: .png, properties: [:])).write(to: dir.appendingPathComponent("dotist-wE1-composer.png"))
         }
-        let scale = CGFloat(rep.pixelsWide) / 364
+        let repBuf = try XCTUnwrap(FastPixelBuffer(rep, colorSpace: .deviceRGB))
+        let scale = CGFloat(repBuf.width) / 364
         func center(_ range: Range<CGFloat>) throws -> CGFloat {
-            var ys: [CGFloat] = []
-            for y in 0..<rep.pixelsHigh {
+            var first = repBuf.height, last = -1
+            for y in 0..<repBuf.height {
                 for x in Int(range.lowerBound * scale)..<Int(range.upperBound * scale) {
-                    guard let color = rep.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB) else { continue }
-                    if max(color.redComponent, color.greenComponent, color.blueComponent) < 0.65 {
-                        ys.append(CGFloat(y) / scale)
+                    let color = repBuf.rgba(x: x, y: y)
+                    if max(color.r, color.g, color.b) < 0.65 {
+                        first = min(first, y); last = max(last, y)
                     }
                 }
             }
-            XCTAssertFalse(ys.isEmpty, "A window-hosted native capture must contain glyph pixels")
-            return (try XCTUnwrap(ys.min()) + XCTUnwrap(ys.max()) + 1 / scale) / 2
+            XCTAssertGreaterThanOrEqual(last, first, "A window-hosted native capture must contain glyph pixels")
+            return CGFloat(first + last + 1) / (2 * scale)
         }
         let group = try center(13..<64), input = try center(70..<250), calendar = try center(329..<353)
         print("wE1 composer rendered centers: group=\(group), input=\(input), calendar=\(calendar), scale=\(scale)")
@@ -199,15 +209,14 @@ final class ComposerAlignmentTests: XCTestCase {
         XCTAssertTrue(editor.allowsUndo)
         editor.insertionPointColor = .clear
         let focusedRep = try await fixture.capture(scale: scale)
+        let focusedBuf = try XCTUnwrap(FastPixelBuffer(focusedRep, colorSpace: .deviceRGB))
         var ys: [CGFloat] = []
-        for y in 0..<focusedRep.pixelsHigh {
+        for y in 0..<focusedBuf.height {
             for x in Int(70 * scale)..<Int(250 * scale) {
-                guard let c = focusedRep.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB) else { continue }
-                if max(c.redComponent, c.greenComponent, c.blueComponent) < 0.65 { ys.append(CGFloat(y) / scale) }
+                let c = focusedBuf.rgba(x: x, y: y)
+                if max(c.r, c.g, c.b) < 0.65 { ys.append(CGFloat(y) / scale) }
             }
         }
-        print("wE1 focused input ink: top=\(ys.min() ?? -1), bottom=\(ys.max() ?? -1), unfocused center=\(input)")
-        print("wE1 native caret: center=\(actual.midY), height=\(caret.height), nativeLineHeight=\(lineHeight)")
         editor.insertText("native undo", replacementRange: NSRange(location: 0, length: 0))
         editor.breakUndoCoalescing()
         XCTAssertTrue(editor.undoManager?.canUndo == true)
@@ -215,33 +224,114 @@ final class ComposerAlignmentTests: XCTestCase {
         XCTAssertEqual(editor.string, "", "Composer editing must retain native text undo")
     }
 
-    func testUserFontSettingsGroupVersusPlaceholder() async throws {
-        let saved = DotistDesign.fontPreferences
-        defer { DotistDesign.fontPreferences = saved }
-        DotistDesign.fontPreferences = .init(serifLatin: "source-serif-4", sansLatin: "atkinson-next", serifCjk: "noto-serif", sansCjk: "noto-sans")
-        for (placeholder, language) in [("写下一件小事", "zh-CN"), ("Jot something down", "en")] {
-            let content = ComposerBarTestView(title: "work", placeholder: placeholder, language: language)
-            let fixture = NativeRenderingFixture(content, size: CGSize(width: 364, height: 52), appearance: .aqua, backgroundColor: .white)
-            defer { fixture.close() }
-            let field = content.field
-            let input = fixture.host.convert(field.alignmentRect(forFrame: field.bounds), from: field)
-            let image = try await fixture.capture(scale: 2)
-            func ink(_ range: Range<CGFloat>) -> (CGFloat, CGFloat) {
-                var first = image.pixelsHigh, last = -1
-                let xs = Int(range.lowerBound * 2)..<min(image.pixelsWide, Int(range.upperBound * 2))
-                for y in 0..<image.pixelsHigh {
-                    for x in xs {
-                        guard let c = image.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB),
-                              c.alphaComponent > 0.1,
-                              max(c.redComponent, c.greenComponent, c.blueComponent) < 0.8 else { continue }
-                        first = min(first, y); last = max(last, y)
-                    }
-                }
-                return (CGFloat(first) / 2, CGFloat(last + 1) / 2)
-            }
-            let group = ink(13..<(input.minX - 6))
-            let text = ink(input.minX..<(input.minX + 14))
-            print("USERFONT \(language): group(work) top=\(group.0) bottom=\(group.1) | input first glyph top=\(text.0) bottom=\(text.1) | input minX=\(input.minX)")
+    func testBindingRefreshPreservesMarkedTextSelectionAndNativeCommands() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("dotist-composer-ime-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = try TaskStore(databasePath: directory.appendingPathComponent("tasks.sqlite").path)
+        var patch = DotistSettingsPatch(); patch.language = "fr"
+        _ = try store.updateSettings(patch)
+        let model = try AppModel(store: store)
+        let defaults = try makeTestDefaults(prefix: "composer-ime")
+        let state = TaskPanelState(scope: "all", collapseStore: TaskGroupCollapseStore(defaults: defaults))
+        let panel = MainPanelView(
+            model: model,
+            state: state,
+            showViews: {},
+            showSearch: {},
+            showSettings: {},
+            showGroupPanel: { _ in },
+            collapse: {},
+            primary: false
+        )
+        let fixture = NativeRenderingFixture(panel, size: CGSize(width: 364, height: 480), appearance: .aqua, backgroundColor: .white)
+        defer { fixture.close() }
+        let field = panel.composerField
+        XCTAssertTrue(fixture.window.makeFirstResponder(field))
+        let editor = try XCTUnwrap(field.currentEditor() as? ComposerFieldEditor)
+        await flushMainQueue()
+        XCTAssertTrue(panel.composerFocused, "An empty composer needs its focus appearance before the first edit")
+        editor.setMarkedText("にほん", selectedRange: NSRange(location: 3, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0))
+        XCTAssertTrue(panel.composerComposing)
+        let marked = editor.markedRange()
+        let selection = editor.selectedRanges
+        panel.composerText = "stale binding"
+        panel.updateComposerBar()
+        _ = try await fixture.capture(scale: 2)
+        XCTAssertTrue(editor.hasMarkedText())
+        XCTAssertEqual(editor.markedRange(), marked)
+        XCTAssertEqual(editor.selectedRanges, selection)
+        XCTAssertEqual(editor.string, "にほん")
+        XCTAssertFalse(panel.control(field, textView: editor, doCommandBy: #selector(NSResponder.insertNewline(_:))))
+        XCTAssertFalse(panel.control(field, textView: editor, doCommandBy: #selector(NSResponder.insertTab(_:))))
+        XCTAssertTrue(model.tasks.isEmpty)
+        editor.unmarkText()
+        XCTAssertFalse(panel.composerComposing)
+        editor.setSelectedRange(NSRange(location: 1, length: 1))
+        let selected = editor.selectedRanges
+        panel.composerText = editor.string
+        panel.updateComposerBar()
+        _ = try await fixture.capture(scale: 2)
+        XCTAssertEqual(editor.selectedRanges, selected)
+        XCTAssertFalse(panel.control(field, textView: editor, doCommandBy: #selector(NSResponder.insertTab(_:))))
+        XCTAssertTrue(panel.control(field, textView: editor, doCommandBy: #selector(NSResponder.insertNewline(_:))))
+        try await waitUntil { model.tasks.count == 1 }
+        XCTAssertEqual(model.tasks.first?.title, "にほん")
+        XCTAssertTrue(editor.allowsUndo)
+        let undo = try XCTUnwrap(editor.undoManager)
+        undo.removeAllActions()
+        let before = editor.string
+        editor.insertText("undo", replacementRange: NSRange(location: 0, length: 0))
+        editor.breakUndoCoalescing()
+        XCTAssertTrue(undo.canUndo)
+        undo.undo()
+        XCTAssertEqual(editor.string, before)
+        XCTAssertTrue(fixture.window.makeFirstResponder(nil))
+        await flushMainQueue()
+        XCTAssertFalse(panel.composerFocused)
+    }
+
+    func testQuickInputShowsOnlyCommittedDateAndKeepsNativeCommands() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("dotist-quick-ime-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = try TaskStore(databasePath: directory.appendingPathComponent("tasks.sqlite").path)
+        _ = try store.addGroup(name: "Work")
+        var patch = DotistSettingsPatch(); patch.language = "zh-CN"
+        _ = try store.updateSettings(patch)
+        let model = try AppModel(store: store)
+        var closes = 0
+        let quickAdd = QuickAddView(model: model, close: { closes += 1 })
+        let fixture = NativeRenderingFixture(quickAdd, size: CGSize(width: 520, height: 108), appearance: .aqua, backgroundColor: .white)
+        defer { fixture.close() }
+        let field = try XCTUnwrap(fixture.descendants(ComposerTextField.self).first)
+        let dueButton = try XCTUnwrap(fixture.descendants(DotistPlainButton.self).first { $0.accessibilityIdentifier() == "quick-add-due" })
+        XCTAssertTrue(fixture.window.makeFirstResponder(field))
+        let editor = try XCTUnwrap(field.currentEditor() as? ComposerFieldEditor)
+        let noReplacement = NSRange(location: NSNotFound, length: 0)
+        editor.setMarkedText("明天核对样稿", selectedRange: NSRange(location: 6, length: 0), replacementRange: noReplacement)
+        XCTAssertFalse(dueButton.isEnabled, "Due button must disable while IME composition is active")
+        XCTAssertNil(TaskEntryDate().resolve(editor.string, composing: true).day)
+
+        model.objectWillChange.send()
+        _ = try await fixture.capture(scale: 2)
+        XCTAssertTrue(editor.hasMarkedText())
+        XCTAssertEqual(editor.string, "明天核对样稿")
+        let returnKey = #selector(NSResponder.insertNewline(_:))
+        let tabKey = #selector(NSResponder.insertTab(_:))
+        let escapeKey = #selector(NSResponder.cancelOperation(_:))
+        for command in [returnKey, tabKey, escapeKey] {
+            XCTAssertFalse(quickAdd.control(field, textView: editor, doCommandBy: command))
         }
+        XCTAssertEqual(closes, 0)
+        XCTAssertTrue(model.tasks.isEmpty)
+
+        editor.insertText("明天核对样稿 #客户", replacementRange: noReplacement)
+        XCTAssertFalse(editor.hasMarkedText())
+        XCTAssertTrue(dueButton.isEnabled)
+        XCTAssertEqual(field.stringValue, "明天核对样稿 #客户")
+        XCTAssertNotNil(TaskEntryDate().resolve(field.stringValue, composing: false).day)
+        XCTAssertTrue(quickAdd.control(field, textView: editor, doCommandBy: tabKey))
+        XCTAssertTrue(quickAdd.control(field, textView: editor, doCommandBy: returnKey))
+        try await waitUntil { closes == 1 && model.tasks.count == 1 }
+        XCTAssertNotNil(model.tasks.first?.dueDate)
     }
 }

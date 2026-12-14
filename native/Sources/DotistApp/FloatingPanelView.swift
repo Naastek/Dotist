@@ -11,21 +11,10 @@ struct FloatingPanelShape {
     let onRight: Bool
     var reveal: CGFloat
     var base: CGFloat = 48
-    #if DEBUG
-    var debug: GlassDebugParameters? = nil
-    #endif
 
     func cgPath(in rect: CGRect) -> CGPath {
         let width = compact && !transitioning ? base + (rect.width - base) * min(1, max(0, reveal)) : rect.width
         let surface = CGRect(x: rect.minX + (onRight ? rect.width - width : 0), y: rect.minY, width: width, height: rect.height)
-        #if DEBUG
-        if compact, let debug {
-            if debug.shape == .capsule {
-                return DotistContinuousPath.roundedRect(in: surface, cornerRadius: min(surface.width, surface.height) * 0.5)
-            }
-            return DotistContinuousPath.roundedRect(in: surface, cornerRadius: CGFloat(debug.radius.rawValue))
-        }
-        #endif
         let radius: CGFloat
         if transitioning {
             let t = min(1, max(0, (min(surface.width, surface.height) - 48) / 80))
@@ -237,13 +226,6 @@ final class FloatingPanelHostView: FlippedView {
             DispatchQueue.main.async { [weak self] in self?.handleFilterOrColorChange() }
         }.store(in: &subscriptions)
 
-        #if DEBUG
-        GlassDebugState.shared.$parameters.dropFirst().sink { [weak self] _ in
-            self?.syncSurfaceColor()
-            self?.updateSurfaceAndMaskGeometry()
-        }.store(in: &subscriptions)
-        #endif
-
         workspaceObserver = NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification,
             object: nil,
@@ -280,10 +262,6 @@ final class FloatingPanelHostView: FlippedView {
     private func syncSurfaceColor() {
         surfaceView.material = model.settings.resolvedPanelMaterial
         surfaceView.groupColor = model.themeColor(forGroup: colorState.groupID)
-        #if DEBUG
-        let gd = GlassDebugState.shared
-        surfaceView.debugParameters = gd.enabled ? gd.parameters : nil
-        #endif
     }
 
     override func viewDidMoveToWindow() {
@@ -382,19 +360,6 @@ final class FloatingPanelHostView: FlippedView {
             frameInsets: motion.surface.value
         )
 
-        let solid = NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
-            || DotistDesign.increasedContrast(effectiveAppearance)
-        #if DEBUG
-        let gd = GlassDebugState.shared
-        let shape = FloatingPanelShape(
-            compact: motion.bubble,
-            transitioning: motion.animationInProgress,
-            onRight: motion.bubbleOnRight,
-            reveal: hoverReveal,
-            base: 48 + extra,
-            debug: gd.enabled && !solid ? gd.parameters : nil
-        )
-        #else
         let shape = FloatingPanelShape(
             compact: motion.bubble,
             transitioning: motion.animationInProgress,
@@ -402,7 +367,6 @@ final class FloatingPanelHostView: FlippedView {
             reveal: hoverReveal,
             base: 48 + extra
         )
-        #endif
 
         DotistMotion.disableActions {
             contentMaskLayer.frame = bounds

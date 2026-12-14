@@ -463,14 +463,8 @@ final class FloatingSurfaceView: FlippedView {
     var reduceTransparencyOverride: Bool? = nil { didSet { syncAll() } }
     var increasedContrastOverride: Bool? = nil { didSet { syncAll() } }
     var schemeOverride: DotistColorScheme? = nil { didSet { syncAll() } }
-    #if DEBUG
-    var debugParameters: GlassDebugParameters? = nil { didSet { syncAll() } }
-    #endif
 
     let glassHost = NativeFloatingGlassHostView()
-    #if DEBUG
-    private var debugView: GlassDebugOpticalSurfaceView?
-    #endif
     private let solidLayer = CALayer()
     private let solidTintLayer = CALayer()
     private let solidPressLayer = CALayer()
@@ -611,16 +605,6 @@ final class FloatingSurfaceView: FlippedView {
             solid: solid
         )
 
-        #if DEBUG
-        let shape = FloatingPanelShape(
-            compact: compact,
-            transitioning: transitioning,
-            onRight: onRight,
-            reveal: reveal,
-            base: baseWidth,
-            debug: !solid ? debugParameters : nil
-        )
-        #else
         let shape = FloatingPanelShape(
             compact: compact,
             transitioning: transitioning,
@@ -628,7 +612,6 @@ final class FloatingSurfaceView: FlippedView {
             reveal: reveal,
             base: baseWidth
         )
-        #endif
 
         DotistMotion.disableActions {
             silhouetteMaskLayer.frame = bounds
@@ -636,9 +619,6 @@ final class FloatingSurfaceView: FlippedView {
 
             if solid {
                 glassHost.isHidden = true
-                #if DEBUG
-                debugView?.isHidden = true
-                #endif
                 solidLayer.isHidden = false
                 solidTintLayer.isHidden = false
                 solidPressLayer.isHidden = false
@@ -657,34 +637,6 @@ final class FloatingSurfaceView: FlippedView {
                 solidLayer.isHidden = true
                 solidTintLayer.isHidden = true
                 solidPressLayer.isHidden = true
-                #if DEBUG
-                if compact, let debugParameters {
-                    glassHost.isHidden = true
-                    let dbg = debugView ?? {
-                        let v = GlassDebugOpticalSurfaceView(frame: glassRect)
-                        addSubview(v)
-                        debugView = v
-                        return v
-                    }()
-                    dbg.isHidden = false
-                    dbg.frame = glassRect
-                    dbg.parameters = debugParameters
-                    dbg.groupColor = groupColor
-                    dbg.scheme = scheme
-                    dbg.updateAppearance()
-                } else {
-                    debugView?.isHidden = true
-                    glassHost.isHidden = false
-                    glassHost.frame = glassRect
-                    glassHost.radius = radius
-                    glassHost.compact = compact
-                    glassHost.isDark = scheme == .dark
-                    glassHost.transitioning = transitioning
-                    glassHost.material = material
-                    glassHost.groupColor = groupColor
-                    glassHost.updateAppearance()
-                }
-                #else
                 glassHost.isHidden = false
                 glassHost.frame = glassRect
                 glassHost.radius = radius
@@ -694,7 +646,6 @@ final class FloatingSurfaceView: FlippedView {
                 glassHost.material = material
                 glassHost.groupColor = groupColor
                 glassHost.updateAppearance()
-                #endif
             }
         }
     }

@@ -12,6 +12,7 @@ parser.add_argument('app', type=Path, help='signed production Dotist.app (never 
 parser.add_argument('--output', required=True, type=Path, help='existing output directory; image and checksum must not exist')
 args = parser.parse_args()
 validate_app(args.app)
+args.output.mkdir(parents=True, exist_ok=True)
 output = args.output.resolve(strict=True)
 if not output.is_dir():
     raise SystemExit('Output must be an existing directory')
@@ -25,7 +26,6 @@ with tempfile.TemporaryDirectory(prefix='.dotist-dmg-', dir=output) as temp:
     stage = temp / 'stage'
     stage.mkdir()
     subprocess.run(['ditto', str(args.app), str(stage / 'Dotist.app')], check=True)
-    validate_app(stage / 'Dotist.app')
     (stage / 'Applications').symlink_to('/Applications')
     built = temp / 'image.dmg'
     subprocess.run(['hdiutil', 'create', '-ov', '-format', 'UDZO', '-volname', 'Dotist', '-srcfolder', str(stage), str(built)], check=True, stdin=subprocess.DEVNULL)

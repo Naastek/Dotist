@@ -153,7 +153,7 @@ struct TaskSelection: Equatable {
                 if pending.scroll {
                     navigation.send(pending.id)
                 }
-                if pending.assertKeyboardFocus, !(NSApp.keyWindow?.firstResponder is NSTextView) {
+                if pending.assertKeyboardFocus, !(NSApp?.keyWindow?.firstResponder is NSTextView) {
                     row(pending.id).focusRequest.send()
                     onKeyboardFocusRequested?(pending.id)
                 }
@@ -174,7 +174,7 @@ struct TaskSelection: Equatable {
         if hadActiveFocus,
            let recovered,
            recovered != previousTarget,
-           !(NSApp.keyWindow?.firstResponder is NSTextView) {
+           !(NSApp?.keyWindow?.firstResponder is NSTextView) {
             navigation.send(recovered)
             row(recovered).focusRequest.send()
             onKeyboardFocusRequested?(recovered)

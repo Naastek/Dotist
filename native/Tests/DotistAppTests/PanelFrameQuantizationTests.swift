@@ -156,8 +156,8 @@ final class PanelFrameQuantizationTests: XCTestCase {
 
     private let axes = ["left", "right", "top", "bottom", "width", "height"]
     private var outputRoot: URL {
-        URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-            .deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent(".cache/glass-transition")
+        TestArtifacts.optionalDirectory(subdir: "glass-transition")
+            ?? FileManager.default.temporaryDirectory.appendingPathComponent("dotist-glass-transition")
     }
 
     // Every rect here is [x, y, width, height] in CG global POINTS, not backing pixels.
