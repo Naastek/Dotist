@@ -64,6 +64,14 @@ private final class SideTabVerticalTextView: FlippedView {
 
     override var isOpaque: Bool { false }
 
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layerContentsRedrawPolicy = .onSetNeedsDisplay
+    }
+
+    required init?(coder: NSCoder) { nil }
+
     override func draw(_ dirtyRect: NSRect) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, bounds.width > 2, bounds.height > 4 else { return }
@@ -379,6 +387,7 @@ final class SideTabItemView: FlippedView {
     private let hoverLayer = CAShapeLayer()
     private let dropLayer = CAShapeLayer()
     private let dotLayer = CALayer()
+    private let verticalLabelHost = FlippedView()
     private let verticalLabelView = SideTabVerticalTextView()
     private let labelClipView = FlippedView()
     private let labelView = OpticalTextView(title: "", size: 12.5, weight: .regular, language: "en", color: DotistDesign.muted)
@@ -387,6 +396,13 @@ final class SideTabItemView: FlippedView {
     private var rowName = ""
     private var selected = false
     private var isPressed = false
+
+    #if DEBUG
+    var debugVerticalLabelBoundsSize: CGSize { verticalLabelView.bounds.size }
+    var debugHorizontalLabelBoundsSize: CGSize { labelView.bounds.size }
+    var debugHorizontalLabelLayerBacked: Bool { labelView.wantsLayer && labelView.layerContentsRedrawPolicy == .onSetNeedsDisplay }
+    var debugVerticalLabelLayerBacked: Bool { verticalLabelView.wantsLayer && verticalLabelView.layerContentsRedrawPolicy == .onSetNeedsDisplay }
+    #endif
 
     init(id: String) {
         self.rowID = id
@@ -404,12 +420,16 @@ final class SideTabItemView: FlippedView {
         dotLayer.cornerCurve = .continuous
         layer?.addSublayer(dotLayer)
 
-        verticalLabelView.wantsLayer = true
-        verticalLabelView.isHidden = true
-        addSubview(verticalLabelView)
+        verticalLabelHost.wantsLayer = true
+        verticalLabelHost.layer?.masksToBounds = false
+        verticalLabelHost.isHidden = true
+        verticalLabelHost.addSubview(verticalLabelView)
+        addSubview(verticalLabelHost)
 
         labelClipView.wantsLayer = true
         labelClipView.layer?.masksToBounds = true
+        labelView.wantsLayer = true
+        labelView.layerContentsRedrawPolicy = .onSetNeedsDisplay
         labelClipView.addSubview(labelView)
         addSubview(labelClipView)
 
@@ -453,7 +473,7 @@ final class SideTabItemView: FlippedView {
     }
 
     private func animatePressScale(_ scale: CGFloat, duration: TimeInterval) {
-        let target: NSView = !verticalLabelView.isHidden ? verticalLabelView : labelClipView
+        let target: NSView = !verticalLabelHost.isHidden ? verticalLabelView : labelClipView
         guard let targetLayer = target.layer else { return }
         let cx = target.bounds.midX
         let cy = target.bounds.midY
@@ -486,6 +506,7 @@ final class SideTabItemView: FlippedView {
         innerCornerRadius: CGFloat,
         expansionProgress: CGFloat,
         textOpacity: Double,
+        isInward: Bool = false,
         showCollapsedLabel: Bool = true,
         contrast: DotistColorContrast,
         appearance: NSAppearance?
@@ -548,7 +569,7 @@ final class SideTabItemView: FlippedView {
         if hasVerticalName {
             dotW = 8
             dotH = 8
-            dotCenterX = 12 + 3 * (1 - hEaseIn)
+            dotCenterX = 12
             dotCenterY = size.height / 2
             dotOpacity = Float(hEaseIn)
         } else {
@@ -590,31 +611,41 @@ final class SideTabItemView: FlippedView {
             layer?.opacity = Float(row.opacity)
         }
 
+        let collapsedInnerWidth = SideTabGeometry.collapsedWidth - SideTabGeometry.railPadding * 2
         let verticalAlpha = hasVerticalName ? vEaseOut : 0
-        if verticalAlpha > 0.01 {
+        if verticalAlpha > 0.005 {
             let vPad: CGFloat = 6
             let stableH = max(24, SideTabVerticalLayout.collapsedHeight(name: row.name, language: language, selected: true) - vPad * 2)
-            verticalLabelView.isHidden = false
+            let fixedVSize = CGSize(width: collapsedInnerWidth, height: stableH)
             verticalLabelView.text = row.name
             verticalLabelView.language = language
             verticalLabelView.textColor = DotistDesign.ink
             verticalLabelView.restingHeight = stableH
-            let targetVFrame = CGRect(
-                x: 0,
+            // Anchor the vertical label to its resting horizontal coordinate so outward expansion
+            // never drags it sideways while dissolving; keep verticalLabelView at a constant GPU-cached
+            // bounds size and apply scale strictly to its layer without ever mutating a scaled view's frame.
+            let hostX = isInward ? 0 : (size.width - collapsedInnerWidth)
+            let hostFrame = CGRect(
+                x: hostX,
                 y: (size.height - stableH) / 2,
-                width: size.width,
+                width: collapsedInnerWidth,
                 height: stableH
             )
             DotistMotion.disableActions {
-                if verticalLabelView.frame != targetVFrame {
-                    verticalLabelView.frame = targetVFrame
+                if verticalLabelHost.isHidden { verticalLabelHost.isHidden = false }
+                if verticalLabelHost.frame != hostFrame {
+                    verticalLabelHost.frame = hostFrame
+                }
+                if verticalLabelView.bounds.size != fixedVSize {
+                    verticalLabelView.layer?.transform = CATransform3DIdentity
+                    verticalLabelView.frame = CGRect(origin: .zero, size: fixedVSize)
                 }
                 verticalLabelView.alphaValue = verticalAlpha
                 if !isPressed, let vLayer = verticalLabelView.layer {
-                    let s = 0.86 + 0.14 * verticalAlpha
+                    let s = 0.88 + 0.12 * verticalAlpha
                     if abs(s - 1.0) > 0.002 {
-                        let cx = targetVFrame.width / 2
-                        let cy = targetVFrame.height / 2
+                        let cx = fixedVSize.width / 2
+                        let cy = fixedVSize.height / 2
                         var t = CATransform3DIdentity
                         t = CATransform3DTranslate(t, cx, cy, 0)
                         t = CATransform3DScale(t, s, s, 1)
@@ -626,31 +657,46 @@ final class SideTabItemView: FlippedView {
                 }
             }
         } else {
-            verticalLabelView.isHidden = true
-            if !isPressed {
-                DotistMotion.disableActions { verticalLabelView.layer?.transform = CATransform3DIdentity }
+            DotistMotion.disableActions {
+                if !verticalLabelHost.isHidden { verticalLabelHost.isHidden = true }
+                if !isPressed {
+                    verticalLabelView.layer?.transform = CATransform3DIdentity
+                }
             }
         }
 
+        // Keep horizontal OpticalTextView at a constant GPU-cached bounds size (fullLabelWidth x height)
+        // so morphing row height/width performs 0 CPU text redraws and 0 vertical 0.5pt pixel-snapping jumps.
         let horizontalAlpha = hEaseIn
-        let glideX = 5 * (1 - hEaseIn)
-        labelClipView.frame = CGRect(
-            x: 22 + glideX,
+        let fixedLabelWidth = max(0, row.fullWidth - SideTabGeometry.railPadding * 2 - 30)
+        let fixedLabelHeight = SideTabGeometry.height
+        let targetClipFrame = CGRect(
+            x: 22,
             y: 0,
             width: max(0, size.width - 30),
             height: size.height
+        )
+        let targetLabelFrame = CGRect(
+            x: 0,
+            y: (size.height - fixedLabelHeight) / 2,
+            width: fixedLabelWidth,
+            height: fixedLabelHeight
         )
         labelView.title = row.name
         labelView.language = language
         labelView.weight = (selected || dropTarget) ? .semibold : .regular
         labelView.textColor = (selected || hovered || dropTarget || contrast == .increased) ? DotistDesign.ink : DotistDesign.muted
-        labelView.frame = CGRect(
-            x: 0,
-            y: 0,
-            width: max(0, max(row.fullWidth - SideTabGeometry.railPadding * 2, size.width) - 30),
-            height: size.height
-        )
-        labelView.alphaValue = horizontalAlpha
+        DotistMotion.disableActions {
+            if labelClipView.frame != targetClipFrame {
+                labelClipView.frame = targetClipFrame
+            }
+            if labelView.frame != targetLabelFrame {
+                labelView.frame = targetLabelFrame
+            }
+            if abs(labelView.alphaValue - horizontalAlpha) > 0.001 {
+                labelView.alphaValue = horizontalAlpha
+            }
+        }
 
         setAccessibilityHidden(!row.interactive)
         setAccessibilityLabel(row.name)
@@ -743,6 +789,7 @@ final class SideTabsCanvasView: FlippedView {
         selectedGroupID: String?,
         hovered: String?,
         dropTarget: String?,
+        isInward: Bool = false,
         inwardProgress: CGFloat,
         textOpacity: Double,
         opacity: UInt8,
@@ -971,6 +1018,7 @@ final class SideTabsCanvasView: FlippedView {
                 innerCornerRadius: innerR,
                 expansionProgress: progress,
                 textOpacity: textOpacity,
+                isInward: isInward,
                 showCollapsedLabel: showCollapsedLabels,
                 contrast: contrast,
                 appearance: resolvedAppearance
@@ -1130,6 +1178,7 @@ struct SideTabsSnapshot {
             selectedGroupID: selectedIndex.map(String.init),
             hovered: nil,
             dropTarget: nil,
+            isInward: inward,
             inwardProgress: inward ? CGFloat(sample.textOpacity) : 0,
             textOpacity: showLabels ? sample.textOpacity : 0,
             opacity: opacity,
@@ -1208,6 +1257,7 @@ final class SideTabsController: NSObject {
     private let environment: Environment
     private var entrance = SideTabEntrance()
     private(set) var renderedRows: [SideTabLayout] = []
+    private(set) var renderedRailFrame: CGRect = .zero
     private let parent: NSPanel
     private let model: AppModel
     private let state: TaskPanelState
@@ -1626,10 +1676,19 @@ final class SideTabsController: NSObject {
             entrance: arrivals,
             collapsedHeights: collapsedHeights
         )
-        // Lock the child window frame to the union envelope during active collapsed <-> expanded morphs
-        // so NSGlassEffectView morphs purely on the GPU at 120Hz with 0 WindowServer surface resizes.
-        let isMorphing = !isAllSelected && expansionProgressAfter > 0.001 && expansionProgressAfter < 0.999
-        let bounds = isMorphing ? restingSnapshot.window.union(expandedSnapshot.window) : sample.window
+        // Keep the transparent child window permanently sized to the union envelope of resting,
+        // expanded, and entrance-slide states so hover expand/collapse and All fade-in/out perform
+        // ZERO WindowServer setFrame IPC calls (eliminating 1-frame WindowServer vs CA desync snaps).
+        let entranceSlideDX: CGFloat = inward ? 0 : 6
+        let bounds: CGRect
+        if isAllSelected {
+            bounds = expandedSnapshot.window.union(expandedSnapshot.window.offsetBy(dx: entranceSlideDX, dy: 0))
+        } else {
+            bounds = restingSnapshot.window
+                .union(expandedSnapshot.window)
+                .union(restingSnapshot.window.offsetBy(dx: entranceSlideDX, dy: 0))
+        }
+        renderedRailFrame = sample.window
         let frameSizeChanged = window.frame.size != bounds.size
         if window.frame != bounds {
             window.setFrame(bounds, display: false)
@@ -1677,6 +1736,7 @@ final class SideTabsController: NSObject {
             selectedGroupID: state.groupID,
             hovered: hovered,
             dropTarget: dropTarget,
+            isInward: inward,
             inwardProgress: inwardProgress,
             textOpacity: sample.textOpacity,
             opacity: model.settings.sideTabOpacity,
@@ -1699,7 +1759,7 @@ final class SideTabsController: NSObject {
         window.ignoresMouseEvents = !railShouldBeVisible || !painted || taskDragPoint != nil || (press == nil && !sample.window.contains(mouse))
         window.alphaValue = painted ? parent.alphaValue : 0
 
-        let overlapsPanel = bounds.maxX > frame.minX
+        let overlapsPanel = sample.window.maxX > frame.minX
         let ordering: NSWindow.OrderingMode = (inward && overlapsPanel)
             ? .above
             : SideTabGeometry.childOrder(inward: inward, expanded: expanded, progress: expansionProgressAfter)

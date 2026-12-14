@@ -268,7 +268,8 @@ final class SideTabWindowSynchronizationTests: XCTestCase {
         controller.synchronize(mouse: testMouse)
         try await Task.sleep(for: .milliseconds(500))
         controller.synchronize(mouse: testMouse)
-        let collapsed = child.frame
+        let collapsed = controller.renderedRailFrame
+        let lockedEnvelope = child.frame
         XCTAssertEqual(collapsed.width, SideTabGeometry.collapsedWidth, accuracy: 0.5)
         let row0 = controller.renderedRows[0].rect.offsetBy(dx: child.frame.minX, dy: child.frame.minY)
         let mouse = CGPoint(x: row0.midX, y: row0.midY)
@@ -277,27 +278,30 @@ final class SideTabWindowSynchronizationTests: XCTestCase {
         for _ in 0..<36 {
             try await Task.sleep(for: .milliseconds(10))
             controller.synchronize(mouse: mouse)
+            XCTAssertEqual(child.frame, lockedEnvelope, "Hover expand must never resize the child NSWindow envelope")
         }
         content.layoutSubtreeIfNeeded()
-        XCTAssertGreaterThan(child.frame.width, collapsed.width)
+        XCTAssertGreaterThan(controller.renderedRailFrame.width, collapsed.width)
         let rawCapture = try XCTUnwrap(hitTarget(in: content, atWindowPoint: child.convertPoint(fromScreen: mouse)))
         let capture = try XCTUnwrap(tabItem(from: rawCapture))
         let actual = child.convertToScreen(capture.convert(capture.bounds, to: nil))
-        XCTAssertEqual(actual.width, child.frame.width - SideTabGeometry.railPadding * 2, accuracy: 0.5)
+        XCTAssertEqual(actual.width, controller.renderedRailFrame.width - SideTabGeometry.railPadding * 2, accuracy: 0.5)
         let opticalEdge = parent.frame.minX + FloatingSurface.expandedOpticalClearance
-        XCTAssertEqual(child.frame.maxX, opticalEdge - SideTabGeometry.panelGap, accuracy: 0.5)
+        XCTAssertEqual(controller.renderedRailFrame.maxX, opticalEdge - SideTabGeometry.panelGap, accuracy: 0.5)
 
-        // Leaving keeps expanded width through collapseDelay, then retracts cleanly to collapsedWidth.
+        // Leaving keeps expanded width through collapseDelay, then retracts cleanly to collapsedWidth
+        // without ever resizing the transparent child window envelope.
         let outside = CGPoint(x: parent.frame.midX, y: parent.frame.midY)
         testMouse = outside
         controller.synchronize(mouse: outside)
-        XCTAssertGreaterThan(child.frame.width, collapsed.width)
+        XCTAssertGreaterThan(controller.renderedRailFrame.width, collapsed.width)
         for _ in 0..<52 {
             try await Task.sleep(for: .milliseconds(10))
             controller.synchronize(mouse: outside)
+            XCTAssertEqual(child.frame, lockedEnvelope, "Hover collapse must never resize the child NSWindow envelope")
         }
         content.layoutSubtreeIfNeeded()
-        XCTAssertEqual(child.frame, collapsed)
+        XCTAssertEqual(controller.renderedRailFrame, collapsed)
 
         // Switching to default "All" auto-hides the rail at rest until hovered near the left edge.
         state.groupID = nil
@@ -412,7 +416,7 @@ final class SideTabWindowSynchronizationTests: XCTestCase {
             let maxWidth = items.map { SideTabGeometry.expandedWidth(name: $0, language: model.language) }.max() ?? SideTabGeometry.collapsedWidth
             placement.update(availableSpace: frame.minX - visibleMinX, expandedWidth: maxWidth)
             let inward = placement.inward
-            XCTAssertEqual(child.frame, SideTabGeometry.snapshot(panel: frame,
+            XCTAssertEqual(controller.renderedRailFrame, SideTabGeometry.snapshot(panel: frame,
                 fullWidths: Array(repeating: maxWidth, count: items.count),
                 progress: 0, inward: inward, visibleMinX: visibleMinX, selectedIndex: selectedIdx,
                 entrance: Array(repeating: 0, count: items.count),
@@ -427,5 +431,64 @@ final class SideTabWindowSynchronizationTests: XCTestCase {
         }
         controller.stop()
         XCTAssertFalse(parent.childWindows?.contains { $0 === child } ?? false)
+    }
+
+    func testSideTabItemMorphKeepsLabelBoundsConstantForZeroRedrawJitter() {
+        let item = SideTabItemView(id: "work")
+        XCTAssertTrue(item.debugHorizontalLabelLayerBacked)
+        XCTAssertTrue(item.debugVerticalLabelLayerBacked)
+
+        let fullWidth: CGFloat = 104
+        let collapsedH = SideTabVerticalLayout.collapsedHeight(name: "工作", language: "zh-Hans", selected: true)
+        let expandedH = SideTabGeometry.height
+        let progresses: [CGFloat] = [0.0, 0.12, 0.25, 0.42, 0.68, 1.0]
+
+        var baselineVSize: CGSize?
+        var baselineHSize: CGSize?
+
+        for p in progresses {
+            let w = (SideTabGeometry.collapsedWidth - SideTabGeometry.railPadding * 2)
+                + (fullWidth - SideTabGeometry.collapsedWidth) * p
+            let h = collapsedH + (expandedH - collapsedH) * p
+            let row = SideTabLayout(
+                id: "work",
+                groupID: "work",
+                name: "工作",
+                rect: CGRect(x: 4, y: 4, width: w, height: h),
+                fullWidth: fullWidth,
+                dragged: false,
+                opacity: 1,
+                interactive: true
+            )
+            item.configure(
+                row: row,
+                language: "zh-Hans",
+                color: .teal,
+                selected: true,
+                hovered: false,
+                dropTarget: false,
+                innerCornerRadius: 10 + 5 * p,
+                expansionProgress: p,
+                textOpacity: Double(p),
+                isInward: false,
+                showCollapsedLabel: true,
+                contrast: .standard,
+                appearance: NSAppearance(named: .aqua)
+            )
+            if p <= 0.28 {
+                if let expectedV = baselineVSize {
+                    XCTAssertEqual(item.debugVerticalLabelBoundsSize, expectedV, "Vertical label bounds must stay constant during morph (p=\(p))")
+                } else {
+                    baselineVSize = item.debugVerticalLabelBoundsSize
+                    XCTAssertGreaterThan(baselineVSize!.height, 20)
+                }
+            }
+            if let expectedH = baselineHSize {
+                XCTAssertEqual(item.debugHorizontalLabelBoundsSize, expectedH, "Horizontal label bounds must stay constant during morph (p=\(p))")
+            } else {
+                baselineHSize = item.debugHorizontalLabelBoundsSize
+                XCTAssertEqual(baselineHSize!.height, SideTabGeometry.height, accuracy: 0.01)
+            }
+        }
     }
 }
