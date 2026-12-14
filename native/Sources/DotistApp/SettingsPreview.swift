@@ -99,7 +99,7 @@ final class SettingsSideTabSampleView: FlippedView {
         panelLayer.cornerRadius = 10
         panelLayer.cornerCurve = .continuous
         panelLayer.borderWidth = 0.5
-        panelLayer.frame = CGRect(x: 24, y: 0, width: 84, height: 164)
+        panelLayer.frame = CGRect(x: 34, y: 0, width: 74, height: 164)
         layer?.addSublayer(panelLayer)
 
         canvasView.frame = CGRect(x: 0, y: 0, width: 108, height: 164)
@@ -125,7 +125,7 @@ final class SettingsSideTabSampleView: FlippedView {
             panelLayer.backgroundColor = DotistDesign.resolve(DotistDesign.surface, in: effectiveAppearance)
             panelLayer.borderColor = DotistDesign.resolve(DotistDesign.rule, in: effectiveAppearance)
         }
-        let panel = CGRect(x: 24, y: 0, width: 84, height: 164)
+        let panel = CGRect(x: 34, y: 0, width: 74, height: 164)
         let sample = SideTabGeometry.snapshot(
             panel: panel,
             fullWidths: [84, 84, 84],
@@ -147,6 +147,7 @@ final class SettingsSideTabSampleView: FlippedView {
                 interactive: false
             )
         }
+        let previewColors: [DotistGroupColor] = [.teal, .blue, .pink]
         canvasView.update(
             rows: rows,
             size: CGSize(width: 108, height: 164),
@@ -160,7 +161,10 @@ final class SettingsSideTabSampleView: FlippedView {
             reduceMotion: true,
             reduceTransparency: NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency,
             contrast: DotistDesign.increasedContrast(effectiveAppearance) ? .increased : .standard,
-            color: { _ in .none }
+            color: { id in
+                guard let id, let idx = SettingsPreviewPlayback.ids.firstIndex(of: id) else { return .none }
+                return previewColors[idx % previewColors.count]
+            }
         )
     }
 }

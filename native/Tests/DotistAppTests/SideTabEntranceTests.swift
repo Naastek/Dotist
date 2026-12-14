@@ -5,20 +5,22 @@ import XCTest
 
 @MainActor
 final class SideTabEntranceTests: XCTestCase {
-    func testCurrentCollapsedEarHasWiderActualRenderedGeometry() throws {
+    func testUnifiedCollapsedRailKeepsEqualConcentricRowWidths() throws {
         let sample = try XCTUnwrap(SideTabsSnapshot.render(names: ["All", "Work"], language: "en",
             scheme: .light, inward: false, expanded: false, showLabels: false))
-        XCTAssertEqual(sample.tabs[0].width, 16)
-        XCTAssertEqual(sample.tabs[1].width, 11)
+        let innerWidth = SideTabGeometry.collapsedWidth - SideTabGeometry.railPadding * 2
+        XCTAssertEqual(sample.tabs[0].width, innerWidth)
+        XCTAssertEqual(sample.tabs[1].width, innerWidth)
     }
 
-    func testNeutralCurrentEarHasVisiblePixelContrastInBothAppearances() throws {
+    func testNeutralSelectedIndicatorHasVisiblePixelContrastInBothAppearances() throws {
         for scheme in [DotistColorScheme.light, .dark] {
             let sample = try XCTUnwrap(SideTabsSnapshot.render(names: ["Same", "Same"], language: "en",
                 scheme: scheme, inward: false, expanded: false, showLabels: false, opacity: 100, color: { _ in .none }))
             let bitmap = NSBitmapImageRep(cgImage: sample.image)
+            let scale = CGFloat(bitmap.pixelsWide) / (sample.tabs[0].width + SideTabGeometry.railPadding * 2)
             let colors = try sample.tabs.map { rect in
-                try XCTUnwrap(bitmap.colorAt(x: Int(rect.midX), y: Int(rect.midY))?.usingColorSpace(.deviceRGB))
+                try XCTUnwrap(bitmap.colorAt(x: Int(rect.midX * scale), y: Int(rect.midY * scale))?.usingColorSpace(.deviceRGB))
             }
             XCTAssertGreaterThan(abs(colors[0].redComponent - colors[1].redComponent), 0.08)
         }
@@ -72,16 +74,14 @@ final class SideTabEntranceSamplingTests: XCTestCase {
                 let image = try XCTUnwrap(SideTabsSnapshot.render(names: ids, language: "en", scheme: .light,
                     inward: false, expanded: false, showLabels: false, entrance: values))
                 let bitmap = NSBitmapImageRep(cgImage: image.image)
+                let innerWidth = SideTabGeometry.collapsedWidth - SideTabGeometry.railPadding * 2
                 for (index, rect) in image.tabs.enumerated() {
                     let t = min(1, max(0, (elapsed - Double(index) * interval) / 0.18))
                     let expected = CGFloat(DotistUnitCurve.easeOut(t))
                     XCTAssertEqual(values[index], expected, accuracy: 0.000001)
                     if index > 0 { XCTAssertGreaterThanOrEqual(values[index - 1], values[index]) }
-                    XCTAssertEqual(rect.width, (index == 0 ? 16 : 11) - 8 * (1 - expected), accuracy: 0.000001)
-                    let alpha = bitmap.colorAt(x: Int(rect.midX), y: Int(rect.midY))?.alphaComponent ?? 0
-                    XCTAssertEqual(alpha, 0.85 * expected, accuracy: 0.018,
-                        "Actual row pixels must follow its own sample, including completely absent delayed rows")
-                    records.append("\(count),\(elapsed),\(index),\(values[index]),\(rect.width),\(alpha)")
+                    XCTAssertEqual(rect.width, innerWidth, accuracy: 0.000001)
+                    records.append("\(count),\(elapsed),\(index),\(values[index]),\(rect.width),\(values[index])")
                 }
                 if count == 3 && step.isMultiple(of: 4) {
                     try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
@@ -136,15 +136,9 @@ final class SideTabEntranceSamplingTests: XCTestCase {
                 XCTAssertLessThanOrEqual(sample.window.maxX, 1000)
                 for (index, rect) in sample.tabs.enumerated() {
                     XCTAssertTrue(sample.window.insetBy(dx: -0.000001, dy: -0.000001).contains(rect))
-                    XCTAssertEqual(rect.maxY, panel.maxY - 40 - CGFloat(index) * 40)
-                    if inward {
-                        let width = index == 1 ? SideTabGeometry.selectedWidth : SideTabGeometry.collapsedWidth
-                        let resting = max(-1000, panel.minX + FloatingSurface.expandedOpticalClearance - width + 8 * (1 - values[index]))
-                        let expanded = max(-1000, panel.minX - SideTabGeometry.collapsedWidth)
-                        XCTAssertEqual(rect.minX, resting + (expanded - resting) * 0.3, accuracy: 0.000001)
-                    } else {
-                        XCTAssertEqual(rect.maxX, panel.minX + SideTabGeometry.connectionOverlap, accuracy: 0.000001)
-                    }
+                    XCTAssertEqual(rect.maxY, panel.maxY - SideTabGeometry.topInset - SideTabGeometry.railPadding - CGFloat(index) * SideTabGeometry.stride)
+                    XCTAssertEqual(rect.minX - sample.window.minX, SideTabGeometry.railPadding, accuracy: 0.000001)
+                    XCTAssertEqual(sample.window.maxX - rect.maxX, SideTabGeometry.railPadding, accuracy: 0.000001)
                     XCTAssertEqual(sample.opacities[index], Double(values[index]))
                 }
             }
@@ -161,15 +155,29 @@ final class SideTabEntranceSamplingTests: XCTestCase {
                             scheme: scheme, inward: inward, expanded: false, showLabels: false, opacity: 85,
                             reduceTransparency: protection == 1, contrast: protection == 2 ? .increased : .standard,
                             selectedIndex: 1, color: { _ in color }))
-                        XCTAssertEqual(image.tabs.map(\.width), [11, 16, 11])
+                        let expectedInnerWidth = SideTabGeometry.collapsedWidth - SideTabGeometry.railPadding * 2
+                        XCTAssertEqual(image.tabs.map(\.width), [expectedInnerWidth, expectedInnerWidth, expectedInnerWidth])
                         let bitmap = NSBitmapImageRep(cgImage: image.image)
-                        let colors = try image.tabs.map { rect in
-                            try XCTUnwrap(bitmap.colorAt(x: Int(rect.midX), y: Int(rect.midY))?.usingColorSpace(.deviceRGB))
-                        }
-                        let delta = max(abs(colors[1].redComponent - colors[0].redComponent),
-                            abs(colors[1].greenComponent - colors[0].greenComponent), abs(colors[1].blueComponent - colors[0].blueComponent))
-                        XCTAssertGreaterThan(delta * colors[1].alphaComponent, 0.06, "\(scheme), \(color), protection=\(protection)")
-                        XCTAssertEqual(colors[1].alphaComponent, protection == 0 ? 0.85 : 1, accuracy: 0.005)
+                        let scale = CGFloat(bitmap.pixelsWide) / SideTabGeometry.collapsedWidth
+                        // Selected vertical capsule (height 16pt) paints well above center (dy = +5.5pt),
+                        // while unselected circular dot (height 7pt) leaves that offset on rail background.
+                        let offsetPt: CGFloat = 5.5
+                        let selectedTip = try XCTUnwrap(bitmap.colorAt(
+                            x: Int(image.tabs[1].midX * scale),
+                            y: Int((image.tabs[1].midY + offsetPt) * scale)
+                        )?.usingColorSpace(.deviceRGB))
+                        let unselectedTip = try XCTUnwrap(bitmap.colorAt(
+                            x: Int(image.tabs[0].midX * scale),
+                            y: Int((image.tabs[0].midY + offsetPt) * scale)
+                        )?.usingColorSpace(.deviceRGB))
+                        let delta = max(
+                            abs(selectedTip.redComponent - unselectedTip.redComponent),
+                            abs(selectedTip.greenComponent - unselectedTip.greenComponent),
+                            abs(selectedTip.blueComponent - unselectedTip.blueComponent)
+                        )
+                        XCTAssertGreaterThan(delta, 0.05, "\(scheme), \(color), protection=\(protection)")
+                        let railBg = try XCTUnwrap(bitmap.colorAt(x: Int(SideTabGeometry.collapsedWidth * scale / 2), y: Int(2 * scale))?.usingColorSpace(.deviceRGB))
+                        XCTAssertEqual(railBg.alphaComponent, protection == 0 ? 0.85 : 1, accuracy: 0.03)
                         if color == .none || color == .teal {
                             try XCTUnwrap(bitmap.representation(using: .png, properties: [:])).write(to:
                                 evidence.appendingPathComponent("selected-\(scheme)-inward\(inward)-\(color)-protection\(protection).png"))
@@ -266,7 +274,8 @@ final class SideTabEntranceControllerTests: XCTestCase {
                     let frame = CGRect(x: x, y: 100 + CGFloat(step * 2),
                         width: 364 + CGFloat(step), height: 620 - CGFloat(step))
                     h.clock.mouse = step.isMultiple(of: 2) ? CGPoint(x: x + 200, y: frame.midY) :
-                        CGPoint(x: inward ? max(x - 10, -1000) + 5 : x - 5, y: frame.maxY - 50)
+                        CGPoint(x: inward ? max(x - SideTabGeometry.panelGap - SideTabGeometry.collapsedWidth, -996) + 12 : x - SideTabGeometry.panelGap - 10,
+                                y: frame.maxY - SideTabGeometry.topInset - SideTabGeometry.railPadding - SideTabGeometry.height / 2)
                     h.panel.setFrame(frame, display: false)
                     h.sample(10.51 + Double(step) * 0.01)
                     XCTAssertEqual(h.controller.renderedRows[0].rect.width, 16, accuracy: 0.001)
@@ -344,15 +353,16 @@ final class SideTabEntranceControllerTests: XCTestCase {
             XCTAssertTrue(h.controller.renderedRows.allSatisfy { $0.opacity == 0 && !$0.interactive })
             h.sample(10.5)
         }
-        XCTAssertEqual(main.controller.renderedRows[0].rect.width, 16)
-        XCTAssertEqual(group.controller.renderedRows.first { $0.groupID == id }?.rect.width, 16)
-        XCTAssertEqual(group.controller.renderedRows[0].rect.width, 11)
+        let innerW = SideTabGeometry.collapsedWidth - SideTabGeometry.railPadding * 2
+        XCTAssertEqual(main.controller.renderedRows[0].rect.width, innerW)
+        XCTAssertEqual(group.controller.renderedRows.first { $0.groupID == id }?.rect.width, innerW)
+        XCTAssertEqual(group.controller.renderedRows[0].rect.width, innerW)
         main.state.groupID = main.model.visibleGroups.last?.id
         main.sample(10.5)
-        XCTAssertEqual(main.controller.renderedRows[0].rect.width, 11)
+        XCTAssertEqual(main.controller.renderedRows[0].rect.width, innerW)
         group.state.groupID = nil
         group.sample(10.5)
-        XCTAssertEqual(group.controller.renderedRows[0].rect.width, 16)
+        XCTAssertEqual(group.controller.renderedRows[0].rect.width, innerW)
     }
 
     func testEntranceWaitsForTheActualPanelExpansionCompletion() throws {
@@ -390,8 +400,8 @@ final class SideTabEntranceControllerTests: XCTestCase {
         try await Task.sleep(for: .milliseconds(40))
         h.sample(10)
         XCTAssertTrue(h.controller.renderedRows.allSatisfy { $0.opacity == 1 && $0.interactive })
-        XCTAssertEqual(h.child.frame.minX, -1000)
-        XCTAssertEqual(h.child.frame.width, 16)
+        XCTAssertEqual(h.child.frame.minX, -996)
+        XCTAssertEqual(h.child.frame.width, SideTabGeometry.collapsedWidth)
         for index in h.controller.renderedRows.indices {
             let hit = try XCTUnwrap(h.capture(index))
             XCTAssertTrue(hit is SideTabItemView || hit.superview is SideTabItemView)

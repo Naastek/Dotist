@@ -369,8 +369,8 @@ final class DotistDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, N
         if let screen = NSScreen.screens.first(where: { $0.frame.contains(pointer) }) ?? window.screen {
             let area = screen.visibleFrame
             let frame = window.frame
-            // Resting tabs are a child window to the left of the card.
-            let tabInset = motion.bubble ? 0 : SideTabGeometry.selectedWidth
+            // Resting floating rail sits to the left of the card with a clean breathing gap.
+            let tabInset = motion.bubble ? 0 : SideTabGeometry.selectedWidth + SideTabGeometry.panelGap
             let rightLimit = max(area.minX, area.maxX - frame.width)
             let leftLimit = min(rightLimit, area.minX + tabInset)
             let origin = NSPoint(

@@ -168,33 +168,30 @@ import XCTest
                 try aligned(row, ranges: [0..<18, 26..<220], center: 14)
             }
             for selected in [false, true] {
-                for right in [false, true] {
-                    let tab = SideTabItemView(id: "tab")
-                    let layout = SideTabLayout(
-                        id: "tab",
-                        groupID: "tab",
-                        name: title,
-                        rect: CGRect(x: 0, y: 0, width: 120, height: SideTabGeometry.height),
-                        fullWidth: 120,
-                        dragged: false
-                    )
-                    tab.configure(
-                        row: layout,
-                        language: language,
-                        color: .none,
-                        selected: selected,
-                        hovered: false,
-                        dropTarget: false,
-                        inwardProgress: right ? 1 : 0,
-                        textOpacity: 1,
-                        opacity: 0,
-                        reduceTransparency: false,
-                        contrast: .standard,
-                        appearance: NSAppearance(named: .aqua)
-                    )
-                    let image = try render(tab, width: 120, height: SideTabGeometry.height)
-                    try aligned(image, ranges: [0..<120], center: SideTabGeometry.height / 2)
-                }
+                let tab = SideTabItemView(id: "tab")
+                let layout = SideTabLayout(
+                    id: "tab",
+                    groupID: "tab",
+                    name: title,
+                    rect: CGRect(x: 0, y: 0, width: 120, height: SideTabGeometry.height),
+                    fullWidth: 128,
+                    dragged: false
+                )
+                tab.configure(
+                    row: layout,
+                    language: language,
+                    color: .teal,
+                    selected: selected,
+                    hovered: false,
+                    dropTarget: false,
+                    innerCornerRadius: 12,
+                    expansionProgress: 1,
+                    textOpacity: 1,
+                    contrast: .standard,
+                    appearance: NSAppearance(named: .aqua)
+                )
+                let image = try render(tab, width: 120, height: SideTabGeometry.height)
+                try aligned(image, ranges: [0..<22, 22..<120], center: SideTabGeometry.height / 2)
             }
         }
     }

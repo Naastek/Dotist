@@ -3,48 +3,90 @@ import Combine
 import DotistCore
 import QuartzCore
 
-/// Screen coordinates, shared by the child window, hit testing and reorder preview.
+/// Screen coordinates and concentric geometry for the unified floating Liquid Glass group rail.
 enum SideTabGeometry {
-    static let collapsedWidth: CGFloat = 10
-    static let selectedWidth: CGFloat = 15
-    static let height: CGFloat = 34
-    static let spacing: CGFloat = 6
+    static let collapsedWidth: CGFloat = 24
+    static let selectedWidth: CGFloat = 24
+    static let railPadding: CGFloat = 4
+    static let panelGap: CGFloat = 8
+    static let height: CGFloat = 30
+    static let spacing: CGFloat = 2
     static let topInset: CGFloat = 40
     static let reorderDuration = 0.16
-    static let expansionDuration = 0.16
-    static let collapseDelay = 0.12
+    static let expansionDuration = 0.18
+    static let collapseDelay = 0.14
     static let shadowInset: CGFloat = 0
-    static let connectionOverlap = FloatingSurface.expandedOpticalClearance + 1
     static var stride: CGFloat { height + spacing }
 
     static let modeHysteresis: CGFloat = 80
 
+    static func outerCornerRadius(for width: CGFloat, progress: CGFloat) -> CGFloat {
+        let p = min(1, max(0, progress))
+        let target = 12 + 4 * p
+        return min(target, width / 2)
+    }
+
+    static func innerCornerRadius(for outerRadius: CGFloat) -> CGFloat {
+        max(4, outerRadius - railPadding)
+    }
+
     static func expandsInward(availableSpace: CGFloat, expandedWidth: CGFloat, wasInward: Bool) -> Bool {
-        wasInward ? availableSpace <= expandedWidth + modeHysteresis : availableSpace < expandedWidth
+        let needed = expandedWidth + panelGap
+        return wasInward ? availableSpace <= needed + modeHysteresis : availableSpace < needed
     }
-    static func x(panel: CGRect, width: CGFloat, inward: Bool, visibleMinX: CGFloat?) -> CGFloat {
-        inward ? max(panel.minX - collapsedWidth, visibleMinX ?? panel.minX) : panel.minX - width
-    }
+
     static func childOrder(inward: Bool, expanded: Bool, progress: CGFloat) -> NSWindow.OrderingMode {
         inward && (expanded || progress > 0) ? .above : .below
     }
-    static func expandedWidth(textWidth: CGFloat) -> CGFloat { max(48, ceil(textWidth) + 28) }
+
+    static func expandedWidth(textWidth: CGFloat) -> CGFloat {
+        max(84, ceil(textWidth) + 44)
+    }
+
     static func expandedWidth(name: String, language: String) -> CGFloat {
         let text = name as NSString
         return expandedWidth(textWidth: max(
-            text.size(withAttributes: [.font: DotistDesign.nativeFont(13, serif: true, language: language)]).width,
-            text.size(withAttributes: [.font: DotistDesign.nativeFont(13, weight: .semibold, serif: true, language: language)]).width))
+            text.size(withAttributes: [.font: DotistDesign.nativeFont(12.5, language: language)]).width,
+            text.size(withAttributes: [.font: DotistDesign.nativeFont(12.5, weight: .semibold, language: language)]).width
+        ))
     }
-    static func width(expanded: Bool, fullWidth: CGFloat) -> CGFloat { expanded ? fullWidth : collapsedWidth }
-    static func frame(panel: CGRect, index: Int, width: CGFloat, inward: Bool, visibleMinX: CGFloat? = nil, offsetY: CGFloat = 0) -> CGRect {
-        CGRect(x: x(panel: panel, width: width, inward: inward, visibleMinX: visibleMinX),
-               y: panel.maxY - topInset - CGFloat(index) * stride - height + offsetY,
-               width: width, height: height)
+
+    static func width(expanded: Bool, fullWidth: CGFloat) -> CGFloat {
+        expanded ? fullWidth : collapsedWidth
     }
-    static func windowFrame(panel: CGRect, count: Int, width: CGFloat, inward: Bool, visibleMinX: CGFloat? = nil) -> CGRect {
-        let total = CGFloat(max(1, count)) * stride - spacing
-        return CGRect(x: x(panel: panel, width: width, inward: inward, visibleMinX: visibleMinX),
-                      y: panel.maxY - topInset - total, width: width, height: total)
+
+    static func railHeight(count: Int) -> CGFloat {
+        guard count > 0 else { return collapsedWidth }
+        return CGFloat(count) * stride - spacing + railPadding * 2
+    }
+
+    static func x(panel: CGRect, width: CGFloat, inward: Bool, visibleMinX: CGFloat? = nil, bridgesOpticalClearance: Bool = true) -> CGFloat {
+        let opticalEdge = panel.minX + (bridgesOpticalClearance ? FloatingSurface.expandedOpticalClearance : 0)
+        if inward {
+            return max((visibleMinX ?? -.infinity) + 4, panel.minX + panelGap)
+        }
+        return opticalEdge - panelGap - width
+    }
+
+    static func windowFrame(panel: CGRect, count: Int, width: CGFloat, inward: Bool, visibleMinX: CGFloat? = nil, bridgesOpticalClearance: Bool = true) -> CGRect {
+        let total = railHeight(count: count)
+        return CGRect(
+            x: x(panel: panel, width: width, inward: inward, visibleMinX: visibleMinX, bridgesOpticalClearance: bridgesOpticalClearance),
+            y: panel.maxY - topInset - total,
+            width: width,
+            height: total
+        )
+    }
+
+    static func frame(panel: CGRect, index: Int, width: CGFloat, inward: Bool, visibleMinX: CGFloat? = nil, offsetY: CGFloat = 0, bridgesOpticalClearance: Bool = true) -> CGRect {
+        let railX = x(panel: panel, width: width, inward: inward, visibleMinX: visibleMinX, bridgesOpticalClearance: bridgesOpticalClearance)
+        let innerWidth = max(0, width - railPadding * 2)
+        return CGRect(
+            x: railX + railPadding,
+            y: panel.maxY - topInset - railPadding - CGFloat(index) * stride - height + offsetY,
+            width: innerWidth,
+            height: height
+        )
     }
 
     struct Snapshot {
@@ -66,27 +108,41 @@ enum SideTabGeometry {
     ) -> Snapshot {
         let progress = min(1, max(0, progress))
         let opacities = fullWidths.indices.map { Double(min(1, max(0, entrance?[$0] ?? 1))) }
-        let clearance = bridgesOpticalClearance ? FloatingSurface.expandedOpticalClearance : 0
-        let overlap = bridgesOpticalClearance ? connectionOverlap : 0
-        let restingExtension = overlap - clearance
-        let tabs = fullWidths.enumerated().map { index, fullWidth in
-            let resting = index == selectedIndex ? selectedWidth : collapsedWidth
-            let entranceInset = 8 * (1 - CGFloat(opacities[index]))
-            let restingWidth = resting + restingExtension
-            let width = max(0, restingWidth + (fullWidth - restingWidth) * progress - entranceInset)
-            let tab = frame(panel: panel, index: index, width: width, inward: false)
-            guard inward else { return tab.offsetBy(dx: overlap, dy: 0) }
+        let arrival = CGFloat(opacities.max() ?? 1)
+        let maxFull = max(collapsedWidth, fullWidths.max() ?? collapsedWidth)
+        let railWidth = collapsedWidth + (maxFull - collapsedWidth) * progress
+        let totalHeight = railHeight(count: fullWidths.count)
+        let opticalEdge = panel.minX + (bridgesOpticalClearance ? FloatingSurface.expandedOpticalClearance : 0)
 
-            let restingX = max(panel.minX + overlap - max(0, restingWidth - entranceInset),
-                               visibleMinX ?? -.infinity)
-            let expandedX = x(panel: panel, width: width, inward: true, visibleMinX: visibleMinX)
-            let origin = restingX + (expandedX - restingX) * progress
-            return tab.offsetBy(dx: origin - tab.minX, dy: 0)
+        let railX: CGFloat
+        if inward {
+            let minBound = (visibleMinX ?? -.infinity) + 4
+            let restingX = max(minBound, opticalEdge - panelGap - collapsedWidth)
+            let expandedX = max(minBound, panel.minX + panelGap)
+            railX = restingX + (expandedX - restingX) * progress
+        } else {
+            let entranceSlide = 6 * (1 - arrival)
+            railX = opticalEdge - panelGap - railWidth + entranceSlide
         }
-        let bounds = tabs.reduce(CGRect.null) { $0.union($1) }
-        let window = (tabs.isEmpty ? windowFrame(panel: panel, count: 0, width: collapsedWidth,
-            inward: false) : bounds).insetBy(dx: -shadowInset, dy: -shadowInset)
-        return Snapshot(window: window, tabs: tabs, textOpacity: Double(progress), opacities: opacities)
+
+        let railTopY = panel.maxY - topInset
+        let railRect = CGRect(x: railX, y: railTopY - totalHeight, width: railWidth, height: totalHeight)
+        let innerWidth = max(0, railWidth - railPadding * 2)
+
+        let tabs = fullWidths.indices.map { index in
+            CGRect(
+                x: railRect.minX + railPadding,
+                y: railRect.maxY - railPadding - CGFloat(index) * stride - height,
+                width: innerWidth,
+                height: height
+            )
+        }
+        return Snapshot(
+            window: railRect.insetBy(dx: -shadowInset, dy: -shadowInset),
+            tabs: tabs,
+            textOpacity: Double(progress),
+            opacities: opacities
+        )
     }
 
     static func isDrag(_ delta: CGPoint) -> Bool { hypot(delta.x, delta.y) > 4 }
@@ -102,20 +158,6 @@ enum SideTabGeometry {
         result.insert(id, at: min(max(0, index), result.count))
         return result
     }
-
-    static func tabPath(in rect: CGRect, inwardProgress: CGFloat, flipped: Bool = false) -> CGPath {
-        let radius = min(8, rect.width / 2, rect.height / 2)
-        let leading = radius * (1 - inwardProgress)
-        let trailing = radius * inwardProgress
-        return DotistContinuousPath.unevenRoundedRect(
-            in: rect,
-            topLeading: leading,
-            bottomLeading: leading,
-            bottomTrailing: trailing,
-            topTrailing: trailing,
-            flipped: flipped
-        )
-    }
 }
 
 struct SideTabPlacement {
@@ -123,8 +165,11 @@ struct SideTabPlacement {
     private(set) var requestedInward = false
     private var initialized = false
     mutating func update(availableSpace: CGFloat, expandedWidth: CGFloat, canSwitch: Bool = true) {
-        requestedInward = SideTabGeometry.expandsInward(availableSpace: availableSpace,
-            expandedWidth: expandedWidth, wasInward: initialized && requestedInward)
+        requestedInward = SideTabGeometry.expandsInward(
+            availableSpace: availableSpace,
+            expandedWidth: expandedWidth,
+            wasInward: initialized && requestedInward
+        )
         if !initialized || canSwitch { inward = requestedInward }
         initialized = true
     }
@@ -198,12 +243,9 @@ struct SideTabLayout: Equatable, Identifiable {
     var interactive: Bool = true
 }
 
-enum SideTabSurfaceStyle {
-    case tint
-    case glass
-}
-
-/// Pure AppKit single side-tab item view using unmasked native macOS 26/27 Liquid Glass pills.
+/// Pure AppKit group row inside the unified floating Liquid Glass capsule rail.
+/// Shows a color dot (morphing into an elongated vertical indicator pill when selected & collapsed),
+/// concentric hover/drop highlight, and crisp label revealed smoothly during expansion.
 @MainActor
 final class SideTabItemView: FlippedView {
     let rowID: String
@@ -211,12 +253,11 @@ final class SideTabItemView: FlippedView {
     var onPointer: ((String, NSEvent.EventType, CGPoint) -> Void)?
     var onSelect: ((String?) -> Void)?
 
-    private let glassView = NSGlassEffectView()
-    private let backgroundShapeLayer = CAShapeLayer()
-    private let dropOverlayLayer = CAShapeLayer()
-    private let backgroundGroupLayer = CALayer()
+    private let hoverLayer = CAShapeLayer()
+    private let dropLayer = CAShapeLayer()
+    private let dotLayer = CALayer()
     private let labelClipView = FlippedView()
-    private let labelView = OpticalTextView(title: "", size: 13, weight: .regular, serif: true, language: "en", color: DotistDesign.faint)
+    private let labelView = OpticalTextView(title: "", size: 12.5, weight: .regular, language: "en", color: DotistDesign.muted)
 
     private var interactive = true
     private var rowName = ""
@@ -228,17 +269,15 @@ final class SideTabItemView: FlippedView {
         wantsLayer = true
         layer?.masksToBounds = false
 
-        glassView.wantsLayer = true
-        if #available(macOS 27.0, *) {
-            glassView.effectIsInteractive = true
-        }
-        addSubview(glassView)
+        hoverLayer.fillColor = NSColor.clear.cgColor
+        layer?.addSublayer(hoverLayer)
 
-        backgroundGroupLayer.addSublayer(backgroundShapeLayer)
-        layer?.addSublayer(backgroundGroupLayer)
+        dropLayer.fillColor = NSColor.clear.cgColor
+        dropLayer.lineWidth = 1.25
+        layer?.addSublayer(dropLayer)
 
-        dropOverlayLayer.zPosition = 2
-        layer?.addSublayer(dropOverlayLayer)
+        dotLayer.cornerCurve = .continuous
+        layer?.addSublayer(dotLayer)
 
         labelClipView.wantsLayer = true
         labelClipView.layer?.masksToBounds = true
@@ -280,7 +319,9 @@ final class SideTabItemView: FlippedView {
         }
         send(event)
     }
+
     override func mouseDragged(with event: NSEvent) { send(event) }
+
     override func mouseUp(with event: NSEvent) {
         if !DotistMotion.shouldReduceMotion {
             CATransaction.begin()
@@ -302,14 +343,12 @@ final class SideTabItemView: FlippedView {
         row: SideTabLayout,
         language: String,
         color: DotistGroupColor,
-        material: DotistPanelMaterial = .regular,
         selected: Bool,
         hovered: Bool,
         dropTarget: Bool,
-        inwardProgress: CGFloat,
+        innerCornerRadius: CGFloat,
+        expansionProgress: CGFloat,
         textOpacity: Double,
-        opacity: UInt8,
-        reduceTransparency: Bool,
         contrast: DotistColorContrast,
         appearance: NSAppearance?
     ) {
@@ -320,94 +359,86 @@ final class SideTabItemView: FlippedView {
 
         let resolvedAppearance = appearance ?? effectiveAppearance
         let isDark = DotistColorScheme.from(resolvedAppearance) == .dark
-        let useLiveGlass = !reduceTransparency && contrast != .increased && window != nil
-        let alpha: Float = (reduceTransparency || contrast == .increased) ? 1.0 : Float(min(100, opacity)) / 100.0
-        let emphasized = selected || dropTarget
-        let tintFraction: CGFloat = emphasized
-            ? (contrast == .increased ? GlassTintMaterial.tabHighContrastSelectedTint : GlassTintMaterial.tabSelectedTint)
-            : GlassTintMaterial.tabUnselectedTint
-
-        var fillCG = NSColor.clear.cgColor
-        var dropCG = NSColor.clear.cgColor
-        var glassTintNS: NSColor? = nil
-        resolvedAppearance.performAsCurrentDrawingAppearance {
-            let overlayColor = color == .none ? DotistDesign.ink : DotistTheme.swatch(color)
-            if useLiveGlass {
-                if color != .none {
-                    let tintAlpha: CGFloat = emphasized
-                        ? (isDark ? 0.36 : 0.32)
-                        : hovered ? (isDark ? 0.24 : 0.20) : (isDark ? 0.16 : 0.14)
-                    glassTintNS = DotistTheme.tint(color, isDark ? .dark : .light)
-                        .withAlphaComponent(tintAlpha)
-                } else if emphasized {
-                    glassTintNS = DotistDesign.ink.withAlphaComponent(isDark ? 0.12 : 0.07)
-                } else if hovered {
-                    glassTintNS = DotistDesign.ink.withAlphaComponent(isDark ? 0.08 : 0.04)
-                }
-            } else {
-                fillCG = DotistTheme.mix(DotistDesign.paper, with: overlayColor, by: tintFraction).cgColor
-            }
-            if dropTarget {
-                dropCG = DotistDesign.accent.withAlphaComponent(contrast == .increased ? 0.24 : 0.16).cgColor
-            }
-        }
-
+        let p = min(1, max(0, expansionProgress))
         let size = CGSize(width: row.rect.width, height: SideTabGeometry.height)
         let localBounds = CGRect(origin: .zero, size: size)
-        let pillRadius = min(size.width / 2, size.height / 2)
-        let fallbackPath = SideTabGeometry.tabPath(in: localBounds, inwardProgress: inwardProgress, flipped: true)
-        let dropPath = useLiveGlass
-            ? DotistContinuousPath.roundedRect(in: localBounds, cornerRadius: pillRadius)
-            : fallbackPath
+        let cornerR = min(innerCornerRadius, size.width / 2, size.height / 2)
+        let pillPath = DotistContinuousPath.roundedRect(in: localBounds, cornerRadius: cornerR)
 
-        // Embed labelClipView inside NSGlassEffectView.contentView during live glass so macOS 27
-        // interactive Liquid Glass optics & press feedback match PopAgent and our main panel.
-        if useLiveGlass {
-            if glassView.contentView !== labelClipView {
-                labelClipView.removeFromSuperview()
-                glassView.contentView = labelClipView
+        var hoverCG = NSColor.clear.cgColor
+        var dropFillCG = NSColor.clear.cgColor
+        var dropStrokeCG = NSColor.clear.cgColor
+        var dotCG = NSColor.clear.cgColor
+
+        resolvedAppearance.performAsCurrentDrawingAppearance {
+            if hovered && !selected && !dropTarget {
+                hoverCG = DotistDesign.ink.withAlphaComponent(isDark ? 0.10 : 0.055).cgColor
+            } else if row.dragged {
+                hoverCG = (isDark ? NSColor.white : NSColor.white).withAlphaComponent(isDark ? 0.16 : 0.72).cgColor
             }
-        } else {
-            if glassView.contentView === labelClipView {
-                glassView.contentView = nil
+            if dropTarget {
+                dropFillCG = DotistDesign.accent.withAlphaComponent(contrast == .increased ? 0.26 : 0.18).cgColor
+                dropStrokeCG = DotistDesign.accent.withAlphaComponent(contrast == .increased ? 0.72 : 0.55).cgColor
             }
-            if labelClipView.superview !== self {
-                addSubview(labelClipView)
+            if color != .none {
+                let swatch = DotistTheme.swatch(color)
+                let dotAlpha: CGFloat = (selected || hovered || dropTarget || contrast == .increased) ? 1.0 : 0.76
+                dotCG = swatch.withAlphaComponent(dotAlpha).cgColor
+            } else {
+                let dotAlpha: CGFloat = selected ? 0.88 : hovered ? 0.68 : (contrast == .increased ? 0.72 : 0.36)
+                dotCG = DotistDesign.ink.withAlphaComponent(dotAlpha).cgColor
             }
         }
 
+        // Morphing indicator: collapsed selected is a crisp 6x16 vertical capsule;
+        // collapsed unselected is a 7x7 circle; expanded aligns cleanly into an 8x8 dot column.
+        let dotW: CGFloat = selected ? (6 + 2 * p) : (7 + 1 * p)
+        let dotH: CGFloat = selected ? (16 - 8 * p) : (7 + 1 * p)
+        let collapsedCenterX = size.width / 2
+        let expandedCenterX: CGFloat = 12
+        let dotCenterX = collapsedCenterX + (expandedCenterX - collapsedCenterX) * p
+        let dotRect = CGRect(
+            x: (dotCenterX - dotW / 2).roundedToPixel,
+            y: ((size.height - dotH) / 2).roundedToPixel,
+            width: dotW,
+            height: dotH
+        )
+
         DotistMotion.disableActions {
-            layer?.masksToBounds = !useLiveGlass
-            glassView.isHidden = !useLiveGlass
-            if useLiveGlass {
-                glassView.frame = localBounds
-                glassView.style = material == .clear ? .clear : .regular
-                glassView.cornerRadius = pillRadius
-                glassView.tintColor = glassTintNS
-                glassView.alphaValue = CGFloat(alpha)
-            }
+            hoverLayer.frame = localBounds
+            hoverLayer.path = (hovered && !selected && !dropTarget) || row.dragged ? pillPath : nil
+            hoverLayer.fillColor = hoverCG
 
-            backgroundGroupLayer.isHidden = useLiveGlass
-            backgroundGroupLayer.frame = localBounds
-            backgroundGroupLayer.opacity = alpha
-            backgroundShapeLayer.frame = localBounds
-            backgroundShapeLayer.path = useLiveGlass ? nil : fallbackPath
-            backgroundShapeLayer.fillColor = fillCG
+            dropLayer.frame = localBounds
+            dropLayer.path = dropTarget
+                ? DotistContinuousPath.roundedRect(in: localBounds.insetBy(dx: 0.75, dy: 0.75), cornerRadius: max(3, cornerR - 0.75))
+                : nil
+            dropLayer.fillColor = dropFillCG
+            dropLayer.strokeColor = dropStrokeCG
 
-            dropOverlayLayer.frame = localBounds
-            dropOverlayLayer.path = dropTarget ? dropPath : nil
-            dropOverlayLayer.fillColor = dropCG
+            dotLayer.frame = dotRect
+            dotLayer.cornerRadius = min(dotW, dotH) / 2
+            dotLayer.backgroundColor = dotCG
+
             layer?.opacity = Float(row.opacity)
         }
 
-        let revealRight = inwardProgress > 0
-        labelClipView.frame = localBounds
-        let labelX = revealRight ? 0 : (size.width - row.fullWidth)
+        labelClipView.frame = CGRect(
+            x: 22,
+            y: 0,
+            width: max(0, size.width - 30),
+            height: size.height
+        )
         labelView.title = row.name
         labelView.language = language
         labelView.weight = (selected || dropTarget) ? .semibold : .regular
-        labelView.textColor = (selected || hovered || dropTarget || contrast == .increased) ? DotistDesign.ink : DotistDesign.faint
-        labelView.frame = CGRect(x: labelX + 14, y: 0, width: max(0, row.fullWidth - 28), height: SideTabGeometry.height)
+        labelView.textColor = (selected || hovered || dropTarget || contrast == .increased) ? DotistDesign.ink : DotistDesign.muted
+        labelView.frame = CGRect(
+            x: 0,
+            y: 0,
+            width: max(0, row.fullWidth - SideTabGeometry.railPadding * 2 - 30),
+            height: size.height
+        )
         labelView.alphaValue = CGFloat(textOpacity)
 
         setAccessibilityHidden(!row.interactive)
@@ -416,21 +447,52 @@ final class SideTabItemView: FlippedView {
     }
 }
 
-/// Pure AppKit canvas hosting all side-tab items (shared by live window, settings preview, and offscreen snapshots).
+private extension CGFloat {
+    var roundedToPixel: CGFloat { (self * 2).rounded() / 2 }
+}
+
+/// Pure AppKit canvas hosting the unified floating Liquid Glass capsule rail,
+/// its sliding concentric selection pill, and all group rows.
 @MainActor
 final class SideTabsCanvasView: FlippedView {
     var screenHitRects: [CGRect]?
     var onPointer: ((String, NSEvent.EventType, CGPoint) -> Void)?
     var onSelect: ((String?) -> Void)?
 
+    private let railGlassView = NSGlassEffectView()
+    private let railFallbackLayer = CAShapeLayer()
+    private let railContentHost = FlippedView()
+    private let selectionSliderLayer = CALayer()
     private var itemViews: [String: SideTabItemView] = [:]
     private var previousY: [String: CGFloat] = [:]
+    private var lastSelectedRowID: String?
+    private var lastSliderFrame: CGRect = .zero
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         wantsLayer = true
         layer?.backgroundColor = NSColor.clear.cgColor
         layer?.masksToBounds = false
+
+        railFallbackLayer.lineWidth = 0.75
+        layer?.addSublayer(railFallbackLayer)
+
+        railGlassView.wantsLayer = true
+        if #available(macOS 27.0, *) {
+            railGlassView.effectIsInteractive = true
+        }
+        addSubview(railGlassView)
+
+        railContentHost.wantsLayer = true
+        railContentHost.layer?.masksToBounds = false
+
+        selectionSliderLayer.cornerCurve = .continuous
+        selectionSliderLayer.shadowColor = NSColor.black.cgColor
+        selectionSliderLayer.shadowOffset = CGSize(width: 0, height: -1)
+        selectionSliderLayer.shadowRadius = 3
+        railContentHost.layer?.addSublayer(selectionSliderLayer)
+
+        addSubview(railContentHost)
     }
 
     required init?(coder: NSCoder) { nil }
@@ -467,8 +529,109 @@ final class SideTabsCanvasView: FlippedView {
         if let appearanceOverride { appearance = appearanceOverride }
         setAccessibilityHidden(!visible)
 
+        let resolvedAppearance = appearanceOverride ?? effectiveAppearance
+        let isDark = DotistColorScheme.from(resolvedAppearance) == .dark
+        let useLiveGlass = !reduceTransparency && contrast != .increased && window != nil
+        let progress = CGFloat(min(1, max(0, textOpacity)))
+        let alpha: Float = (reduceTransparency || contrast == .increased) ? 1.0 : Float(min(100, opacity)) / 100.0
+
         let visibleRows = rows.filter { $0.opacity > 0 }
         let activeIDs = Set(visibleRows.map(\.id))
+        let railOpacity = Float(visibleRows.map(\.opacity).max() ?? 0)
+
+        // Compute the unified rail container frame in flipped coordinates.
+        let railRect: CGRect
+        if let first = visibleRows.first {
+            let union = visibleRows.dropFirst().reduce(first.rect) { $0.union($1.rect) }
+            let rawTop = size.height - union.maxY - SideTabGeometry.railPadding
+            let rawLeft = union.minX - SideTabGeometry.railPadding
+            let rawWidth = union.width + SideTabGeometry.railPadding * 2
+            let rawHeight = union.height + SideTabGeometry.railPadding * 2
+            railRect = CGRect(x: rawLeft, y: rawTop, width: rawWidth, height: rawHeight)
+        } else {
+            railRect = CGRect(origin: .zero, size: size)
+        }
+
+        let outerR = SideTabGeometry.outerCornerRadius(for: railRect.width, progress: progress)
+        let innerR = SideTabGeometry.innerCornerRadius(for: outerR)
+        let selectedColor = color(selectedGroupID)
+
+        // Embed railContentHost inside NSGlassEffectView.contentView during live glass so macOS 27
+        // interactive Liquid Glass optics apply to the entire capsule natively.
+        if useLiveGlass {
+            if railGlassView.contentView !== railContentHost {
+                railContentHost.removeFromSuperview()
+                railGlassView.contentView = railContentHost
+            }
+        } else {
+            if railGlassView.contentView === railContentHost {
+                railGlassView.contentView = nil
+            }
+            if railContentHost.superview !== self {
+                addSubview(railContentHost)
+            }
+        }
+
+        var glassTintNS: NSColor? = nil
+        var fallbackFillCG = NSColor.clear.cgColor
+        var fallbackStrokeCG = NSColor.clear.cgColor
+        var sliderFillCG = NSColor.clear.cgColor
+        var sliderBorderCG = NSColor.clear.cgColor
+        var sliderShadowOpacity: Float = 0
+
+        resolvedAppearance.performAsCurrentDrawingAppearance {
+            if useLiveGlass {
+                if selectedColor != .none {
+                    glassTintNS = DotistTheme.tint(selectedColor, isDark ? .dark : .light)
+                        .withAlphaComponent(isDark ? 0.18 : 0.13)
+                }
+            } else {
+                let base = DotistDesign.paper
+                let tinted = selectedColor == .none ? base : DotistTheme.mix(base, with: DotistTheme.swatch(selectedColor), by: isDark ? 0.14 : 0.08)
+                fallbackFillCG = tinted.cgColor
+                fallbackStrokeCG = DotistDesign.rule.withAlphaComponent(contrast == .increased ? 0.8 : 0.45).cgColor
+            }
+
+            if isDark {
+                sliderFillCG = NSColor.white.withAlphaComponent(contrast == .increased ? 0.24 : 0.16).cgColor
+                sliderBorderCG = NSColor.white.withAlphaComponent(0.18).cgColor
+                sliderShadowOpacity = 0.12
+            } else {
+                let baseWhite = NSColor.white
+                let fill = selectedColor == .none
+                    ? baseWhite.withAlphaComponent(0.76)
+                    : DotistTheme.mix(baseWhite, with: DotistTheme.swatch(selectedColor), by: 0.10).withAlphaComponent(0.84)
+                sliderFillCG = fill.cgColor
+                sliderBorderCG = NSColor.white.withAlphaComponent(0.65).cgColor
+                sliderShadowOpacity = 0.08
+            }
+        }
+
+        DotistMotion.disableActions {
+            railGlassView.isHidden = !useLiveGlass || railOpacity <= 0
+            if useLiveGlass {
+                railGlassView.frame = railRect
+                railGlassView.style = material == .clear ? .clear : .regular
+                railGlassView.cornerRadius = outerR
+                railGlassView.tintColor = glassTintNS
+                railGlassView.alphaValue = CGFloat(alpha * railOpacity)
+                railContentHost.frame = railGlassView.bounds
+            } else {
+                railContentHost.frame = railRect
+            }
+
+            railFallbackLayer.isHidden = useLiveGlass || railOpacity <= 0
+            if !useLiveGlass {
+                railFallbackLayer.frame = railRect
+                railFallbackLayer.path = DotistContinuousPath.roundedRect(
+                    in: CGRect(origin: .zero, size: railRect.size).insetBy(dx: 0.375, dy: 0.375),
+                    cornerRadius: max(1, outerR - 0.375)
+                )
+                railFallbackLayer.fillColor = fallbackFillCG
+                railFallbackLayer.strokeColor = fallbackStrokeCG
+                railFallbackLayer.opacity = alpha * railOpacity
+            }
+        }
 
         for (id, view) in itemViews where !activeIDs.contains(id) {
             view.removeFromSuperview()
@@ -476,22 +639,30 @@ final class SideTabsCanvasView: FlippedView {
             previousY.removeValue(forKey: id)
         }
 
+        var selectedRowID: String?
+        var selectedSliderFrame: CGRect?
+
         for row in visibleRows {
             let item: SideTabItemView
             if let existing = itemViews[row.id] {
                 item = existing
             } else {
                 item = SideTabItemView(id: row.id)
-                addSubview(item)
+                railContentHost.addSubview(item)
                 itemViews[row.id] = item
             }
             item.onPointer = onPointer
             item.onSelect = onSelect
 
-            let topY = size.height - row.rect.maxY
-            let targetFrame = CGRect(x: row.rect.minX, y: topY, width: row.rect.width, height: SideTabGeometry.height)
+            let topInCanvas = size.height - row.rect.maxY
+            let targetFrame = CGRect(
+                x: row.rect.minX - railRect.minX,
+                y: topInCanvas - railRect.minY,
+                width: row.rect.width,
+                height: SideTabGeometry.height
+            )
 
-            if let oldY = previousY[row.id], abs(oldY - topY) > 0.5, !reduceMotion, !row.dragged {
+            if let oldY = previousY[row.id], abs(oldY - targetFrame.minY) > 0.5, !reduceMotion, !row.dragged {
                 item.frame = CGRect(x: targetFrame.minX, y: oldY, width: targetFrame.width, height: targetFrame.height)
                 DotistMotion.animate(duration: SideTabGeometry.reorderDuration, timing: .easeOut) {
                     item.animator().frame = targetFrame
@@ -501,24 +672,70 @@ final class SideTabsCanvasView: FlippedView {
                     item.frame = targetFrame
                 }
             }
-            previousY[row.id] = topY
-            item.layer?.zPosition = row.dragged ? 1 : 0
+            previousY[row.id] = targetFrame.minY
+            item.layer?.zPosition = row.dragged ? 2 : 1
+
+            let isSelected = selectedGroupID == row.groupID
+            if isSelected {
+                selectedRowID = row.id
+                selectedSliderFrame = targetFrame
+            }
 
             item.configure(
                 row: row,
                 language: language,
                 color: color(row.groupID),
-                material: material,
-                selected: selectedGroupID == row.groupID,
+                selected: isSelected,
                 hovered: hovered == row.id,
                 dropTarget: dropTarget == row.id,
-                inwardProgress: inwardProgress,
+                innerCornerRadius: innerR,
+                expansionProgress: progress,
                 textOpacity: textOpacity,
-                opacity: opacity,
-                reduceTransparency: reduceTransparency,
                 contrast: contrast,
-                appearance: appearanceOverride ?? effectiveAppearance
+                appearance: resolvedAppearance
             )
+        }
+
+        // Update the concentric sliding selection pill behind the active row.
+        if let sliderFrame = selectedSliderFrame, railOpacity > 0 {
+            let sliderR = min(innerR, sliderFrame.width / 2, sliderFrame.height / 2)
+            let sliderOpacity: Float = Float(0.62 + 0.38 * Double(progress)) * railOpacity
+            let selectionChanged = lastSelectedRowID != nil && lastSelectedRowID != selectedRowID
+            let shouldSlide = selectionChanged && !reduceMotion && lastSliderFrame != .zero && window?.isVisible == true
+
+            if shouldSlide {
+                CATransaction.begin()
+                CATransaction.setAnimationDuration(0.18)
+                CATransaction.setAnimationTimingFunction(DotistMotion.snappyEaseOut)
+                selectionSliderLayer.frame = sliderFrame
+                selectionSliderLayer.cornerRadius = sliderR
+                selectionSliderLayer.backgroundColor = sliderFillCG
+                selectionSliderLayer.borderColor = sliderBorderCG
+                selectionSliderLayer.borderWidth = progress > 0.2 ? 0.5 : 0
+                selectionSliderLayer.shadowOpacity = sliderShadowOpacity
+                selectionSliderLayer.opacity = sliderOpacity
+                selectionSliderLayer.isHidden = false
+                CATransaction.commit()
+            } else {
+                DotistMotion.disableActions {
+                    selectionSliderLayer.frame = sliderFrame
+                    selectionSliderLayer.cornerRadius = sliderR
+                    selectionSliderLayer.backgroundColor = sliderFillCG
+                    selectionSliderLayer.borderColor = sliderBorderCG
+                    selectionSliderLayer.borderWidth = progress > 0.2 ? 0.5 : 0
+                    selectionSliderLayer.shadowOpacity = sliderShadowOpacity
+                    selectionSliderLayer.opacity = sliderOpacity
+                    selectionSliderLayer.isHidden = false
+                }
+            }
+            lastSelectedRowID = selectedRowID
+            lastSliderFrame = sliderFrame
+        } else {
+            DotistMotion.disableActions {
+                selectionSliderLayer.isHidden = true
+            }
+            lastSelectedRowID = nil
+            lastSliderFrame = .zero
         }
     }
 }
@@ -545,26 +762,36 @@ struct SideTabsSnapshot {
         color: @escaping (String?) -> DotistGroupColor = { _ in .teal }
     ) -> SideTabsSnapshot? {
         let widths = names.map { SideTabGeometry.expandedWidth(name: $0, language: language) }
-        let panel = CGRect(x: widths.max() ?? 48, y: 0, width: 364, height: 620)
-        let sample = SideTabGeometry.snapshot(panel: panel, fullWidths: widths, progress: expanded ? 1 : 0, inward: inward, selectedIndex: selectedIndex, entrance: entrance)
+        let maxW = widths.max() ?? SideTabGeometry.collapsedWidth
+        let panel = CGRect(x: maxW + SideTabGeometry.panelGap + 8, y: 0, width: 364, height: 620)
+        let sample = SideTabGeometry.snapshot(
+            panel: panel,
+            fullWidths: widths,
+            progress: expanded ? 1 : 0,
+            inward: inward,
+            selectedIndex: selectedIndex,
+            entrance: entrance
+        )
         let rows = names.enumerated().map { index, name in
             SideTabLayout(
                 id: String(index),
                 groupID: String(index),
                 name: name,
                 rect: sample.tabs[index].offsetBy(dx: -sample.window.minX, dy: -sample.window.minY),
-                fullWidth: widths[index],
+                fullWidth: maxW,
                 dragged: false,
                 opacity: sample.opacities[index],
                 interactive: sample.opacities[index] > 0
             )
         }
-
         let size = sample.window.size
-        let pxW = max(1, Int(ceil(size.width)))
-        let pxH = max(1, Int(ceil(size.height)))
-        let appearance = scheme.nsAppearance
+        guard size.width > 0, size.height > 0 else { return nil }
+        let appearanceName: NSAppearance.Name = scheme == .dark
+            ? (contrast == .increased ? .accessibilityHighContrastDarkAqua : .darkAqua)
+            : (contrast == .increased ? .accessibilityHighContrastAqua : .aqua)
+        let appearance = NSAppearance(named: appearanceName)
         let canvas = SideTabsCanvasView(frame: CGRect(origin: .zero, size: size))
+        canvas.appearance = appearance
         canvas.update(
             rows: rows,
             size: size,
@@ -572,19 +799,21 @@ struct SideTabsSnapshot {
             selectedGroupID: selectedIndex.map(String.init),
             hovered: nil,
             dropTarget: nil,
-            inwardProgress: inward && expanded ? 1 : 0,
+            inwardProgress: inward ? CGFloat(sample.textOpacity) : 0,
             textOpacity: showLabels ? sample.textOpacity : 0,
             opacity: opacity,
             reduceMotion: true,
             reduceTransparency: reduceTransparency,
             contrast: contrast,
             color: color,
-            visible: true,
             appearanceOverride: appearance
         )
         canvas.layoutSubtreeIfNeeded()
 
-        guard let bitmap = NSBitmapImageRep(
+        let scale = 2
+        let pxW = max(1, Int(ceil(size.width)) * scale)
+        let pxH = max(1, Int(ceil(size.height)) * scale)
+        guard let rep = NSBitmapImageRep(
             bitmapDataPlanes: nil,
             pixelsWide: pxW,
             pixelsHigh: pxH,
@@ -596,21 +825,24 @@ struct SideTabsSnapshot {
             bytesPerRow: 0,
             bitsPerPixel: 0
         ) else { return nil }
-        bitmap.size = size
-        appearance?.performAsCurrentDrawingAppearance {
-            canvas.cacheDisplay(in: canvas.bounds, to: bitmap)
+        rep.size = size
+        if let appearance {
+            appearance.performAsCurrentDrawingAppearance {
+                canvas.cacheDisplay(in: canvas.bounds, to: rep)
+            }
+        } else {
+            canvas.cacheDisplay(in: canvas.bounds, to: rep)
         }
-        guard let image = bitmap.cgImage else { return nil }
+        guard let cgImage = rep.cgImage else { return nil }
         return SideTabsSnapshot(
-            image: image,
-            tabs: rows.map {
-                CGRect(x: $0.rect.minX, y: sample.window.height - $0.rect.maxY, width: $0.rect.width, height: $0.rect.height)
-            },
-            panelOffsetX: sample.window.minX - panel.minX
+            image: cgImage,
+            tabs: rows.map(\.rect),
+            panelOffsetX: panel.minX - sample.window.minX
         )
     }
 }
 
+/// Separate target breaks the CADisplayLink retain cycle with SideTabsController.
 @MainActor
 private final class SideTabDisplayTarget: NSObject {
     weak var controller: SideTabsController?
@@ -622,7 +854,7 @@ private final class SideTabDisplayTarget: NSObject {
     }
 }
 
-/// Pure AppKit child window controller hosting independently painted group side tabs.
+/// Anchored child panel displaying the unified floating Liquid Glass group rail beside the main task panel.
 @MainActor
 final class SideTabsController: NSObject {
     struct Environment {
@@ -643,20 +875,22 @@ final class SideTabsController: NSObject {
     private let model: AppModel
     private let state: TaskPanelState
     private let motion: PanelMotion
-    private let window: NSPanel
+    let window: NSPanel
     private let canvasView = SideTabsCanvasView()
     private let displayTarget = SideTabDisplayTarget()
     private(set) var displayLink: CADisplayLink?
     private var observers: [NSObjectProtocol] = []
-    private var observations: [AnyCancellable] = []
     private var spaceObserver: NSObjectProtocol?
-    private var hostVisibleCache: (windowVisible: Bool, value: Bool)?
-    private var hiddenSynchronized = false
+    private var observations: [AnyCancellable] = []
+    private var localMonitor: Any?
+    private var globalMonitor: Any?
     private var pointerInterest = CGRect.null
     private var pointerWasInside = false
     private var pointerAnimationRunning = false
-    private var localMonitor: Any?
-    private var globalMonitor: Any?
+    private var hiddenSynchronized = false
+    private var hostVisibleCache: (windowVisible: Bool, value: Bool)?
+    var isDisplayLinkPaused: Bool { displayLink?.isPaused ?? true }
+
     private(set) var expanded = false
     private var collapseWork: DispatchWorkItem?
     private var expansion = SideTabExpansion()
@@ -671,8 +905,6 @@ final class SideTabsController: NSObject {
     private var stopped = false
     private var placement = SideTabPlacement()
     private var childOrder: NSWindow.OrderingMode = .below
-    private let panelRimMask = CAShapeLayer()
-    private var maskedTabRects: [CGRect] = []
 
     init(parent: NSPanel, model: AppModel, state: TaskPanelState, motion: PanelMotion, environment: Environment = Environment()) {
         self.environment = environment
@@ -807,37 +1039,7 @@ final class SideTabsController: NSObject {
         if let spaceObserver { NSWorkspace.shared.notificationCenter.removeObserver(spaceObserver) }; spaceObserver = nil
         if let localMonitor { NSEvent.removeMonitor(localMonitor) }; localMonitor = nil
         if let globalMonitor { NSEvent.removeMonitor(globalMonitor) }; globalMonitor = nil
-        updatePanelRimMask(tabs: [])
         parent.removeChildWindow(window); window.close()
-    }
-
-    private func updatePanelRimMask(tabs: [CGRect]) {
-        guard let content = parent.contentView else { return }
-        guard !tabs.isEmpty else {
-            if content.layer?.mask === panelRimMask { content.layer?.mask = nil }
-            return
-        }
-
-        let rects = tabs.map { content.convert(parent.convertFromScreen($0), from: nil) }
-        guard rects != maskedTabRects || panelRimMask.frame != content.bounds
-            || content.layer?.mask !== panelRimMask else { return }
-        maskedTabRects = rects
-
-        let path = CGMutablePath()
-        path.addRect(content.bounds)
-        let clearance = CGPath(rect: CGRect(x: 0, y: 0,
-            width: FloatingSurface.expandedOpticalClearance, height: content.bounds.height), transform: nil)
-        for rect in rects {
-            let silhouette = SideTabGeometry.tabPath(in: rect, inwardProgress: 0, flipped: content.isFlipped)
-            path.addPath(silhouette.intersection(clearance))
-        }
-        content.wantsLayer = true
-        DotistMotion.disableActions {
-            panelRimMask.frame = content.bounds
-            panelRimMask.fillRule = .evenOdd
-            panelRimMask.path = path
-            content.layer?.mask = panelRimMask
-        }
     }
 
     private func cancelDrag() {
@@ -855,8 +1057,11 @@ final class SideTabsController: NSObject {
             if dragging, let source = press.order.firstIndex(of: press.id) {
                 expanded = true; collapseWork?.cancel(); collapseWork = nil
                 deltaY = min(max(delta.y, -CGFloat(press.order.count - 1 - source) * SideTabGeometry.stride), CGFloat(source) * SideTabGeometry.stride)
-                preview = SideTabGeometry.reordered(press.order, id: press.id,
-                    to: SideTabGeometry.destination(source: source, screenDeltaY: deltaY, count: press.order.count))
+                preview = SideTabGeometry.reordered(
+                    press.order,
+                    id: press.id,
+                    to: SideTabGeometry.destination(source: source, screenDeltaY: deltaY, count: press.order.count)
+                )
             }
         case .leftMouseUp:
             guard let press else { return }
@@ -902,12 +1107,15 @@ final class SideTabsController: NSObject {
             measuredWidths[key] = measured
             return measured
         }
-        let maxWidth = widths.max() ?? SideTabGeometry.collapsedWidth
+        let maxWidth = max(SideTabGeometry.collapsedWidth, widths.max() ?? SideTabGeometry.collapsedWidth)
         let frame = parent.frame
         let visibleMinX = environment.visibleMinX(parent)
         let now = environment.time()
-        placement.update(availableSpace: frame.minX - visibleMinX, expandedWidth: maxWidth,
-            canSwitch: press == nil && taskDragPoint == nil)
+        placement.update(
+            availableSpace: frame.minX - visibleMinX,
+            expandedWidth: maxWidth,
+            canSwitch: press == nil && taskDragPoint == nil
+        )
         let inward = placement.inward
         let visible = hostVisible && !motion.bubble && !motion.animationInProgress
         let settleTabs = environment.reduceMotion() || !hostVisible || motion.animationInProgress
@@ -916,12 +1124,38 @@ final class SideTabsController: NSObject {
         entrance.update(ids: itemIDs, visible: visible, at: now, reduceMotion: settleTabs)
         let arrivals = entrance.values(ids: itemIDs, at: now)
         let expansionProgressBefore = expansion.progress(at: now)
-        let current = SideTabGeometry.snapshot(panel: frame, fullWidths: widths,
-            progress: expansionProgressBefore, inward: inward, visibleMinX: visibleMinX,
-            selectedIndex: selectedIndex, entrance: arrivals)
-        let sensor = SideTabGeometry.windowFrame(panel: frame, count: items.count,
-            width: expanded ? maxWidth : SideTabGeometry.selectedWidth, inward: inward, visibleMinX: visibleMinX)
-        let overTab = zip(current.tabs, current.opacities).contains { $0.1 > 0 && $0.0.contains(mouse) }
+        let current = SideTabGeometry.snapshot(
+            panel: frame,
+            fullWidths: widths,
+            progress: expansionProgressBefore,
+            inward: inward,
+            visibleMinX: visibleMinX,
+            selectedIndex: selectedIndex,
+            entrance: arrivals
+        )
+
+        // Bridge the 8pt air gap between the floating glass rail and the panel's left edge
+        // so moving the cursor or dragging a task across the gap keeps the rail smoothly open.
+        let bridgeRight = max(current.window.maxX, frame.minX + 2)
+        let expandedWindow = SideTabGeometry.snapshot(
+            panel: frame,
+            fullWidths: widths,
+            progress: 1,
+            inward: inward,
+            visibleMinX: visibleMinX,
+            selectedIndex: selectedIndex
+        ).window
+        let sensorMinX = expanded ? min(current.window.minX, expandedWindow.minX) : current.window.minX
+        let sensorMaxX = expanded ? max(bridgeRight, expandedWindow.maxX) : bridgeRight
+        let sensor = CGRect(
+            x: sensorMinX,
+            y: current.window.minY,
+            width: max(0, sensorMaxX - sensorMinX),
+            height: current.window.height
+        )
+
+        let overRail = arrivals.contains { $0 > 0 } && current.window.contains(mouse)
+        let overTaskBridge = taskDragPoint != nil && arrivals.contains { $0 > 0 } && sensor.contains(mouse)
 
         func scheduleCollapse() {
             let work = DispatchWorkItem { [weak self] in
@@ -938,14 +1172,14 @@ final class SideTabsController: NSObject {
             expanded = false; collapseWork?.cancel(); collapseWork = nil; cancelDrag()
             taskDragPoint = nil; dropTargetID = nil
         } else if taskDragPoint != nil {
-            if overTab || (expanded && sensor.contains(mouse)) {
+            if overRail || overTaskBridge || (expanded && sensor.contains(mouse)) {
                 expanded = true; collapseWork?.cancel(); collapseWork = nil
             } else if expanded && collapseWork == nil {
                 scheduleCollapse()
             }
         } else if press == nil && environment.mouseButtons() != 0 {
             collapseWork?.cancel(); collapseWork = nil
-        } else if press != nil || overTab || (expanded && sensor.contains(mouse)) {
+        } else if press != nil || overRail || (expanded && sensor.contains(mouse)) {
             expanded = true; collapseWork?.cancel(); collapseWork = nil
         } else if expanded && collapseWork == nil {
             scheduleCollapse()
@@ -954,8 +1188,14 @@ final class SideTabsController: NSObject {
         expansion.setExpanded(expanded, at: now, reduceMotion: settleTabs)
         let expansionProgressAfter = expansion.progress(at: now)
         let sample = expansionProgressAfter == expansionProgressBefore ? current : SideTabGeometry.snapshot(
-            panel: frame, fullWidths: widths, progress: expansionProgressAfter,
-            inward: inward, visibleMinX: visibleMinX, selectedIndex: selectedIndex, entrance: arrivals)
+            panel: frame,
+            fullWidths: widths,
+            progress: expansionProgressAfter,
+            inward: inward,
+            visibleMinX: visibleMinX,
+            selectedIndex: selectedIndex,
+            entrance: arrivals
+        )
         let bounds = sample.window
         let frameSizeChanged = window.frame.size != bounds.size
         if window.frame != bounds { window.setFrame(bounds, display: false) }
@@ -966,15 +1206,24 @@ final class SideTabsController: NSObject {
         let rows = items.enumerated().map { index, item -> SideTabLayout in
             let lifted = dragging && preview != nil && press?.id == item.id
             let slot = lifted ? (press!.order.firstIndex(of: item.id)! + 1) : index
-            let rect = sample.tabs[index].offsetBy(dx: 0,
-                dy: CGFloat(index - slot) * SideTabGeometry.stride + (lifted ? deltaY : 0))
+            let rect = sample.tabs[index].offsetBy(
+                dx: 0,
+                dy: CGFloat(index - slot) * SideTabGeometry.stride + (lifted ? deltaY : 0)
+            )
             let interactive = visible && sample.opacities[index] > 0
             if interactive { hitRects.append(rect) }
-            return SideTabLayout(id: item.id, groupID: item.groupID, name: item.name,
-                rect: rect.offsetBy(dx: -bounds.minX, dy: -bounds.minY), fullWidth: widths[index], dragged: lifted,
-                opacity: sample.opacities[index], interactive: interactive)
+            return SideTabLayout(
+                id: item.id,
+                groupID: item.groupID,
+                name: item.name,
+                rect: rect.offsetBy(dx: -bounds.minX, dy: -bounds.minY),
+                fullWidth: maxWidth,
+                dragged: lifted,
+                opacity: sample.opacities[index],
+                interactive: interactive
+            )
         }
-        pointerInterest = hitRects.reduce(sensor) { $0.union($1) }
+        pointerInterest = hitRects.reduce(sensor.union(bounds)) { $0.union($1) }
         let inwardProgress = inward ? CGFloat(sample.textOpacity) : 0
         let hovered = rows.first { $0.interactive && $0.rect.offsetBy(dx: bounds.minX, dy: bounds.minY).contains(mouse) }?.id
         let dropTarget = (visible && taskDragPoint != nil) ? hovered : nil
@@ -1011,17 +1260,13 @@ final class SideTabsController: NSObject {
             canvasView.layoutSubtreeIfNeeded()
         }
 
-        window.ignoresMouseEvents = !visible || taskDragPoint != nil || (press == nil && !hitRects.contains { $0.contains(mouse) })
+        window.ignoresMouseEvents = !visible || taskDragPoint != nil || (press == nil && !bounds.contains(mouse))
         window.alphaValue = painted ? parent.alphaValue : 0
 
-        let overlapsPanel = bounds.maxX > frame.minX + SideTabGeometry.connectionOverlap
-        let ordering: NSWindow.OrderingMode = inward && overlapsPanel ? .above
+        let overlapsPanel = bounds.maxX > frame.minX
+        let ordering: NSWindow.OrderingMode = (inward && overlapsPanel)
+            ? .above
             : SideTabGeometry.childOrder(inward: inward, expanded: expanded, progress: expansionProgressAfter)
-        let clampedResting = painted && inward && overlapsPanel && !expanded && sample.textOpacity == 0
-            && model.settings.sideTabOpacity > 0
-        updatePanelRimMask(tabs: clampedResting
-            ? zip(sample.tabs, sample.opacities).compactMap { $0.1 > 0 ? $0.0 : nil }
-            : [])
 
         let entranceMoving = hostVisible && (visible ? arrivals.contains { $0 < 1 } : arrivals.contains { $0 > 0 })
         let expansionMoving = hostVisible && expansionProgressAfter != expansion.target

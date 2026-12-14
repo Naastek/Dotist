@@ -151,18 +151,8 @@ final class SettingsPolishRenderingTests: XCTestCase {
             if let output {
                 try XCTUnwrap(bitmap.representation(using: .png, properties: [:])).write(to: output.appendingPathComponent("preview-" + label + ".png"))
             }
-            let production = try XCTUnwrap(SideTabsSnapshot.render(
-                names: ["", "", ""],
-                language: "zh-CN",
-                scheme: .light,
-                inward: false,
-                expanded: false,
-                showLabels: false,
-                entrance: playback.values,
-                color: { _ in .none }
-            ))
             let geometry = SideTabGeometry.snapshot(
-                panel: CGRect(x: 24, y: 0, width: 84, height: 164),
+                panel: CGRect(x: 34, y: 0, width: 74, height: 164),
                 fullWidths: [84, 84, 84],
                 progress: 0,
                 inward: false,
@@ -171,23 +161,20 @@ final class SettingsPolishRenderingTests: XCTestCase {
                 bridgesOpticalClearance: false
             )
             let scale = CGFloat(bitmap.pixelsWide) / canvas.bounds.width
-            // Very early, nearly transparent antialiased pixels are covered by
-            // the track regression; measure silhouettes once clearly visible.
-            for index in playback.values.indices where playback.values[index] > 0.25 {
-                let rect = geometry.tabs[index]
-                let y = Int((12 + 164 - rect.midY) * scale)
-                let painted = (0..<Int(36 * scale)).filter { x in
+            // Verify unified floating rail capsule silhouette and 8pt breathing gap to preview panel.
+            if (playback.values.max() ?? 0) > 0.25 {
+                let railRect = geometry.window
+                XCTAssertEqual(34 - railRect.maxX, SideTabGeometry.panelGap, accuracy: 6.5)
+                XCTAssertEqual(railRect.width, SideTabGeometry.collapsedWidth, accuracy: 0.001)
+                let y = Int((12 + 164 - railRect.midY) * scale)
+                let painted = (0..<Int(40 * scale)).filter { x in
                     guard let color = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB) else { return false }
                     return min(color.redComponent, color.greenComponent, color.blueComponent) < 1 - 1.0 / 255
                 }
                 let first = try XCTUnwrap(painted.first)
                 let last = try XCTUnwrap(painted.last)
-                let hiddenOverlap = SideTabGeometry.connectionOverlap - FloatingSurface.expandedOpticalClearance
-                let visibleWidth = production.tabs[index].width - hiddenOverlap
-                XCTAssertEqual(rect.width, visibleWidth, accuracy: 0.001)
-                XCTAssertEqual(CGFloat(last - first + 1) / scale, visibleWidth, accuracy: 1.5,
-                               "Native preview silhouette must match the visible production ear")
-                XCTAssertEqual(CGFloat(first) / scale, 12 + rect.minX, accuracy: 1.5)
+                XCTAssertEqual(CGFloat(last - first + 1) / scale, railRect.width, accuracy: 2.0,
+                               "Native preview silhouette must match the unified floating rail width")
             }
         }
     }

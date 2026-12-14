@@ -91,22 +91,22 @@ final class SideTabAndDateDropTests: XCTestCase {
         XCTAssertFalse(outwardTabs.expanded)
         XCTAssertEqual(outwardTabs.renderedRows.count, groups.count + 1)
 
-        // Resting 10pt narrow edge hit on "life" (index 2):
-        let lifeY = outwardPanel.frame.maxY - SideTabGeometry.topInset - 2 * SideTabGeometry.stride - SideTabGeometry.height / 2
-        let restingLifePoint = CGPoint(x: outwardPanel.frame.minX - 5, y: lifeY)
+        // Resting floating rail hit on "life" (index 2):
+        let lifeY = outwardPanel.frame.maxY - SideTabGeometry.topInset - SideTabGeometry.railPadding - 2 * SideTabGeometry.stride - SideTabGeometry.height / 2
+        let restingLifePoint = CGPoint(x: outwardPanel.frame.minX - SideTabGeometry.panelGap - SideTabGeometry.collapsedWidth / 2, y: lifeY)
         let restingHit = outwardTabs.updateTaskDrop(at: restingLifePoint)
-        XCTAssertEqual(restingHit, life.id, "Dragging onto 10pt resting narrow edge must hit life tab immediately")
-        XCTAssertTrue(outwardTabs.expanded, "Task drag over side tab must expand even with mouse button held")
+        XCTAssertEqual(restingHit, life.id, "Dragging onto resting floating rail must hit life row immediately")
+        XCTAssertTrue(outwardTabs.expanded, "Task drag over side rail must expand even with mouse button held")
         XCTAssertEqual(outwardTabs.dropTargetID, life.id)
 
-        // Advance 160ms on the same animation clock to reach full outward expansion.
+        // Advance on the same animation clock to reach full outward expansion.
         now += SideTabGeometry.expansionDuration
-        let expandedLifePoint = CGPoint(x: outwardPanel.frame.minX - 30, y: lifeY)
+        let expandedLifePoint = CGPoint(x: outwardPanel.frame.minX - 40, y: lifeY)
         XCTAssertEqual(outwardTabs.updateTaskDrop(at: expandedLifePoint), life.id)
 
         // Dragging onto "全部" (index 0) maps to implicit ungrouped inbox.
-        let allY = outwardPanel.frame.maxY - SideTabGeometry.topInset - SideTabGeometry.height / 2
-        let allPoint = CGPoint(x: outwardPanel.frame.minX - 24, y: allY)
+        let allY = outwardPanel.frame.maxY - SideTabGeometry.topInset - SideTabGeometry.railPadding - SideTabGeometry.height / 2
+        let allPoint = CGPoint(x: outwardPanel.frame.minX - 40, y: allY)
         XCTAssertEqual(outwardTabs.updateTaskDrop(at: allPoint), DotistGroup.inboxID)
         XCTAssertEqual(outwardTabs.dropTargetID, "all")
 
@@ -136,14 +136,14 @@ final class SideTabAndDateDropTests: XCTestCase {
         inwardTabs.synchronize()
         XCTAssertFalse(inwardTabs.expanded)
 
-        // Hit resting narrow edge inside left border (x = 4) at "life" row:
-        let inwardRestingPoint = CGPoint(x: 4, y: lifeY)
+        // Hit resting floating rail clamped near left edge (x = 16) at "life" row:
+        let inwardRestingPoint = CGPoint(x: 16, y: lifeY)
         XCTAssertEqual(inwardTabs.updateTaskDrop(at: inwardRestingPoint), life.id)
         XCTAssertTrue(inwardTabs.expanded)
 
-        // Advance 160ms to full inward expansion and hit inside expanded width (x = 32):
+        // Advance to full inward expansion and hit inside expanded width (x = 40):
         inwardNow += SideTabGeometry.expansionDuration
-        XCTAssertEqual(inwardTabs.updateTaskDrop(at: CGPoint(x: 32, y: allY)), DotistGroup.inboxID)
+        XCTAssertEqual(inwardTabs.updateTaskDrop(at: CGPoint(x: 40, y: allY)), DotistGroup.inboxID)
         inwardTabs.endTaskDrop()
         XCTAssertNil(inwardTabs.dropTargetID)
     }
@@ -197,8 +197,8 @@ final class SideTabAndDateDropTests: XCTestCase {
         // Start drag on parent task and move leftward onto "life" side tab (index 2).
         let startListPoint = CGPoint(x: 100, y: 90)
         runtime.send(.begin(parent.id, startListPoint))
-        let lifeListY = SideTabGeometry.topInset + 2 * SideTabGeometry.stride + SideTabGeometry.height / 2
-        let lifeListPoint = CGPoint(x: -5, y: lifeListY)
+        let lifeListY = SideTabGeometry.topInset + SideTabGeometry.railPadding + 2 * SideTabGeometry.stride + SideTabGeometry.height / 2
+        let lifeListPoint = CGPoint(x: -(SideTabGeometry.panelGap + SideTabGeometry.collapsedWidth / 2), y: lifeListY)
         runtime.send(.move(parent.id, lifeListPoint))
         XCTAssertEqual(sideTabs.dropTargetID, life.id)
         XCTAssertEqual(runtime.drag?.target?.groupID, life.id)
@@ -238,8 +238,8 @@ final class SideTabAndDateDropTests: XCTestCase {
         let lifeParentFrame = try XCTUnwrap(lifeFrames.first?.frame, "parent row must be mounted in life group")
         runtime.send(.begin(parent.id, CGPoint(x: lifeParentFrame.midX, y: lifeParentFrame.midY)))
         XCTAssertNotNil(runtime.drag, "drag must start for parent in life group")
-        let allListY = SideTabGeometry.topInset + SideTabGeometry.height / 2
-        let allListPoint = CGPoint(x: -5, y: allListY)
+        let allListY = SideTabGeometry.topInset + SideTabGeometry.railPadding + SideTabGeometry.height / 2
+        let allListPoint = CGPoint(x: -(SideTabGeometry.panelGap + SideTabGeometry.collapsedWidth / 2), y: allListY)
         runtime.send(.move(parent.id, allListPoint))
         XCTAssertEqual(sideTabs.dropTargetID, "all")
         XCTAssertEqual(runtime.drag?.target?.groupID, DotistGroup.inboxID)
