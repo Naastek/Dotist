@@ -408,6 +408,7 @@ final class TransientGlassTests: XCTestCase {
             let actual = try bitmap(actualHost, size: canvasSize, scheme: scheme)
 
             let refHost = FlippedView(frame: CGRect(origin: .zero, size: canvasSize))
+            refHost.wantsLayer = true
             let refGlass = NSGlassEffectView(frame: CGRect(x: 16, y: 100, width: 280, height: 32).insetBy(
                 dx: -TaskLiftedSurfaceMetrics.horizontalInset,
                 dy: -TaskLiftedSurfaceMetrics.verticalInset

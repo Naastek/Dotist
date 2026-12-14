@@ -87,12 +87,34 @@ extension MainPanelView: NSTableViewDataSource, NSTableViewDelegate {
             name: NSView.boundsDidChangeNotification,
             object: taskScrollView.contentView
         )
+        listHostView.wantsLayer = true
+        listHostView.layer?.masksToBounds = true
+        taskScrollView.wantsLayer = true
         listHostView.addSubview(taskScrollView)
 
-        contentTransitionOpacity.onValueChanged = { [weak self] value in
-            self?.taskScrollView.alphaValue = CGFloat(max(0.001, value))
+        contentTransitionOpacity.onMotionChanged = { [weak self] value, offsetY in
+            guard let self else { return }
+            let alpha = CGFloat(max(0.001, value))
+            let transform = abs(offsetY) > 0.01
+                ? CATransform3DMakeTranslation(0, offsetY, 0)
+                : CATransform3DIdentity
+            DotistMotion.disableActions {
+                self.taskScrollView.alphaValue = alpha
+                self.taskScrollView.layer?.transform = transform
+                if !self.emptyStateView.isHidden {
+                    self.emptyStateView.alphaValue = alpha
+                    self.emptyStateView.layer?.transform = transform
+                }
+            }
         }
         contentTransitionView.opacity = contentTransitionOpacity
+        contentTransitionView.groupDirectionProvider = { [weak self] from, to in
+            guard let self, from != to else { return 0 }
+            let order: [String?] = [nil] + self.model.visibleGroups.map { Optional($0.id) }
+            guard let oldIdx = order.firstIndex(of: from),
+                  let newIdx = order.firstIndex(of: to) else { return 0 }
+            return newIdx > oldIdx ? 1 : -1
+        }
         listHostView.addSubview(contentTransitionView)
 
         emptyStateView.onAdd = { [weak self] in
@@ -100,6 +122,9 @@ extension MainPanelView: NSTableViewDataSource, NSTableViewDelegate {
             self.focusEmptyStateComposer(self.emptyStateContext)
         }
         listHostView.addSubview(emptyStateView)
+        // Keep contentTransitionView above both taskScrollView and emptyStateView so outgoing
+        // snapshots always composite cleanly over whichever view is arriving.
+        listHostView.addSubview(contentTransitionView, positioned: .above, relativeTo: emptyStateView)
 
         reorderRuntime.scrollView = taskScrollView
         reorderRuntime.registerPickup(listHostView, role: .viewport)
@@ -641,6 +666,7 @@ extension MainPanelView: NSTableViewDataSource, NSTableViewDelegate {
         emptyStateView.isHidden = !show
         guard show else {
             emptyStateView.alphaValue = 1
+            emptyStateView.layer?.transform = CATransform3DIdentity
             return
         }
         let ctx = emptyStateContext
@@ -653,14 +679,29 @@ extension MainPanelView: NSTableViewDataSource, NSTableViewDelegate {
             language: model.language
         )
         syncEmptyStateFrame()
-        if wasHidden && !DotistMotion.shouldReduceMotion && window?.isVisible == true {
+        if contentTransitionView.isTransitioning {
+            // Let the unified directional group transition drive emptyStateView's fade & glide.
+            let offsetY = contentTransitionOpacity.offsetY
+            let transform = abs(offsetY) > 0.01
+                ? CATransform3DMakeTranslation(0, offsetY, 0)
+                : CATransform3DIdentity
+            DotistMotion.disableActions {
+                emptyStateView.alphaValue = CGFloat(max(0.001, contentTransitionOpacity.value))
+                emptyStateView.layer?.transform = transform
+            }
+            if wasHidden && !DotistMotion.shouldReduceMotion && window?.isVisible == true {
+                emptyStateView.animateGuideDrawIn()
+            }
+        } else if wasHidden && !DotistMotion.shouldReduceMotion && window?.isVisible == true {
             emptyStateView.alphaValue = 0
+            emptyStateView.layer?.transform = CATransform3DIdentity
             DotistMotion.animate(duration: 0.2, timingFunction: DotistMotion.snappyEaseOut) {
                 self.emptyStateView.animator().alphaValue = 1
             }
             emptyStateView.animateGuideDrawIn()
         } else {
             emptyStateView.alphaValue = 1
+            emptyStateView.layer?.transform = CATransform3DIdentity
         }
     }
 

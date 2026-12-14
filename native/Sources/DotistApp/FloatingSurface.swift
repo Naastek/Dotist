@@ -293,15 +293,28 @@ final class NativeFloatingGlassHostView: NSView {
             glassView.alphaValue = 1.0
             pigmentView.washLayer.backgroundColor = NSColor.clear.cgColor
             pigmentView.washLayer.isHidden = true
+            let targetTintCG: CGColor
             if expandedProfile.tintAlpha > 0 {
                 if !transitioning {
                     let featherPt: CGFloat = compact ? min(expandedProfile.maskFeatherPt, 6.0) : expandedProfile.maskFeatherPt
                     updateInteriorMask(insetPt: expandedProfile.maskInsetPt, featherPt: featherPt)
                 }
-                pigmentView.tintLayer.backgroundColor = DotistTheme.swatch(groupColor)
+                targetTintCG = DotistTheme.swatch(groupColor)
                     .withAlphaComponent(expandedProfile.tintAlpha).cgColor
             } else {
-                pigmentView.tintLayer.backgroundColor = NSColor.clear.cgColor
+                targetTintCG = NSColor.clear.cgColor
+            }
+            let previousTintCG = pigmentView.tintLayer.presentation()?.backgroundColor ?? pigmentView.tintLayer.backgroundColor
+            let tintChanged = previousTintCG != targetTintCG
+            pigmentView.tintLayer.backgroundColor = targetTintCG
+            if tintChanged && !transitioning && !DotistMotion.shouldReduceMotion && window?.isVisible == true,
+               let previousTintCG {
+                let anim = CABasicAnimation(keyPath: "backgroundColor")
+                anim.fromValue = previousTintCG
+                anim.toValue = targetTintCG
+                anim.duration = 0.22
+                anim.timingFunction = DotistMotion.snappyEaseOut
+                pigmentView.tintLayer.add(anim, forKey: "groupTintFade")
             }
         }
 
@@ -315,6 +328,155 @@ final class NativeFloatingGlassHostView: NSView {
     }
 }
 
+/// Pure geometric kinematics for the official `NSGlassEffectContainerView` dual-droplet liquid hover morph.
+/// As `reveal` moves 0 -> 1, a secondary water droplet buds out of the anchor pill across a metaball bridge
+/// (`gap <= mergeSpacing`) and coalesces seamlessly into the unified expanded pill. Zero overshoot.
+struct CompactLiquidDropletGeometry: Equatable {
+    static let mergeSpacing: CGFloat = 44
+
+    let anchor: CGRect
+    let detail: CGRect
+    let cornerRadius: CGFloat
+    /// Positive separation between the two droplets (0 when overlapping / merged).
+    let bridgeGap: CGFloat
+
+    private static func smoothstep(_ edge0: CGFloat, _ edge1: CGFloat, _ x: CGFloat) -> CGFloat {
+        let t = min(1, max(0, (x - edge0) / max(0.0001, edge1 - edge0)))
+        return t * t * (3 - 2 * t)
+    }
+
+    static func compute(
+        in size: CGSize,
+        baseWidth: CGFloat,
+        onRight: Bool,
+        reveal: CGFloat,
+        inset: CGFloat = FloatingSurface.compactOpticalInset
+    ) -> CompactLiquidDropletGeometry {
+        let p = min(1, max(0, reveal))
+        let innerW = max(0, size.width - inset * 2)
+        let innerH = max(0, size.height - inset * 2)
+        let radius = innerH * 0.5
+        let anchorW = min(innerW, max(innerH, baseWidth - inset * 2))
+        let travelSpan = max(0, innerW - anchorW)
+
+        // Compute in canonical right-anchored coordinates, then mirror if onRight == false.
+        let anchorX = inset + innerW - anchorW
+        let anchorCanonical = CGRect(x: anchorX, y: inset, width: anchorW, height: innerH)
+
+        // Leading edge glides slightly ahead so the water droplet buds out briskly and settles smoothly.
+        let lead = pow(p, 0.72)
+        let detailLeft = anchorX - travelSpan * lead
+
+        // Smooth bell-shaped bridge waist peaking around p ≈ 0.42 so NSGlassEffectContainerView pulls a real liquid neck.
+        let maxGap: CGFloat = travelSpan >= 56 ? min(20, (travelSpan - 44) * 0.35) : 0
+        let bellPhase = min(1, max(0, (p - 0.05) / 0.75))
+        let gap = maxGap * sin(.pi * bellPhase)
+
+        let desiredRight = anchorX - gap
+        let naturalRight = min(anchorCanonical.maxX, max(detailLeft + innerH, desiredRight))
+        let mergeT = smoothstep(0.62, 1.0, p)
+        let detailRight = naturalRight + (anchorCanonical.maxX - naturalRight) * mergeT
+        let detailCanonical = CGRect(x: detailLeft, y: inset, width: max(innerH, detailRight - detailLeft), height: innerH)
+
+        let actualGap = max(0, anchorCanonical.minX - detailCanonical.maxX)
+
+        if onRight {
+            return CompactLiquidDropletGeometry(
+                anchor: anchorCanonical,
+                detail: detailCanonical,
+                cornerRadius: radius,
+                bridgeGap: actualGap
+            )
+        } else {
+            func mirror(_ rect: CGRect) -> CGRect {
+                CGRect(x: size.width - rect.maxX, y: rect.minY, width: rect.width, height: rect.height)
+            }
+            return CompactLiquidDropletGeometry(
+                anchor: mirror(anchorCanonical),
+                detail: mirror(detailCanonical),
+                cornerRadius: radius,
+                bridgeGap: actualGap
+            )
+        }
+    }
+}
+
+/// Official macOS 26 `NSGlassEffectContainerView` dual-droplet liquid morph host for compact bubble hover.
+@MainActor
+final class CompactLiquidDropletSurfaceView: FlippedView {
+    let containerView = NSGlassEffectContainerView()
+    private let dropletStage = FlippedView()
+    let anchorGlass = NativeFloatingGlassHostView.GlassView()
+    let detailGlass = NativeFloatingGlassHostView.GlassView()
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layer?.masksToBounds = false
+        containerView.spacing = CompactLiquidDropletGeometry.mergeSpacing
+        dropletStage.wantsLayer = true
+        dropletStage.layer?.masksToBounds = false
+        dropletStage.addSubview(detailGlass)
+        dropletStage.addSubview(anchorGlass)
+        containerView.contentView = dropletStage
+        addSubview(containerView)
+    }
+
+    required init?(coder: NSCoder) { nil }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    override func isAccessibilityElement() -> Bool { false }
+
+    func configure(
+        size: CGSize,
+        baseWidth: CGFloat,
+        onRight: Bool,
+        reveal: CGFloat,
+        material: DotistPanelMaterial,
+        groupColor: DotistGroupColor,
+        scheme: DotistColorScheme
+    ) {
+        let isDark = scheme == .dark
+        let profile = DotistDisplayOptics.profile(for: window)
+        let targetStyle: NSGlassEffectView.Style = material == .clear ? .clear : .regular
+        let expandedProfile = ExpandedGlassProfile.resolve(
+            material: material,
+            dark: isDark,
+            hasGroupColor: groupColor != .none
+        )
+        let tint: NSColor?
+        if groupColor == .none {
+            tint = DotistDisplayOptics.neutralGlassTint(isDark: isDark, profile: profile, isSatellite: true)
+        } else {
+            let base = DotistTheme.tint(groupColor, scheme, profile: profile, largeSurface: false)
+            let boostedAlpha = min(0.46, base.alphaComponent + CGFloat(expandedProfile.tintAlpha) * 0.65)
+            tint = base.withAlphaComponent(boostedAlpha)
+        }
+
+        let geometry = CompactLiquidDropletGeometry.compute(
+            in: size,
+            baseWidth: baseWidth,
+            onRight: onRight,
+            reveal: reveal
+        )
+
+        DotistMotion.disableActions {
+            let fullRect = CGRect(origin: .zero, size: size)
+            if containerView.frame != fullRect { containerView.frame = fullRect }
+            if dropletStage.frame != fullRect { dropletStage.frame = fullRect }
+
+            for glass in [anchorGlass, detailGlass] {
+                if glass.style != targetStyle { glass.style = targetStyle }
+                if glass.tintColor != tint { glass.tintColor = tint }
+                if abs(glass.cornerRadius - geometry.cornerRadius) > 0.05 {
+                    glass.cornerRadius = geometry.cornerRadius
+                }
+            }
+            anchorGlass.frame = geometry.anchor
+            detailGlass.frame = geometry.detail
+        }
+    }
+}
+
 /// Pure AppKit floating surface combining native Liquid Glass, accessibility solid fallback,
 /// optical insets, reveal clipping, and continuous-corner containment.
 final class FloatingSurfaceView: FlippedView {
@@ -323,6 +485,7 @@ final class FloatingSurfaceView: FlippedView {
     var material: DotistPanelMaterial = .regular { didSet { if !isBatchSyncing && material != oldValue { syncAll() } } }
     var compact: Bool = false { didSet { if !isBatchSyncing && compact != oldValue { syncAll() } } }
     var transitioning: Bool = false { didSet { if !isBatchSyncing && transitioning != oldValue { syncAll() } } }
+    var liquidHoverMorph: Bool = false { didSet { if !isBatchSyncing && liquidHoverMorph != oldValue { syncAll() } } }
     var onRight: Bool = true { didSet { if !isBatchSyncing && onRight != oldValue { syncAll() } } }
     var reveal: CGFloat = 0 { didSet { if !isBatchSyncing && abs(reveal - oldValue) > 0.0001 { needsLayout = true; updateLayoutAndClip() } } }
     var groupColor: DotistGroupColor = .none { didSet { if !isBatchSyncing && groupColor != oldValue { syncAll() } } }
@@ -333,6 +496,7 @@ final class FloatingSurfaceView: FlippedView {
         frame: CGRect,
         compact: Bool,
         transitioning: Bool,
+        liquidHoverMorph: Bool = false,
         onRight: Bool,
         reveal: CGFloat,
         baseWidth: CGFloat,
@@ -341,6 +505,7 @@ final class FloatingSurfaceView: FlippedView {
         isBatchSyncing = true
         self.compact = compact
         self.transitioning = transitioning
+        self.liquidHoverMorph = liquidHoverMorph
         self.onRight = onRight
         self.reveal = reveal
         self.baseWidth = baseWidth
@@ -357,6 +522,7 @@ final class FloatingSurfaceView: FlippedView {
     #endif
 
     let glassHost = NativeFloatingGlassHostView()
+    private(set) var dropletSurface: CompactLiquidDropletSurfaceView?
     #if DEBUG
     private var debugView: GlassDebugOpticalSurfaceView?
     #endif
@@ -474,7 +640,46 @@ final class FloatingSurfaceView: FlippedView {
         )
         #endif
 
+        #if DEBUG
+        let hasDebugOverride = compact && debugParameters != nil
+        #else
+        let hasDebugOverride = false
+        #endif
+        let useLiquidDroplet = liquidHoverMorph && compact && !solid && !transitioning && !hasDebugOverride
+
         DotistMotion.disableActions {
+            if useLiquidDroplet {
+                if layer?.mask != nil { layer?.mask = nil }
+                if layer?.masksToBounds != false { layer?.masksToBounds = false }
+                solidLayer.isHidden = true
+                solidTintLayer.isHidden = true
+                glassHost.isHidden = true
+                #if DEBUG
+                debugView?.isHidden = true
+                #endif
+                let droplets = dropletSurface ?? {
+                    let v = CompactLiquidDropletSurfaceView(frame: bounds)
+                    addSubview(v)
+                    dropletSurface = v
+                    return v
+                }()
+                droplets.isHidden = false
+                if droplets.frame != bounds { droplets.frame = bounds }
+                droplets.configure(
+                    size: size,
+                    baseWidth: baseWidth,
+                    onRight: onRight,
+                    reveal: reveal,
+                    material: material,
+                    groupColor: groupColor,
+                    scheme: scheme
+                )
+                return
+            }
+
+            dropletSurface?.isHidden = true
+            if layer?.mask !== silhouetteMaskLayer { layer?.mask = silhouetteMaskLayer }
+            if layer?.masksToBounds != true { layer?.masksToBounds = true }
             silhouetteMaskLayer.frame = bounds
             silhouetteMaskLayer.path = shape.cgPath(in: bounds)
 

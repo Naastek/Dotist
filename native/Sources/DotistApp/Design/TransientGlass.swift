@@ -379,6 +379,9 @@ final class TransientGlassView: NSView {
         // L2 satellite floating glass (popovers, command palette, lifted drag blocks, toast, mode tabs).
         lensGradientLayer.isHidden = true
         glassView.isHidden = false
+        if !bounds.isEmpty && glassView.frame != bounds {
+            glassView.frame = bounds
+        }
         glassView.cornerRadius = clamped
         glassView.style = (compact || clearStyle) ? .clear : .regular
         if groupColor == .none {

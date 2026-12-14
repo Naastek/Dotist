@@ -685,4 +685,105 @@ final class TaskContentPresentationTests: XCTestCase {
         XCTAssertTrue(panel.rowFrames.isEmpty)
         XCTAssertFalse(fixture.window.isVisible)
     }
+
+    func testDirectionalGroupTransitionPreservesOrientationExcludesOuterBackdropAndSlidesByGroupOrder() async throws {
+        let clock = TaskContentTestClock()
+        defer { clock.restore() }
+
+        let outer = FlippedView(frame: CGRect(x: 0, y: 0, width: 240, height: 160))
+        outer.wantsLayer = true
+        // Distinct magenta outer glass tint that must NOT be baked into the list snapshot.
+        outer.layer?.backgroundColor = NSColor(srgbRed: 1, green: 0, blue: 1, alpha: 1).cgColor
+
+        let state = TaskPanelState(groupID: "work", scope: "all")
+        let listHost = FlippedView(frame: outer.bounds)
+        listHost.wantsLayer = true
+        listHost.layer?.masksToBounds = true
+        outer.addSubview(listHost)
+
+        let contentView = FlippedView(frame: listHost.bounds)
+        contentView.wantsLayer = true
+        // Use a real NSView (like NSTableView rows) positioned near the TOP (y = 10..40 in FlippedView).
+        let topBarView = FlippedView(frame: CGRect(x: 20, y: 10, width: 200, height: 30))
+        topBarView.wantsLayer = true
+        topBarView.layer?.backgroundColor = NSColor(srgbRed: 1, green: 0, blue: 0, alpha: 1).cgColor
+        contentView.addSubview(topBarView)
+        listHost.addSubview(contentView)
+
+        let opacity = TaskContentTransitionOpacity()
+        var recordedOffsets: [CGFloat] = []
+        opacity.onMotionChanged = { value, offsetY in
+            recordedOffsets.append(offsetY)
+            contentView.alphaValue = CGFloat(max(0.001, value))
+            contentView.layer?.transform = abs(offsetY) > 0.01
+                ? CATransform3DMakeTranslation(0, offsetY, 0)
+                : CATransform3DIdentity
+        }
+        let transitionView = TaskContentTransitionView(frame: listHost.bounds)
+        transitionView.opacity = opacity
+        transitionView.groupDirectionProvider = { from, to in
+            let order: [String?] = [nil, "work", "life"]
+            guard let oldIdx = order.firstIndex(of: from),
+                  let newIdx = order.firstIndex(of: to),
+                  oldIdx != newIdx else { return 0 }
+            return newIdx > oldIdx ? 1 : -1
+        }
+        listHost.addSubview(transitionView)
+        transitionView.update(state: state, selection: TaskContentSelection(state: state), disabled: false)
+
+        let fixture = OffscreenFixture(outer, size: CGSize(width: 240, height: 160), opaqueWhite: false)
+        defer { fixture.close() }
+        let beforeImg = try await fixture.capture(scale: 2)
+        // Sanity check before transition: top bar is red at y=50, bottom is outer magenta at y=270.
+        let beforeTop = try XCTUnwrap(beforeImg.colorAt(x: 240, y: 50)?.usingColorSpace(.deviceRGB))
+        let beforeBottom = try XCTUnwrap(beforeImg.colorAt(x: 240, y: 270)?.usingColorSpace(.deviceRGB))
+        XCTAssertGreaterThan(beforeTop.redComponent, 0.85, "Sanity: topBarView starts at visual top")
+        XCTAssertGreaterThan(beforeBottom.blueComponent, 0.85, "Sanity: bottom starts as outer magenta")
+
+        // Switch downward in group order: work -> life (+1 direction).
+        // Capture happens on state.groupID willSet (while old red bar + magenta backdrop are live),
+        // then incoming group updates outer glass tint to green and incoming bar to blue.
+        state.groupID = "life"
+        DotistMotion.disableActions {
+            outer.layer?.backgroundColor = NSColor(srgbRed: 0, green: 1, blue: 0, alpha: 1).cgColor
+            topBarView.layer?.backgroundColor = NSColor(srgbRed: 0, green: 0, blue: 1, alpha: 1).cgColor
+        }
+        transitionView.update(state: state, selection: TaskContentSelection(state: state), disabled: false)
+
+        let startImg = try await fixture.capture(scale: 2)
+        // At t=0:
+        // 1) Top bar (y=25pt => pixel y=50 at 2x) must still show outgoing RED (not vertically flipped to bottom).
+        let topPixel = try XCTUnwrap(startImg.colorAt(x: 240, y: 50)?.usingColorSpace(.deviceRGB))
+        XCTAssertGreaterThan(topPixel.redComponent, 0.85, "Outgoing snapshot must preserve top-down orientation")
+        // 2) Bottom area (y=135pt => pixel y=270 at 2x) must show NEW GREEN outer backdrop, NOT old magenta!
+        let bottomPixel = try XCTUnwrap(startImg.colorAt(x: 240, y: 270)?.usingColorSpace(.deviceRGB))
+        XCTAssertGreaterThan(bottomPixel.greenComponent, 0.85, "Snapshot must stay transparent and never bake in old outer glass color")
+        XCTAssertLessThan(bottomPixel.redComponent, 0.15, "Old magenta outer backdrop must not bleed into snapshot")
+        // 3) Moving down in group order starts incoming content below (+offsetY > 0).
+        XCTAssertTrue(recordedOffsets.contains(where: { $0 > 5 }), "Moving down in group order should slide incoming upward from +offsetY")
+
+        try await clock.advance(by: 0.08)
+        XCTAssertGreaterThan(opacity.offsetY, 0, "Mid-transition moving down should retain positive incoming offset")
+        XCTAssertLessThan(opacity.offsetY, 10, "Mid-transition incoming offset should decay toward 0")
+        let midImg = try await fixture.capture(scale: 2)
+        // Incoming blue bar (rest y=10..40pt => 20..80px) must be visually BELOW its rest position (blue visible at y=86px > 80px),
+        // while outgoing red bar must have shifted visually ABOVE its rest position (red visible at y=14px < 20px).
+        let belowRest = try XCTUnwrap(midImg.colorAt(x: 240, y: 86)?.usingColorSpace(.deviceRGB))
+        let aboveRest = try XCTUnwrap(midImg.colorAt(x: 240, y: 14)?.usingColorSpace(.deviceRGB))
+        XCTAssertGreaterThan(belowRest.blueComponent, 0.15, "Incoming bar must slide upward from visually below rest position")
+        XCTAssertGreaterThan(aboveRest.redComponent, 0.15, "Outgoing bar must glide visually upward above rest position")
+
+        try await clock.advance(by: 0.14)
+        XCTAssertEqual(opacity.offsetY, 0, accuracy: 0.001)
+        XCTAssertEqual(transitionView.outgoingOpacity, 0)
+
+        // Switch upward in group order: life -> work (-1 direction).
+        recordedOffsets.removeAll()
+        state.groupID = "work"
+        transitionView.update(state: state, selection: TaskContentSelection(state: state), disabled: false)
+        _ = try await fixture.capture(scale: 2)
+        XCTAssertTrue(recordedOffsets.contains(where: { $0 < -5 }), "Moving up in group order should slide incoming downward from -offsetY")
+        try await clock.advance(by: 0.22)
+        XCTAssertEqual(opacity.offsetY, 0, accuracy: 0.001)
+    }
 }

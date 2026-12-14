@@ -360,20 +360,22 @@ final class FloatingPanelHostView: FlippedView {
         let extra = motion.filterExtra
         let frame = motion.surface.transitionFrame ?? CGRect(origin: .zero, size: size)
         let hoverAnimating = hoverReveal > 0.001 && hoverReveal < 0.999
-        let dynamicMotion = motion.animationInProgress || hoverAnimating || isLiveResizing
+        let dynamicMotion = motion.animationInProgress || isLiveResizing
+        let solid = NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
+            || DotistDesign.increasedContrast(effectiveAppearance)
+        let liquidHoverMorph = motion.bubble && !dynamicMotion && hoverAnimating && !solid
 
         surfaceView.batchUpdate(
             frame: frame,
             compact: motion.bubble,
             transitioning: dynamicMotion,
+            liquidHoverMorph: liquidHoverMorph,
             onRight: motion.bubbleOnRight,
             reveal: hoverReveal,
             baseWidth: 48 + extra,
             frameInsets: motion.surface.value
         )
 
-        let solid = NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
-            || DotistDesign.increasedContrast(effectiveAppearance)
         #if DEBUG
         let gd = GlassDebugState.shared
         let shape = FloatingPanelShape(
@@ -395,9 +397,14 @@ final class FloatingPanelHostView: FlippedView {
         #endif
 
         DotistMotion.disableActions {
-            contentMaskLayer.frame = bounds
-            var transform = CGAffineTransform(translationX: frame.minX, y: frame.minY)
-            contentMaskLayer.path = shape.cgPath(in: CGRect(origin: .zero, size: frame.size)).copy(using: &transform)
+            if liquidHoverMorph {
+                if maskedContainer.layer?.mask != nil { maskedContainer.layer?.mask = nil }
+            } else {
+                if maskedContainer.layer?.mask !== contentMaskLayer { maskedContainer.layer?.mask = contentMaskLayer }
+                contentMaskLayer.frame = bounds
+                var transform = CGAffineTransform(translationX: frame.minX, y: frame.minY)
+                contentMaskLayer.path = shape.cgPath(in: CGRect(origin: .zero, size: frame.size)).copy(using: &transform)
+            }
         }
     }
 
@@ -434,9 +441,9 @@ final class FloatingPanelHostView: FlippedView {
     }
 
     fileprivate func stepHoverReveal() {
-        let duration: TimeInterval = 0.26
+        let duration: TimeInterval = hoverActiveTarget ? 0.34 : 0.26
         let t = min(1.0, max(0.0, (CACurrentMediaTime() - hoverBegan) / duration))
-        let eased = CGFloat(DotistUnitCurve.easeInOut(t))
+        let eased = CGFloat(DotistUnitCurve.liquidFluid(t))
         hoverReveal = hoverStart + (hoverTarget - hoverStart) * eased
         updateLayoutGeometry()
         if t >= 1.0 {

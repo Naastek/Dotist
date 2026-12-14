@@ -19,22 +19,34 @@ struct TaskContentSelection: Equatable {
 @MainActor
 final class TaskContentTransitionOpacity: ObservableObject {
     @Published private(set) var value: Double = 1
+    private(set) var offsetY: CGFloat = 0
     var onValueChanged: ((Double) -> Void)?
+    /// Callback invoked on every 120Hz transition frame with `(incomingOpacity, incomingOffsetY)`.
+    var onMotionChanged: ((Double, CGFloat) -> Void)?
     var hasSnapshot = false
-    func set(_ next: Double) {
-        guard value != next else { return }
+    func set(_ next: Double, offsetY: CGFloat = 0) {
+        let changed = value != next
         value = next
-        onValueChanged?(next)
+        self.offsetY = offsetY
+        if changed {
+            onValueChanged?(next)
+        }
+        onMotionChanged?(next, offsetY)
     }
 }
 
-/// Pure AppKit viewport snapshot crossfade overlay during filter/group switches.
-/// Composites the captured snapshot directly on a GPU CALayer at up to 120Hz via CADisplayLink.
+/// Pure AppKit viewport snapshot crossfade + directional GPU slide overlay during filter/group switches.
+/// Captures ONLY its immediate list container (transparent background, never baking in the old glass tint)
+/// and composites at up to 120Hz via CADisplayLink.
 final class TaskContentTransitionView: NSView {
-    static let duration: TimeInterval = 0.18
+    static let duration: TimeInterval = 0.20
+    private static let slideDistance: CGFloat = 10
     #if DEBUG
     static var installTimer: ((Timer) -> Void)?
     #endif
+    /// Optional directional provider returning `+1` when moving down the side-tab list,
+    /// `-1` when moving up, or `0` for non-directional transitions.
+    var groupDirectionProvider: ((_ from: String?, _ to: String?) -> CGFloat)?
     private weak var state: TaskPanelState?
     private var subscriptions: Set<AnyCancellable> = []
     private var selection: TaskContentSelection?
@@ -46,8 +58,10 @@ final class TaskContentTransitionView: NSView {
     private var pending = false
     private var generation = UUID()
     private var disabled = false
+    private var slideDirection: CGFloat = 0
     weak var opacity: TaskContentTransitionOpacity?
     private(set) var outgoingOpacity: CGFloat = 0
+    var isTransitioning: Bool { pending || snapshotImage != nil }
     override var isFlipped: Bool { true }
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
     override func isAccessibilityElement() -> Bool { false }
@@ -67,20 +81,34 @@ final class TaskContentTransitionView: NSView {
             stop(publishOpacity: false)
             self.state = state
             subscriptions.removeAll()
-            state.$scope.dropFirst().sink { [weak self, weak state] value in
-                if value != state?.scope { self?.capturePresentedViewport() }
-            }.store(in: &subscriptions)
             state.$groupID.dropFirst().sink { [weak self, weak state] value in
-                if value != state?.groupID { self?.capturePresentedViewport() }
+                guard let self, value != state?.groupID else { return }
+                self.slideDirection = self.groupDirectionProvider?(state?.groupID, value) ?? 0
+                self.capturePresentedViewport()
+            }.store(in: &subscriptions)
+            state.$scope.dropFirst().sink { [weak self, weak state] value in
+                if value != state?.scope {
+                    self?.slideDirection = 0
+                    self?.capturePresentedViewport()
+                }
             }.store(in: &subscriptions)
             state.$customStart.dropFirst().sink { [weak self, weak state] value in
-                if value != state?.customStart { self?.capturePresentedViewport() }
+                if value != state?.customStart {
+                    self?.slideDirection = 0
+                    self?.capturePresentedViewport()
+                }
             }.store(in: &subscriptions)
             state.$customEnd.dropFirst().sink { [weak self, weak state] value in
-                if value != state?.customEnd { self?.capturePresentedViewport() }
+                if value != state?.customEnd {
+                    self?.slideDirection = 0
+                    self?.capturePresentedViewport()
+                }
             }.store(in: &subscriptions)
             state.$activeTag.dropFirst().sink { [weak self, weak state] value in
-                if value != state?.activeTag { self?.capturePresentedViewport() }
+                if value != state?.activeTag {
+                    self?.slideDirection = 0
+                    self?.capturePresentedViewport()
+                }
             }.store(in: &subscriptions)
         }
         if disabled || LayoutMotionInputs.shouldReduceMotion(false) { stop(publishOpacity: true) }
@@ -91,13 +119,10 @@ final class TaskContentTransitionView: NSView {
     private func capturePresentedViewport() {
         guard !disabled, !LayoutMotionInputs.shouldReduceMotion(false),
               bounds.width > 0, bounds.height > 0 else { return }
-        var ancestor = superview
-        var captureRoot: NSView?
-        while let view = ancestor {
-            if view.layer != nil { captureRoot = view }
-            ancestor = view.superview
-        }
-        guard let root = captureRoot else { return }
+        // Capture only our immediate superview (e.g. listHostView) so the snapshot stays
+        // transparent and never bakes in the previous group's Liquid Glass background color.
+        guard let root = superview else { return }
+        if root.layer == nil { root.wantsLayer = true }
         guard !pending else { return }
         let rect = convert(bounds, to: root)
         guard let rootLayer = root.layer else { return }
@@ -112,6 +137,10 @@ final class TaskContentTransitionView: NSView {
             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
         ) else { return }
         context.scaleBy(x: scale, y: scale)
+        if root.isFlipped || rootLayer.isGeometryFlipped {
+            context.translateBy(x: 0, y: rect.height)
+            context.scaleBy(x: 1, y: -1)
+        }
         context.translateBy(x: -rect.minX, y: -rect.minY)
         (rootLayer.presentation() ?? rootLayer).render(in: context)
         guard let pixels = context.makeImage() else { return }
@@ -125,6 +154,7 @@ final class TaskContentTransitionView: NSView {
             layer?.contentsScale = scale
             layer?.contents = pixels
             layer?.opacity = 1
+            layer?.transform = CATransform3DIdentity
         }
         generation = UUID()
         let request = generation
@@ -132,7 +162,8 @@ final class TaskContentTransitionView: NSView {
             guard let self, self.generation == request, self.snapshotImage != nil else { return }
             if self.disabled || LayoutMotionInputs.shouldReduceMotion(false) { self.stop() }
             else {
-                self.opacity?.set(Double(1 - self.outgoingOpacity))
+                let startOffsetY = self.slideDirection * Self.slideDistance
+                self.opacity?.set(Double(1 - self.outgoingOpacity), offsetY: startOffsetY)
                 if self.pending { self.begin() }
             }
         }
@@ -150,6 +181,8 @@ final class TaskContentTransitionView: NSView {
         pending = false
         animationBegan = LayoutMotionInputs.now
         stopClock()
+        let startOffsetY = slideDirection * Self.slideDistance
+        opacity?.set(Double(1 - outgoingOpacity), offsetY: startOffsetY)
 
         #if DEBUG
         if let installTimer = Self.installTimer {
@@ -189,11 +222,17 @@ final class TaskContentTransitionView: NSView {
             stop()
             return
         }
-        outgoingOpacity = 1 - t * t * (3 - 2 * t)
+        let eased = t * t * (3 - 2 * t)
+        outgoingOpacity = 1 - eased
+        let outgoingOffsetY = -slideDirection * Self.slideDistance * 0.8 * eased
+        let incomingOffsetY = slideDirection * Self.slideDistance * (1 - eased)
         DotistMotion.disableActions {
             layer?.opacity = Float(outgoingOpacity)
+            layer?.transform = abs(outgoingOffsetY) > 0.01
+                ? CATransform3DMakeTranslation(0, outgoingOffsetY, 0)
+                : CATransform3DIdentity
         }
-        opacity?.set(Double(1 - outgoingOpacity))
+        opacity?.set(Double(1 - outgoingOpacity), offsetY: incomingOffsetY)
     }
 
     func stop(publishOpacity: Bool = true) {
@@ -202,12 +241,14 @@ final class TaskContentTransitionView: NSView {
         snapshotImage = nil
         pending = false
         outgoingOpacity = 0
+        slideDirection = 0
         DotistMotion.disableActions {
             layer?.contents = nil
             layer?.opacity = 0
+            layer?.transform = CATransform3DIdentity
         }
         opacity?.hasSnapshot = false
-        if publishOpacity { opacity?.set(1) }
+        if publishOpacity { opacity?.set(1, offsetY: 0) }
     }
 
     isolated deinit { stopClock() }

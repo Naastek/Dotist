@@ -898,6 +898,12 @@ final class DisclosureMotion: ObservableObject {
         let animating: Bool
     }
     static var trace: ((Sample) -> Void)?
+    private static let activeMotions = NSHashTable<DisclosureMotion>.weakObjects()
+    static func tickAllActiveForTests() {
+        for motion in activeMotions.allObjects {
+            motion.timer?.fire()
+        }
+    }
     private func record(_ event: String, target: CGFloat) {
         Self.trace?(Sample(id: ObjectIdentifier(self), event: event, uptime: ProcessInfo.processInfo.systemUptime,
                            fraction: fraction, target: target, animating: timer != nil))
@@ -908,7 +914,12 @@ final class DisclosureMotion: ObservableObject {
     var onFractionChanged: ((CGFloat) -> Void)?
     private var timer: Timer?
 
-    init(expanded: Bool) { fraction = expanded ? 1 : 0 }
+    init(expanded: Bool) {
+        fraction = expanded ? 1 : 0
+        #if DEBUG
+        Self.activeMotions.add(self)
+        #endif
+    }
 
     func setExpanded(_ expanded: Bool, reduceMotion: Bool) {
         let target: CGFloat = expanded ? 1 : 0

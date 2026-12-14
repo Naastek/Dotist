@@ -290,14 +290,17 @@ final class GlassDebugOpticalSurfaceView: NSView {
     var scheme: DotistColorScheme = .light { didSet { updateAppearance() } }
 
     private let glassView = NSGlassEffectView()
+    private let tintView = NSView()
     private let tintLayer = CALayer()
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         wantsLayer = true
         addSubview(glassView)
+        tintView.wantsLayer = true
         tintLayer.cornerCurve = .continuous
-        layer?.addSublayer(tintLayer)
+        tintView.layer?.addSublayer(tintLayer)
+        addSubview(tintView)
     }
 
     required init?(coder: NSCoder) { nil }
@@ -322,7 +325,8 @@ final class GlassDebugOpticalSurfaceView: NSView {
                 let base = DotistTheme.tint(groupColor, scheme)
                 glassView.tintColor = base.withAlphaComponent(base.alphaComponent * parameters.tint.scale)
             }
-            tintLayer.frame = bounds
+            tintView.frame = bounds
+            tintLayer.frame = tintView.bounds
             tintLayer.cornerRadius = radius
             if groupColor != .none && parameters.tintLayer != .none {
                 tintLayer.backgroundColor = DotistTheme.swatch(groupColor)

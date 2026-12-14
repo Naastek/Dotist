@@ -195,10 +195,12 @@ final class FloatingBubbleView: FlippedView {
         detailClipView.frame = CGRect(x: onRight ? 0 : 48, y: 0, width: clipWidth, height: height)
 
         let textWidth = max(0, width - 78 - extra)
-        let slideOffset = (1 - clampedReveal) * clipWidth * (onRight ? 1 : -1)
+        let rawFade = min(1, max(0, (clampedReveal - 0.24) / 0.62))
+        let smoothFade = rawFade * rawFade * (3 - 2 * rawFade)
+        let slideOffset = (1 - smoothFade) * 18 * (onRight ? 1 : -1)
         let baseX = onRight ? 12 : (18 + extra)
         detailTextView.frame = CGRect(x: baseX + slideOffset, y: 0, width: textWidth, height: height)
-        detailClipView.alphaValue = clampedReveal
+        detailClipView.alphaValue = smoothFade
 
         if !filter.isEmpty, extra > 0 {
             filterTextView.isHidden = false

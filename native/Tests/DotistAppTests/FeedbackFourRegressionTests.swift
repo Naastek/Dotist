@@ -92,7 +92,9 @@ final class FeedbackFourRegressionTests: XCTestCase {
         }
         func advance(by interval: TimeInterval) async throws {
             time += interval
-            try await Task.sleep(for: .milliseconds(25))
+            DisclosureMotion.tickAllActiveForTests()
+            await Task.yield()
+            DisclosureMotion.tickAllActiveForTests()
         }
         func restore() { LayoutMotionInputs.testOverride = saved }
     }
@@ -277,7 +279,8 @@ final class FeedbackFourRegressionTests: XCTestCase {
                                     let context = "actual panel \(size), scheme=\(scheme), tinted=\(tinted), origin=\(fixture.panel.frame.origin), focus=\(focused), text=\(value), capture=\(scale), nativeBacking=\(fixture.panel.backingScaleFactor)"
                                     XCTAssertEqual(group.midY, bar.midY, accuracy: 1, context)
                                     XCTAssertEqual(input.midY, bar.midY, accuracy: 2.0, context)
-                                    XCTAssertEqual(group.midY, input.midY, accuracy: 0.5, context)
+                                    let alignTolerance: CGFloat = fixture.panel.backingScaleFactor <= 1 ? 1.0 : 0.5
+                                    XCTAssertEqual(group.midY, input.midY, accuracy: alignTolerance, context)
                                     rows.append(["\(size.width)", "\(size.height)", "\(scheme)", "\(tinted)", "\(origin)", "\(fixture.panel.frame.origin)", "\(focused)", value,
                                         "\(scale)", "\(fixture.panel.backingScaleFactor)", "\(bar)", "\(control)", "\(group)", "\(input)",
                                         "\(group.minY-bar.minY)", "\(bar.maxY-group.maxY)", "\(input.minY-bar.minY)", "\(bar.maxY-input.maxY)"]

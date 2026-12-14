@@ -113,9 +113,59 @@ final class LiquidGlassOpticsTests: XCTestCase {
         XCTAssertGreaterThan(midXDRTint.alphaComponent, hdrTint.alphaComponent)
 
         let nested = TransientGlassView(frame: CGRect(x: 0, y: 0, width: 240, height: 34))
+        nested.solidOverride = false
         nested.cornerRadius = 17
         nested.nestedInGlass = true
         nested.layoutSubtreeIfNeeded()
         XCTAssertTrue(nested.debugUsesNestedOpticalLens, "Option A: L3 nested controls must use optical lens layers instead of glass-on-glass")
+    }
+
+    func testCompactLiquidDropletHoverGeometryAndSurfaceActivation() throws {
+        let size = CGSize(width: 250, height: 48)
+        let baseWidth: CGFloat = 96
+
+        let start = CompactLiquidDropletGeometry.compute(in: size, baseWidth: baseWidth, onRight: true, reveal: 0)
+        XCTAssertEqual(start.cornerRadius, 22, accuracy: 0.01)
+        XCTAssertTrue(start.anchor.contains(start.detail), "At reveal=0 the secondary droplet starts nested inside the anchor pill")
+        XCTAssertEqual(start.bridgeGap, 0, accuracy: 0.01)
+
+        let midRight = CompactLiquidDropletGeometry.compute(in: size, baseWidth: baseWidth, onRight: true, reveal: 0.42)
+        XCTAssertGreaterThan(midRight.bridgeGap, 8, "Mid-hover must separate the budding droplet across a visible liquid bridge")
+        XCTAssertLessThan(midRight.bridgeGap, CompactLiquidDropletGeometry.mergeSpacing, "Bridge gap must stay within NSGlassEffectContainerView merge spacing")
+        XCTAssertGreaterThanOrEqual(midRight.detail.width, 44, "Droplet width must never collapse below a full pill circle")
+        XCTAssertLessThan(midRight.detail.minX, start.anchor.minX, "Right-anchored pill buds leftward")
+
+        // Left-anchored pill must be the exact horizontal mirror.
+        let midLeft = CompactLiquidDropletGeometry.compute(in: size, baseWidth: baseWidth, onRight: false, reveal: 0.42)
+        XCTAssertEqual(midLeft.bridgeGap, midRight.bridgeGap, accuracy: 0.01)
+        XCTAssertEqual(midLeft.detail.minX, size.width - midRight.detail.maxX, accuracy: 0.01)
+        XCTAssertEqual(midLeft.anchor.minX, size.width - midRight.anchor.maxX, accuracy: 0.01)
+
+        let end = CompactLiquidDropletGeometry.compute(in: size, baseWidth: baseWidth, onRight: true, reveal: 1.0)
+        XCTAssertEqual(end.bridgeGap, 0, accuracy: 0.01)
+        XCTAssertEqual(end.detail.minX, FloatingSurface.compactOpticalInset, accuracy: 0.01)
+        XCTAssertEqual(end.detail.maxX, size.width - FloatingSurface.compactOpticalInset, accuracy: 0.01)
+
+        // Surface activation uses NSGlassEffectContainerView during live liquid hover and falls back cleanly under Reduce Transparency.
+        let surface = FloatingSurfaceView(frame: CGRect(origin: .zero, size: size))
+        surface.reduceTransparencyOverride = false
+        surface.increasedContrastOverride = false
+        surface.batchUpdate(
+            frame: CGRect(origin: .zero, size: size),
+            compact: true,
+            transitioning: false,
+            liquidHoverMorph: true,
+            onRight: true,
+            reveal: 0.42,
+            baseWidth: baseWidth,
+            frameInsets: nil
+        )
+        let droplets = try XCTUnwrap(surface.dropletSurface)
+        XCTAssertFalse(droplets.isHidden)
+        XCTAssertTrue(surface.glassHost.isHidden)
+        XCTAssertEqual(droplets.containerView.spacing, CompactLiquidDropletGeometry.mergeSpacing)
+
+        surface.reduceTransparencyOverride = true
+        XCTAssertTrue(droplets.isHidden, "Reduce Transparency must disable droplet glass and use solid fallback")
     }
 }
