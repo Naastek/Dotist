@@ -133,6 +133,9 @@ final class TaskRowCellView: NSTableCellView {
 
     private func setupActionButton(_ btn: DotistPlainButton, symbol: String) {
         btn.title = ""
+        btn.pressedCornerRadius = 6
+        btn.pressScale = DotistButtonFeedback.defaultPressScale
+        btn.feedbackStyle = .luminous
         let sym = OpticalSymbolView(name: symbol, size: 11, color: DotistDesign.muted)
         sym.autoresizingMask = [.width, .height]
         btn.addSubview(sym)

@@ -293,8 +293,8 @@ final class PanelMotion: ObservableObject {
     }
 
     private func finishBubbleTransition() {
-        surface.value = FloatingSurface.opticalInsets(compact: bubble, reduceTransparency: false, increasedContrast: false)
         animationInProgress = false
+        surface.value = FloatingSurface.opticalInsets(compact: bubble, reduceTransparency: false, increasedContrast: false)
         refreshShadow()
         if bubble {
             // A collapse click often leaves the pointer inside the new circle.

@@ -91,22 +91,30 @@ struct ExpandedGlassProfile: Equatable {
     }
 }
 
-/// Persistent `NSGlassEffectView` host with interior feathered group tint and physical specular rim.
+/// Persistent `NSGlassEffectView` host with interior feathered group tint, synchronized luminous press glow,
+/// and physical specular rim.
 final class NativeFloatingGlassHostView: NSView {
     final class GlassView: NSGlassEffectView {
+        private(set) var interactiveEffectEnabled: Bool = false
+
         override init(frame: NSRect) {
             super.init(frame: frame)
             style = .clear
-            if #available(macOS 27.0, *) {
-                let selector = NSSelectorFromString("setEffectIsInteractive:")
-                if responds(to: selector) {
-                    setValue(true, forKey: "effectIsInteractive")
-                }
-            }
+            setInteractiveEffect(false)
         }
 
         required init?(coder: NSCoder) { nil }
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        func setInteractiveEffect(_ enabled: Bool) {
+            interactiveEffectEnabled = enabled
+            if #available(macOS 27.0, *) {
+                let selector = NSSelectorFromString("setEffectIsInteractive:")
+                if responds(to: selector) {
+                    setValue(enabled, forKey: "effectIsInteractive")
+                }
+            }
+        }
     }
 
     final class PigmentView: NSView {
@@ -114,16 +122,32 @@ final class NativeFloatingGlassHostView: NSView {
         let washMaskLayer = CALayer()
         let tintLayer = CALayer()
         let tintMaskLayer = CALayer()
+        let pressGlowLayer = CALayer()
+        let pressRadialLayer = CAGradientLayer()
 
         override init(frame: NSRect) {
             super.init(frame: frame)
             wantsLayer = true
             washLayer.name = "dotist.wash"
             tintLayer.name = "dotist.tint"
+            pressGlowLayer.name = "dotist.pressGlow"
+            pressRadialLayer.name = "dotist.pressRadial"
             washLayer.mask = washMaskLayer
             tintLayer.mask = tintMaskLayer
+            pressGlowLayer.cornerCurve = .continuous
+            pressGlowLayer.backgroundColor = NSColor.clear.cgColor
+            pressGlowLayer.borderColor = NSColor.clear.cgColor
+            pressGlowLayer.borderWidth = 0
+            pressGlowLayer.opacity = 0
+            pressRadialLayer.type = .radial
+            pressRadialLayer.locations = [0.0, 0.52, 1.0]
+            pressRadialLayer.startPoint = CGPoint(x: 0.5, y: 0.5)
+            pressRadialLayer.endPoint = CGPoint(x: 1.35, y: 1.45)
+            pressRadialLayer.opacity = 0
             layer?.addSublayer(washLayer)
             layer?.addSublayer(tintLayer)
+            layer?.addSublayer(pressGlowLayer)
+            layer?.addSublayer(pressRadialLayer)
         }
 
         required init?(coder: NSCoder) { nil }
@@ -136,6 +160,8 @@ final class NativeFloatingGlassHostView: NSView {
                 tintLayer.frame = bounds
                 washMaskLayer.frame = bounds
                 tintMaskLayer.frame = bounds
+                pressGlowLayer.frame = bounds
+                pressRadialLayer.frame = bounds
             }
         }
     }
@@ -143,6 +169,9 @@ final class NativeFloatingGlassHostView: NSView {
     let glassView = GlassView()
     let pigmentView = PigmentView()
     let rimView = PhysicalLiquidGlassRimView()
+    var pressGlowLayer: CALayer { pigmentView.pressGlowLayer }
+    var isInteractiveEffectEnabled: Bool { glassView.interactiveEffectEnabled }
+    private(set) var isPressed: Bool = false
 
     var radius: CGFloat = 0 { didSet { if radius != oldValue { needsLayout = true } } }
     var compact: Bool = false { didSet { if compact != oldValue { needsLayout = true } } }
@@ -228,6 +257,7 @@ final class NativeFloatingGlassHostView: NSView {
         if pigmentView.layer?.cornerRadius != r { pigmentView.layer?.cornerRadius = r }
         if pigmentView.layer?.cornerCurve != .continuous { pigmentView.layer?.cornerCurve = .continuous }
         if pigmentView.layer?.masksToBounds != true { pigmentView.layer?.masksToBounds = true }
+        if pigmentView.pressGlowLayer.cornerRadius != r { pigmentView.pressGlowLayer.cornerRadius = r }
     }
 
     private func updateInteriorMask(insetPt: CGFloat, featherPt: CGFloat) {
@@ -272,6 +302,60 @@ final class NativeFloatingGlassHostView: NSView {
         updateAppearance()
     }
 
+    func setPressed(_ pressed: Bool, animated: Bool = true) {
+        let effectivePressed = pressed && compact
+        guard isPressed != effectivePressed else { return }
+        isPressed = effectivePressed
+        applyPressGlow(animated: animated)
+    }
+
+    private func applyPressGlow(animated: Bool) {
+        let active = isPressed && compact
+        let spec = DotistButtonFeedback.bubblePressGlow(isDark: isDark, solid: false)
+        let appearance = (isDark ? DotistColorScheme.dark : .light).nsAppearance ?? effectiveAppearance
+        let fillCG = active ? DotistDesign.resolve(spec.fill, in: appearance) : NSColor.clear.cgColor
+        let borderCG = active ? DotistDesign.resolve(spec.borderColor, in: appearance) : NSColor.clear.cgColor
+        let borderWidth: CGFloat = active ? spec.borderWidth : 0
+        let opacity: Float = active ? 1.0 : 0.0
+        let radialCenterAlpha: CGFloat = isDark ? 0.24 : 0.42
+        let radialMidAlpha: CGFloat = isDark ? 0.11 : 0.20
+        let radialColors: [CGColor] = [
+            NSColor.white.withAlphaComponent(radialCenterAlpha).cgColor,
+            NSColor.white.withAlphaComponent(radialMidAlpha).cgColor,
+            NSColor.white.withAlphaComponent(0.0).cgColor
+        ]
+
+        let apply = {
+            self.pigmentView.pressGlowLayer.frame = self.pigmentView.bounds
+            self.pigmentView.pressGlowLayer.cornerRadius = self.effectiveRadius
+            self.pigmentView.pressGlowLayer.backgroundColor = fillCG
+            self.pigmentView.pressGlowLayer.borderColor = borderCG
+            self.pigmentView.pressGlowLayer.borderWidth = borderWidth
+            self.pigmentView.pressGlowLayer.opacity = opacity
+            self.pigmentView.pressRadialLayer.frame = self.pigmentView.bounds
+            self.pigmentView.pressRadialLayer.colors = radialColors
+            self.pigmentView.pressRadialLayer.opacity = opacity
+        }
+        if animated && !DotistMotion.shouldReduceMotion && window?.isVisible == true {
+            let duration = active ? DotistButtonFeedback.pressInDuration : DotistButtonFeedback.releaseDuration
+            CATransaction.begin()
+            CATransaction.setAnimationDuration(duration)
+            CATransaction.setAnimationTimingFunction(DotistMotion.snappyEaseOut)
+            apply()
+            if active {
+                let expand = CABasicAnimation(keyPath: "endPoint")
+                expand.fromValue = NSValue(point: CGPoint(x: 0.78, y: 0.82))
+                expand.toValue = NSValue(point: CGPoint(x: 1.35, y: 1.45))
+                expand.duration = 0.12
+                expand.timingFunction = DotistMotion.snappyEaseOut
+                self.pigmentView.pressRadialLayer.add(expand, forKey: "pressRadialExpand")
+            }
+            CATransaction.commit()
+        } else {
+            DotistMotion.disableActions(apply)
+        }
+    }
+
     func updateAppearance() {
         let scheme: DotistColorScheme = isDark ? .dark : .light
         let profile = DotistDisplayOptics.profile(for: window)
@@ -281,7 +365,18 @@ final class NativeFloatingGlassHostView: NSView {
             : DotistTheme.tint(groupColor, scheme, profile: profile, largeSurface: !compact)
 
         DotistMotion.disableActions {
+            if bounds.width > 1 && bounds.height > 1 {
+                if glassView.frame != bounds { glassView.frame = bounds }
+                if pigmentView.frame != bounds { pigmentView.frame = bounds }
+                if rimView.frame != bounds { rimView.frame = bounds }
+            }
             syncCornerContainment()
+            if glassView.interactiveEffectEnabled != compact {
+                glassView.setInteractiveEffect(compact)
+            }
+            if !compact && isPressed {
+                isPressed = false
+            }
             if glassView.style != targetStyle { glassView.style = targetStyle }
             if glassView.tintColor != materialTint { glassView.tintColor = materialTint }
 
@@ -318,6 +413,8 @@ final class NativeFloatingGlassHostView: NSView {
             }
         }
 
+        applyPressGlow(animated: false)
+
         rimView.configure(
             cornerRadius: effectiveRadius,
             compact: compact,
@@ -328,175 +425,25 @@ final class NativeFloatingGlassHostView: NSView {
     }
 }
 
-/// Pure geometric kinematics for the official `NSGlassEffectContainerView` dual-droplet liquid hover morph.
-/// As `reveal` moves 0 -> 1, a secondary water droplet buds out of the anchor pill across a metaball bridge
-/// (`gap <= mergeSpacing`) and coalesces seamlessly into the unified expanded pill. Zero overshoot.
-struct CompactLiquidDropletGeometry: Equatable {
-    static let mergeSpacing: CGFloat = 44
-
-    let anchor: CGRect
-    let detail: CGRect
-    let cornerRadius: CGFloat
-    /// Positive separation between the two droplets (0 when overlapping / merged).
-    let bridgeGap: CGFloat
-
-    private static func smoothstep(_ edge0: CGFloat, _ edge1: CGFloat, _ x: CGFloat) -> CGFloat {
-        let t = min(1, max(0, (x - edge0) / max(0.0001, edge1 - edge0)))
-        return t * t * (3 - 2 * t)
-    }
-
-    static func compute(
-        in size: CGSize,
-        baseWidth: CGFloat,
-        onRight: Bool,
-        reveal: CGFloat,
-        inset: CGFloat = FloatingSurface.compactOpticalInset
-    ) -> CompactLiquidDropletGeometry {
-        let p = min(1, max(0, reveal))
-        let innerW = max(0, size.width - inset * 2)
-        let innerH = max(0, size.height - inset * 2)
-        let radius = innerH * 0.5
-        let anchorW = min(innerW, max(innerH, baseWidth - inset * 2))
-        let travelSpan = max(0, innerW - anchorW)
-
-        // Compute in canonical right-anchored coordinates, then mirror if onRight == false.
-        let anchorX = inset + innerW - anchorW
-        let anchorCanonical = CGRect(x: anchorX, y: inset, width: anchorW, height: innerH)
-
-        // Leading edge glides slightly ahead so the water droplet buds out briskly and settles smoothly.
-        let lead = pow(p, 0.72)
-        let detailLeft = anchorX - travelSpan * lead
-
-        // Smooth bell-shaped bridge waist peaking around p ≈ 0.42 so NSGlassEffectContainerView pulls a real liquid neck.
-        let maxGap: CGFloat = travelSpan >= 56 ? min(20, (travelSpan - 44) * 0.35) : 0
-        let bellPhase = min(1, max(0, (p - 0.05) / 0.75))
-        let gap = maxGap * sin(.pi * bellPhase)
-
-        let desiredRight = anchorX - gap
-        let naturalRight = min(anchorCanonical.maxX, max(detailLeft + innerH, desiredRight))
-        let mergeT = smoothstep(0.62, 1.0, p)
-        let detailRight = naturalRight + (anchorCanonical.maxX - naturalRight) * mergeT
-        let detailCanonical = CGRect(x: detailLeft, y: inset, width: max(innerH, detailRight - detailLeft), height: innerH)
-
-        let actualGap = max(0, anchorCanonical.minX - detailCanonical.maxX)
-
-        if onRight {
-            return CompactLiquidDropletGeometry(
-                anchor: anchorCanonical,
-                detail: detailCanonical,
-                cornerRadius: radius,
-                bridgeGap: actualGap
-            )
-        } else {
-            func mirror(_ rect: CGRect) -> CGRect {
-                CGRect(x: size.width - rect.maxX, y: rect.minY, width: rect.width, height: rect.height)
-            }
-            return CompactLiquidDropletGeometry(
-                anchor: mirror(anchorCanonical),
-                detail: mirror(detailCanonical),
-                cornerRadius: radius,
-                bridgeGap: actualGap
-            )
-        }
-    }
-}
-
-/// Official macOS 26 `NSGlassEffectContainerView` dual-droplet liquid morph host for compact bubble hover.
-@MainActor
-final class CompactLiquidDropletSurfaceView: FlippedView {
-    let containerView = NSGlassEffectContainerView()
-    private let dropletStage = FlippedView()
-    let anchorGlass = NativeFloatingGlassHostView.GlassView()
-    let detailGlass = NativeFloatingGlassHostView.GlassView()
-
-    override init(frame frameRect: NSRect) {
-        super.init(frame: frameRect)
-        wantsLayer = true
-        layer?.masksToBounds = false
-        containerView.spacing = CompactLiquidDropletGeometry.mergeSpacing
-        dropletStage.wantsLayer = true
-        dropletStage.layer?.masksToBounds = false
-        dropletStage.addSubview(detailGlass)
-        dropletStage.addSubview(anchorGlass)
-        containerView.contentView = dropletStage
-        addSubview(containerView)
-    }
-
-    required init?(coder: NSCoder) { nil }
-    override func hitTest(_ point: NSPoint) -> NSView? { nil }
-    override func isAccessibilityElement() -> Bool { false }
-
-    func configure(
-        size: CGSize,
-        baseWidth: CGFloat,
-        onRight: Bool,
-        reveal: CGFloat,
-        material: DotistPanelMaterial,
-        groupColor: DotistGroupColor,
-        scheme: DotistColorScheme
-    ) {
-        let isDark = scheme == .dark
-        let profile = DotistDisplayOptics.profile(for: window)
-        let targetStyle: NSGlassEffectView.Style = material == .clear ? .clear : .regular
-        let expandedProfile = ExpandedGlassProfile.resolve(
-            material: material,
-            dark: isDark,
-            hasGroupColor: groupColor != .none
-        )
-        let tint: NSColor?
-        if groupColor == .none {
-            tint = DotistDisplayOptics.neutralGlassTint(isDark: isDark, profile: profile, isSatellite: true)
-        } else {
-            let base = DotistTheme.tint(groupColor, scheme, profile: profile, largeSurface: false)
-            let boostedAlpha = min(0.46, base.alphaComponent + CGFloat(expandedProfile.tintAlpha) * 0.65)
-            tint = base.withAlphaComponent(boostedAlpha)
-        }
-
-        let geometry = CompactLiquidDropletGeometry.compute(
-            in: size,
-            baseWidth: baseWidth,
-            onRight: onRight,
-            reveal: reveal
-        )
-
-        DotistMotion.disableActions {
-            let fullRect = CGRect(origin: .zero, size: size)
-            if containerView.frame != fullRect { containerView.frame = fullRect }
-            if dropletStage.frame != fullRect { dropletStage.frame = fullRect }
-
-            for glass in [anchorGlass, detailGlass] {
-                if glass.style != targetStyle { glass.style = targetStyle }
-                if glass.tintColor != tint { glass.tintColor = tint }
-                if abs(glass.cornerRadius - geometry.cornerRadius) > 0.05 {
-                    glass.cornerRadius = geometry.cornerRadius
-                }
-            }
-            anchorGlass.frame = geometry.anchor
-            detailGlass.frame = geometry.detail
-        }
-    }
-}
-
-/// Pure AppKit floating surface combining native Liquid Glass, accessibility solid fallback,
-/// optical insets, reveal clipping, and continuous-corner containment.
+/// Pure AppKit floating surface combining one persistent native Liquid Glass host,
+/// accessibility solid fallback, optical insets, reveal clipping, and continuous-corner containment.
 final class FloatingSurfaceView: FlippedView {
     private var isBatchSyncing = false
 
     var material: DotistPanelMaterial = .regular { didSet { if !isBatchSyncing && material != oldValue { syncAll() } } }
     var compact: Bool = false { didSet { if !isBatchSyncing && compact != oldValue { syncAll() } } }
     var transitioning: Bool = false { didSet { if !isBatchSyncing && transitioning != oldValue { syncAll() } } }
-    var liquidHoverMorph: Bool = false { didSet { if !isBatchSyncing && liquidHoverMorph != oldValue { syncAll() } } }
     var onRight: Bool = true { didSet { if !isBatchSyncing && onRight != oldValue { syncAll() } } }
     var reveal: CGFloat = 0 { didSet { if !isBatchSyncing && abs(reveal - oldValue) > 0.0001 { needsLayout = true; updateLayoutAndClip() } } }
     var groupColor: DotistGroupColor = .none { didSet { if !isBatchSyncing && groupColor != oldValue { syncAll() } } }
     var baseWidth: CGFloat = 48 { didSet { if !isBatchSyncing && baseWidth != oldValue { needsLayout = true; updateLayoutAndClip() } } }
     var frameInsets: DotistEdgeInsets? = nil { didSet { if !isBatchSyncing && frameInsets != oldValue { needsLayout = true; updateLayoutAndClip() } } }
+    private(set) var bubblePressed: Bool = false
 
     func batchUpdate(
         frame: CGRect,
         compact: Bool,
         transitioning: Bool,
-        liquidHoverMorph: Bool = false,
         onRight: Bool,
         reveal: CGFloat,
         baseWidth: CGFloat,
@@ -505,7 +452,6 @@ final class FloatingSurfaceView: FlippedView {
         isBatchSyncing = true
         self.compact = compact
         self.transitioning = transitioning
-        self.liquidHoverMorph = liquidHoverMorph
         self.onRight = onRight
         self.reveal = reveal
         self.baseWidth = baseWidth
@@ -522,12 +468,12 @@ final class FloatingSurfaceView: FlippedView {
     #endif
 
     let glassHost = NativeFloatingGlassHostView()
-    private(set) var dropletSurface: CompactLiquidDropletSurfaceView?
     #if DEBUG
     private var debugView: GlassDebugOpticalSurfaceView?
     #endif
     private let solidLayer = CALayer()
     private let solidTintLayer = CALayer()
+    private let solidPressLayer = CALayer()
     private let silhouetteMaskLayer = CAShapeLayer()
     private var workspaceObserver: NSObjectProtocol?
 
@@ -539,8 +485,14 @@ final class FloatingSurfaceView: FlippedView {
 
         solidLayer.cornerCurve = .continuous
         solidTintLayer.cornerCurve = .continuous
+        solidPressLayer.cornerCurve = .continuous
+        solidPressLayer.backgroundColor = NSColor.clear.cgColor
+        solidPressLayer.borderColor = NSColor.clear.cgColor
+        solidPressLayer.borderWidth = 0
+        solidPressLayer.opacity = 0
         layer?.addSublayer(solidLayer)
         layer?.addSublayer(solidTintLayer)
+        layer?.addSublayer(solidPressLayer)
         addSubview(glassHost)
 
         workspaceObserver = NSWorkspace.shared.notificationCenter.addObserver(
@@ -571,6 +523,44 @@ final class FloatingSurfaceView: FlippedView {
     override func layout() {
         super.layout()
         updateLayoutAndClip()
+    }
+
+    func setBubblePressed(_ pressed: Bool, animated: Bool = true) {
+        let next = pressed && compact
+        bubblePressed = next
+        glassHost.setPressed(next, animated: animated)
+        applySolidPressOverlay(animated: animated)
+    }
+
+    private func applySolidPressOverlay(animated: Bool) {
+        let reduceTransparency = reduceTransparencyOverride ?? NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
+        let increasedContrast = increasedContrastOverride ?? DotistDesign.increasedContrast(effectiveAppearance)
+        let solid = reduceTransparency || increasedContrast
+        let active = solid && bubblePressed && compact
+        let scheme = schemeOverride ?? DotistColorScheme.from(effectiveAppearance)
+        let appearance = schemeOverride?.nsAppearance ?? effectiveAppearance
+        let spec = DotistButtonFeedback.bubblePressGlow(isDark: scheme == .dark, solid: true)
+        let fillCG = active ? DotistDesign.resolve(spec.fill, in: appearance) : NSColor.clear.cgColor
+        let borderCG = active ? DotistDesign.resolve(spec.borderColor, in: appearance) : NSColor.clear.cgColor
+        let borderWidth: CGFloat = active ? spec.borderWidth : 0
+        let opacity: Float = active ? 1.0 : 0.0
+
+        let apply = {
+            self.solidPressLayer.backgroundColor = fillCG
+            self.solidPressLayer.borderColor = borderCG
+            self.solidPressLayer.borderWidth = borderWidth
+            self.solidPressLayer.opacity = opacity
+        }
+        if animated && !DotistMotion.shouldReduceMotion && window?.isVisible == true {
+            let duration = active ? DotistButtonFeedback.pressInDuration : DotistButtonFeedback.releaseDuration
+            CATransaction.begin()
+            CATransaction.setAnimationDuration(duration)
+            CATransaction.setAnimationTimingFunction(DotistMotion.snappyEaseOut)
+            apply()
+            CATransaction.commit()
+        } else {
+            DotistMotion.disableActions(apply)
+        }
     }
 
     func syncAll() {
@@ -640,46 +630,7 @@ final class FloatingSurfaceView: FlippedView {
         )
         #endif
 
-        #if DEBUG
-        let hasDebugOverride = compact && debugParameters != nil
-        #else
-        let hasDebugOverride = false
-        #endif
-        let useLiquidDroplet = liquidHoverMorph && compact && !solid && !transitioning && !hasDebugOverride
-
         DotistMotion.disableActions {
-            if useLiquidDroplet {
-                if layer?.mask != nil { layer?.mask = nil }
-                if layer?.masksToBounds != false { layer?.masksToBounds = false }
-                solidLayer.isHidden = true
-                solidTintLayer.isHidden = true
-                glassHost.isHidden = true
-                #if DEBUG
-                debugView?.isHidden = true
-                #endif
-                let droplets = dropletSurface ?? {
-                    let v = CompactLiquidDropletSurfaceView(frame: bounds)
-                    addSubview(v)
-                    dropletSurface = v
-                    return v
-                }()
-                droplets.isHidden = false
-                if droplets.frame != bounds { droplets.frame = bounds }
-                droplets.configure(
-                    size: size,
-                    baseWidth: baseWidth,
-                    onRight: onRight,
-                    reveal: reveal,
-                    material: material,
-                    groupColor: groupColor,
-                    scheme: scheme
-                )
-                return
-            }
-
-            dropletSurface?.isHidden = true
-            if layer?.mask !== silhouetteMaskLayer { layer?.mask = silhouetteMaskLayer }
-            if layer?.masksToBounds != true { layer?.masksToBounds = true }
             silhouetteMaskLayer.frame = bounds
             silhouetteMaskLayer.path = shape.cgPath(in: bounds)
 
@@ -690,17 +641,22 @@ final class FloatingSurfaceView: FlippedView {
                 #endif
                 solidLayer.isHidden = false
                 solidTintLayer.isHidden = false
+                solidPressLayer.isHidden = false
                 solidLayer.frame = surfaceRect
                 solidTintLayer.frame = surfaceRect
+                solidPressLayer.frame = surfaceRect
                 solidLayer.cornerRadius = radius
                 solidTintLayer.cornerRadius = radius
+                solidPressLayer.cornerRadius = radius
                 solidLayer.backgroundColor = DotistDesign.resolve(DotistDesign.paper, in: appearance)
                 solidTintLayer.backgroundColor = groupColor == .none
                     ? NSColor.clear.cgColor
                     : DotistDesign.resolve(DotistTheme.swatch(groupColor).withAlphaComponent(GlassTintMaterial.accessibilityTint), in: appearance)
+                applySolidPressOverlay(animated: false)
             } else {
                 solidLayer.isHidden = true
                 solidTintLayer.isHidden = true
+                solidPressLayer.isHidden = true
                 #if DEBUG
                 if compact, let debugParameters {
                     glassHost.isHidden = true

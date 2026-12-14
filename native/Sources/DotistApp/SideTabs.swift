@@ -385,6 +385,8 @@ final class SideTabItemView: FlippedView {
     var onSelect: ((String?) -> Void)?
 
     private let hoverLayer = CAShapeLayer()
+    private let sheenLayer = CAGradientLayer()
+    private let sheenMask = CAShapeLayer()
     private let dropLayer = CAShapeLayer()
     private let dotLayer = CALayer()
     private let verticalLabelHost = FlippedView()
@@ -395,7 +397,13 @@ final class SideTabItemView: FlippedView {
     private var interactive = true
     private var rowName = ""
     private var selected = false
+    private var isHovered = false
+    private var isDropTarget = false
+    private var isDragged = false
     private var isPressed = false
+    private var lastCornerRadius: CGFloat = 6
+    private var lastAppearance: NSAppearance?
+    private var lastContrast: DotistColorContrast = .standard
 
     #if DEBUG
     var debugVerticalLabelBoundsSize: CGSize { verticalLabelView.bounds.size }
@@ -411,7 +419,18 @@ final class SideTabItemView: FlippedView {
         layer?.masksToBounds = false
 
         hoverLayer.fillColor = NSColor.clear.cgColor
+        hoverLayer.strokeColor = NSColor.clear.cgColor
+        hoverLayer.lineWidth = 0
         layer?.addSublayer(hoverLayer)
+
+        sheenMask.fillColor = NSColor.clear.cgColor
+        sheenMask.strokeColor = NSColor.white.cgColor
+        sheenMask.lineWidth = 0.75
+        sheenLayer.startPoint = CGPoint(x: 0.5, y: 0.0)
+        sheenLayer.endPoint = CGPoint(x: 0.5, y: 0.45)
+        sheenLayer.mask = sheenMask
+        sheenLayer.opacity = 0
+        layer?.addSublayer(sheenLayer)
 
         dropLayer.fillColor = NSColor.clear.cgColor
         dropLayer.lineWidth = 1.25
@@ -456,8 +475,9 @@ final class SideTabItemView: FlippedView {
 
     override func mouseDown(with event: NSEvent) {
         isPressed = true
+        updateFeedbackChrome(animated: true, enteringPress: true)
         if interactive && !DotistMotion.shouldReduceMotion && bounds.width > 1 {
-            animatePressScale(0.96, duration: 0.08)
+            animatePressScale(DotistButtonFeedback.defaultPressScale, duration: DotistButtonFeedback.pressInDuration)
         }
         send(event)
     }
@@ -466,10 +486,91 @@ final class SideTabItemView: FlippedView {
 
     override func mouseUp(with event: NSEvent) {
         isPressed = false
+        updateFeedbackChrome(animated: true, enteringPress: false)
         if !DotistMotion.shouldReduceMotion {
-            animatePressScale(1.0, duration: 0.14)
+            animatePressScale(1.0, duration: DotistButtonFeedback.releaseDuration)
         }
         send(event)
+    }
+
+    private func updateFeedbackChrome(animated: Bool, enteringPress: Bool) {
+        let localBounds = bounds
+        guard localBounds.width > 1, localBounds.height > 1 else { return }
+        let resolvedAppearance = lastAppearance ?? effectiveAppearance
+        let isDark = DotistColorScheme.from(resolvedAppearance) == .dark
+        let solid = NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency || lastContrast == .increased
+        let cornerR = min(lastCornerRadius, localBounds.width / 2, localBounds.height / 2)
+        let pillPath = DotistContinuousPath.roundedRect(in: localBounds, cornerRadius: cornerR)
+
+        let state: DotistButtonFeedback.InteractionState
+        if isPressed && interactive {
+            state = .press
+        } else if isHovered && !selected && !isDropTarget {
+            state = .hover
+        } else {
+            state = .rest
+        }
+        let spec = DotistButtonFeedback.resolve(state: state, isDark: isDark, solid: solid, style: .luminous)
+
+        let fillCG: CGColor
+        let strokeCG: CGColor
+        let lineWidth: CGFloat
+        let showPath: Bool
+        let sheenCG: CGColor
+        let sheenOpacity: Float
+
+        if isDragged && !isPressed {
+            fillCG = NSColor.white.withAlphaComponent(isDark ? 0.18 : 0.72).cgColor
+            strokeCG = NSColor.clear.cgColor
+            lineWidth = 0
+            showPath = true
+            sheenCG = NSColor.clear.cgColor
+            sheenOpacity = 0
+        } else if state != .rest {
+            fillCG = DotistDesign.resolve(spec.fill, in: resolvedAppearance)
+            strokeCG = DotistDesign.resolve(spec.borderColor, in: resolvedAppearance)
+            lineWidth = spec.borderWidth
+            showPath = true
+            sheenCG = DotistDesign.resolve(spec.topSheenColor, in: resolvedAppearance)
+            sheenOpacity = spec.topSheenColor.alphaComponent > 0.001 ? 1.0 : 0.0
+        } else {
+            fillCG = NSColor.clear.cgColor
+            strokeCG = NSColor.clear.cgColor
+            lineWidth = 0
+            showPath = false
+            sheenCG = NSColor.clear.cgColor
+            sheenOpacity = 0
+        }
+
+        let insetStrokeRect = localBounds.insetBy(dx: max(0.25, lineWidth * 0.5), dy: max(0.25, lineWidth * 0.5))
+        let strokePath = showPath
+            ? DotistContinuousPath.roundedRect(in: insetStrokeRect, cornerRadius: max(0, cornerR - max(0.25, lineWidth * 0.5)))
+            : nil
+        let sheenPath = sheenOpacity > 0
+            ? DotistContinuousPath.roundedRect(in: localBounds.insetBy(dx: 0.75, dy: 0.75), cornerRadius: max(0, cornerR - 0.75))
+            : nil
+
+        let apply = {
+            self.hoverLayer.frame = localBounds
+            self.hoverLayer.path = lineWidth > 0 ? strokePath : (showPath ? pillPath : nil)
+            self.hoverLayer.fillColor = fillCG
+            self.hoverLayer.strokeColor = strokeCG
+            self.hoverLayer.lineWidth = lineWidth
+            self.sheenLayer.frame = localBounds
+            self.sheenMask.frame = localBounds
+            self.sheenMask.path = sheenPath
+            self.sheenLayer.colors = [sheenCG, NSColor.clear.cgColor]
+            self.sheenLayer.opacity = sheenOpacity
+        }
+        if animated && !DotistMotion.shouldReduceMotion && window?.isVisible == true {
+            CATransaction.begin()
+            CATransaction.setAnimationDuration(enteringPress ? DotistButtonFeedback.pressInDuration : DotistButtonFeedback.releaseDuration)
+            CATransaction.setAnimationTimingFunction(DotistMotion.snappyEaseOut)
+            apply()
+            CATransaction.commit()
+        } else {
+            DotistMotion.disableActions(apply)
+        }
     }
 
     private func animatePressScale(_ scale: CGFloat, duration: TimeInterval) {
@@ -515,26 +616,24 @@ final class SideTabItemView: FlippedView {
         self.interactive = row.interactive
         self.rowName = row.name
         self.selected = selected
+        self.isHovered = hovered
+        self.isDropTarget = dropTarget
+        self.isDragged = row.dragged
+        self.lastCornerRadius = innerCornerRadius
+        self.lastAppearance = appearance
+        self.lastContrast = contrast
 
         let resolvedAppearance = appearance ?? effectiveAppearance
-        let isDark = DotistColorScheme.from(resolvedAppearance) == .dark
         let p = min(1, max(0, expansionProgress))
         let size = CGSize(width: row.rect.width, height: row.rect.height)
         let localBounds = CGRect(origin: .zero, size: size)
         let cornerR = min(innerCornerRadius, size.width / 2, size.height / 2)
-        let pillPath = DotistContinuousPath.roundedRect(in: localBounds, cornerRadius: cornerR)
 
-        var hoverCG = NSColor.clear.cgColor
         var dropFillCG = NSColor.clear.cgColor
         var dropStrokeCG = NSColor.clear.cgColor
         var dotCG = NSColor.clear.cgColor
 
         resolvedAppearance.performAsCurrentDrawingAppearance {
-            if hovered && !selected && !dropTarget {
-                hoverCG = DotistDesign.ink.withAlphaComponent(isDark ? 0.11 : 0.06).cgColor
-            } else if row.dragged {
-                hoverCG = NSColor.white.withAlphaComponent(isDark ? 0.18 : 0.72).cgColor
-            }
             if dropTarget {
                 dropFillCG = DotistDesign.accent.withAlphaComponent(contrast == .increased ? 0.26 : 0.18).cgColor
                 dropStrokeCG = DotistDesign.accent.withAlphaComponent(contrast == .increased ? 0.72 : 0.55).cgColor
@@ -592,10 +691,6 @@ final class SideTabItemView: FlippedView {
         )
 
         DotistMotion.disableActions {
-            hoverLayer.frame = localBounds
-            hoverLayer.path = (hovered && !selected && !dropTarget) || row.dragged ? pillPath : nil
-            hoverLayer.fillColor = hoverCG
-
             dropLayer.frame = localBounds
             dropLayer.path = dropTarget
                 ? DotistContinuousPath.roundedRect(in: localBounds.insetBy(dx: 0.75, dy: 0.75), cornerRadius: max(3, cornerR - 0.75))
@@ -610,6 +705,7 @@ final class SideTabItemView: FlippedView {
 
             layer?.opacity = Float(row.opacity)
         }
+        updateFeedbackChrome(animated: false, enteringPress: isPressed)
 
         let collapsedInnerWidth = SideTabGeometry.collapsedWidth - SideTabGeometry.railPadding * 2
         let verticalAlpha = hasVerticalName ? vEaseOut : 0

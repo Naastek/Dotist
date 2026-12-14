@@ -67,9 +67,8 @@ final class TagManagerView: FlippedView {
         addSubview(headerDrag)
         backBtn.title = ""
         backBtn.pressedCornerRadius = 13
-        backBtn.pressScale = 0.91
-        backBtn.hoverBackground = DotistDesign.ink.withAlphaComponent(0.06)
-        backBtn.pressedBackground = DotistDesign.ink.withAlphaComponent(0.12)
+        backBtn.pressScale = DotistButtonFeedback.defaultPressScale
+        backBtn.feedbackStyle = .luminous
         let backIcon = OpticalSymbolView(name: "chevron.left", size: 12, weight: .medium, color: DotistDesign.muted)
         backIcon.autoresizingMask = [.width, .height]
         backBtn.addSubview(backIcon)
@@ -80,7 +79,8 @@ final class TagManagerView: FlippedView {
         addSubview(backBtn)
 
         groupsTabBtn.title = ""
-        groupsTabBtn.pressScale = 0.96
+        groupsTabBtn.pressScale = DotistButtonFeedback.defaultPressScale
+        groupsTabBtn.feedbackStyle = .subtle
         groupsTabLabel.autoresizingMask = [.width, .height]
         groupsTabBtn.addSubview(groupsTabLabel)
         groupsTabBtn.onHoverChange = { [weak self] hovering in

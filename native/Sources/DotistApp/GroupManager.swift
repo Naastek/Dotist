@@ -243,9 +243,8 @@ final class GroupManagerView: FlippedView, NSTextFieldDelegate {
 
         backBtn.title = ""
         backBtn.pressedCornerRadius = 13
-        backBtn.pressScale = 0.91
-        backBtn.hoverBackground = DotistDesign.ink.withAlphaComponent(0.06)
-        backBtn.pressedBackground = DotistDesign.ink.withAlphaComponent(0.12)
+        backBtn.pressScale = DotistButtonFeedback.defaultPressScale
+        backBtn.feedbackStyle = .luminous
         let backIcon = OpticalSymbolView(name: "chevron.left", size: 12, weight: .medium, color: DotistDesign.muted)
         backIcon.autoresizingMask = [.width, .height]
         backBtn.addSubview(backIcon)
@@ -258,7 +257,8 @@ final class GroupManagerView: FlippedView, NSTextFieldDelegate {
         addSubview(groupsTitle)
 
         tagsTabBtn.title = ""
-        tagsTabBtn.pressScale = 0.96
+        tagsTabBtn.pressScale = DotistButtonFeedback.defaultPressScale
+        tagsTabBtn.feedbackStyle = .subtle
         tagsTabLabel.autoresizingMask = [.width, .height]
         tagsTabBtn.addSubview(tagsTabLabel)
         tagsTabBtn.onHoverChange = { [weak self] hovering in

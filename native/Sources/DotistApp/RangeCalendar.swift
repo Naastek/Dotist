@@ -332,9 +332,8 @@ final class RangeCalendarViewController: NSViewController {
         let btn = DotistPlainButton()
         btn.title = ""
         btn.pressedCornerRadius = 12
-        btn.pressScale = 0.91
-        btn.hoverBackground = DotistDesign.ink.withAlphaComponent(0.06)
-        btn.pressedBackground = DotistDesign.ink.withAlphaComponent(0.12)
+        btn.pressScale = DotistButtonFeedback.defaultPressScale
+        btn.feedbackStyle = .luminous
         let sym = OpticalSymbolView(name: name, size: size, weight: .medium, color: DotistDesign.muted)
         sym.autoresizingMask = [.width, .height]
         btn.addSubview(sym)
@@ -357,7 +356,8 @@ final class RangeCalendarViewController: NSViewController {
             self.labelView = OpticalTextView(title: title, size: size, weight: weight, language: language, color: color)
             super.init(frame: .zero)
             self.title = ""
-            self.pressScale = 0.95
+            self.pressScale = DotistButtonFeedback.defaultPressScale
+            self.feedbackStyle = .subtle
             labelView.autoresizingMask = [.width, .height]
             addSubview(labelView)
             onHoverChange = { [weak self] hovering in
@@ -412,9 +412,8 @@ final class RangeCalendarViewController: NSViewController {
             super.init(frame: .zero)
             self.title = ""
             self.pressedCornerRadius = 12
-            self.pressScale = 0.92
-            self.hoverBackground = DotistDesign.ink.withAlphaComponent(0.06)
-            self.pressedBackground = DotistDesign.ink.withAlphaComponent(0.11)
+            self.pressScale = DotistButtonFeedback.defaultPressScale
+            self.feedbackStyle = .luminous
             rangeBand.cornerCurve = .continuous
             selectedPill.cornerCurve = .continuous
             layer?.insertSublayer(rangeBand, at: 0)

@@ -687,7 +687,8 @@ final class ViewsWindowView: FlippedView {
 
         let dayBtn = DotistPlainButton()
         dayBtn.pressedCornerRadius = 12
-        dayBtn.pressScale = 0.92
+        dayBtn.pressScale = DotistButtonFeedback.defaultPressScale
+        dayBtn.feedbackStyle = (isToday || isSelected) ? .subtle : .luminous
         dayBtn.onAction = { [weak self] in
             self?.keyboardDate = dateKey
             self?.choose(date)
@@ -698,8 +699,6 @@ final class ViewsWindowView: FlippedView {
             dayBtn.layer?.backgroundColor = DotistDesign.resolve(DotistDesign.accent, in: effectiveAppearance)
         } else if isSelected {
             dayBtn.layer?.backgroundColor = DotistDesign.resolve(DotistDesign.accent, opacity: 0.16, in: effectiveAppearance)
-        } else {
-            dayBtn.hoverBackground = DotistDesign.ink.withAlphaComponent(0.06)
         }
         let dayColor: NSColor = isToday ? .white : isSelected ? DotistDesign.accent : inMonth ? DotistDesign.ink : DotistDesign.faint
         let dayLbl = OpticalTextView(
@@ -1291,9 +1290,8 @@ final class ViewsWindowView: FlippedView {
         let btn = DotistPlainButton()
         btn.frame = CGRect(x: 0, y: 0, width: 24, height: 24)
         btn.pressedCornerRadius = 12
-        btn.pressScale = 0.91
-        btn.hoverBackground = DotistDesign.ink.withAlphaComponent(0.06)
-        btn.pressedBackground = DotistDesign.ink.withAlphaComponent(0.12)
+        btn.pressScale = DotistButtonFeedback.defaultPressScale
+        btn.feedbackStyle = .luminous
         btn.onAction = action
         btn.setAccessibilityLabel(label)
         let sym = OpticalSymbolView()
@@ -1310,9 +1308,8 @@ final class ViewsWindowView: FlippedView {
     private func makeActionTextButton(title: String, action: @escaping () -> Void) -> DotistPlainButton {
         let btn = DotistPlainButton()
         btn.pressedCornerRadius = 12
-        btn.pressScale = 0.95
-        btn.hoverBackground = DotistDesign.ink.withAlphaComponent(0.055)
-        btn.pressedBackground = DotistDesign.ink.withAlphaComponent(0.11)
+        btn.pressScale = DotistButtonFeedback.defaultPressScale
+        btn.feedbackStyle = .luminous
         btn.onAction = action
         let lbl = OpticalTextView()
         lbl.configure(title: title, size: 12.5, weight: .medium, serif: false, language: model.language, color: DotistDesign.muted)

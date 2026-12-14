@@ -32,9 +32,8 @@ final class TaskEmptyStateView: FlippedView {
         addButton.wantsLayer = true
         addButton.title = ""
         addButton.pressedCornerRadius = 8
-        addButton.pressScale = 0.98
-        addButton.hoverBackground = DotistDesign.ink.withAlphaComponent(0.04)
-        addButton.pressedBackground = DotistDesign.ink.withAlphaComponent(0.08)
+        addButton.pressScale = DotistButtonFeedback.defaultPressScale
+        addButton.feedbackStyle = .subtle
         addButton.setAccessibilityIdentifier("empty-state-add")
         addButton.addSubview(hintLabel)
         addButton.onHoverChange = { [weak self] hovering in

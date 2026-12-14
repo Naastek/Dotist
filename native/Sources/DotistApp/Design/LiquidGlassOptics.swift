@@ -314,6 +314,48 @@ enum LiquidGlassOpticsRenderer {
         return t * t * (3.0 - 2.0 * t)
     }
 
+    private struct OpticalParams {
+        let bezelW: Double
+        let glareR: Double
+        let rimW: Double
+        let fresnelStrength: Double
+        let glareStrength: Double
+        let oppositeBias: Double
+        let dispersionStrength: Double
+        let meniscusStrength: Double
+        let rimGain: Double
+
+        static func resolve(form: FormKind, dark: Bool, sdrBlend: Double, ipsDarkLift: Double) -> OpticalParams {
+            switch form {
+            case .bubble, .strip:
+                // Unified width-independent compact pill optics so 44pt → 236pt has 0% border gloss jump.
+                return OpticalParams(
+                    bezelW: 6.8,
+                    glareR: 2.9,
+                    rimW: 1.30,
+                    fresnelStrength: dark ? (0.20 + 0.04 * sdrBlend) * ipsDarkLift : (0.30 + 0.06 * sdrBlend),
+                    glareStrength: dark ? (0.46 + 0.09 * sdrBlend) * ipsDarkLift : (0.75 + 0.13 * sdrBlend),
+                    oppositeBias: dark ? 0.42 : 0.48,
+                    dispersionStrength: dark ? 0.10 : 0.13,
+                    meniscusStrength: dark ? 0.27 : (0.105 + 0.12 * sdrBlend),
+                    rimGain: dark ? (0.49 + 0.10 * sdrBlend) * ipsDarkLift : (0.79 + 0.12 * sdrBlend)
+                )
+            case .expanded:
+                return OpticalParams(
+                    bezelW: 6.5,
+                    glareR: 2.6,
+                    rimW: 1.15,
+                    fresnelStrength: dark ? (0.15 + 0.04 * sdrBlend) * ipsDarkLift : (0.24 + 0.06 * sdrBlend),
+                    glareStrength: dark ? (0.40 + 0.10 * sdrBlend) * ipsDarkLift : (0.70 + 0.14 * sdrBlend),
+                    oppositeBias: dark ? 0.38 : 0.46,
+                    dispersionStrength: dark ? 0.085 : 0.115,
+                    meniscusStrength: dark ? 0.10 : (0.045 + 0.125 * sdrBlend),
+                    rimGain: dark ? (0.48 + 0.12 * sdrBlend) * ipsDarkLift : (0.81 + 0.10 * sdrBlend)
+                )
+            }
+        }
+    }
+
     /// Cached physical optical rim image (premultiplied sRGB RGBA, 0 interior alpha).
     /// Convenience overload bridging binary `sdr` callers to continuous `DisplayOpticsProfile`.
     static func rimImage(size: CGSize, cornerRadius: CGFloat, form: FormKind, dark: Bool, scale: CGFloat, sdr: Bool = false) -> CGImage? {
@@ -325,6 +367,197 @@ enum LiquidGlassOpticsRenderer {
             scale: scale,
             profile: sdr ? .standardSDR : .standardHDR
         )
+    }
+
+    /// Width of the uniform stretchable horizontal middle band in the canonical compact 9-slice pill plate (in points).
+    /// 8pt provides a 2pt bilinear guard band on each side of the 4pt stretchable core when width >= H + 4pt.
+    static let compactPillCenterSlicePt: CGFloat = 8.0
+
+    /// Canonical cached 9-slice pill rim plate (`width = hPt + 8pt`, `height = hPt`) rendered with exact
+    /// C1-continuous capsule SDF + analytical normal. Stretching its center slice via `CALayer.contentsCenter`
+    /// keeps 0.00% border gloss drift and 0 CPU rasterizations across every width from `hPt` (44pt) to 236pt+.
+    static func compactPillRimPlate(
+        height: CGFloat,
+        dark: Bool,
+        scale: CGFloat,
+        profile: DisplayOpticsProfile
+    ) -> (image: CGImage, contentsCenter: CGRect)? {
+        let hPt = max(1, (height * 2).rounded() / 2)
+        let stretch = compactPillCenterSlicePt
+        let wPt = hPt + stretch
+        let capPt = hPt * 0.5
+        let guardPt: CGFloat = 2.0
+        let contentsCenter = CGRect(
+            x: (capPt + guardPt) / wPt,
+            y: 0,
+            width: max(0.01, (stretch - guardPt * 2.0) / wPt),
+            height: 1.0
+        )
+
+        let s = effectiveScale(for: scale)
+        let hBucket = profile.headroomBucket
+        let h = Double(hBucket) / 4.0
+        let sdrBlend = 1.0 - h
+        let key = "pill9|\(hPt)|\(dark ? 1 : 0)|\(hBucket)|\(profile.isHDRCapable ? 1 : 0)|\(s)" as NSString
+        if let cached = rimCache.object(forKey: key) {
+            return (cached, contentsCenter)
+        }
+
+        let pxW = max(1, Int((wPt * s).rounded()))
+        let pxH = max(1, Int((hPt * s).rounded()))
+        let bytesPerRow = pxW * 4
+        var buffer = [UInt8](repeating: 0, count: pxH * bytesPerRow)
+
+        let ipsDarkLift: Double = (dark && !profile.isHDRCapable) ? 1.18 : 1.0
+        let params = OpticalParams.resolve(form: .bubble, dark: dark, sdrBlend: sdrBlend, ipsDarkLift: ipsDarkLift)
+        let maxActiveDepth = max(params.bezelW, params.glareR * 3.2) + 1.5
+        let invScale = 1.0 / Double(s)
+
+        let hx = Double(wPt) * 0.5
+        let hy = Double(hPt) * 0.5
+        let r = hy
+        let straightHalfX = Double(stretch) * 0.5
+
+        let lx = -0.45
+        let ly = -0.893
+        let ior = 1.48
+        let f0 = pow((ior - 1.0) / (ior + 1.0), 2.0)
+
+        for py in 0..<pxH {
+            let yPt = (Double(py) + 0.5) * invScale - hy
+            let rowBase = py * bytesPerRow
+            for px in 0..<pxW {
+                let xPt = (Double(px) + 0.5) * invScale - hx
+                let ax = abs(xPt)
+                let ay = abs(yPt)
+                let dx = max(ax - straightHalfX, 0.0)
+                let d: Double
+                let nx: Double
+                let ny: Double
+                if dx <= 0.0 {
+                    // Strictly inside the straight center slice: pure vertical outward normal, 100% x-invariant.
+                    d = ay - r
+                    nx = 0.0
+                    ny = yPt < 0.0 ? -1.0 : 1.0
+                } else {
+                    let radial = hypot(dx, ay)
+                    d = radial - r
+                    if radial > 1e-6 {
+                        nx = (xPt < 0.0 ? -1.0 : 1.0) * (dx / radial)
+                        ny = (yPt < 0.0 ? -1.0 : 1.0) * (ay / radial)
+                    } else {
+                        nx = 0.0
+                        ny = -1.0
+                    }
+                }
+
+                if d >= 0.0 || -d > maxActiveDepth { continue }
+                let coverage = smoothstep(0.0, 0.5 * invScale, -d)
+                if coverage <= 0.001 { continue }
+
+                shadeRimPixel(
+                    buffer: &buffer,
+                    index: rowBase + px * 4,
+                    dIn: -d,
+                    nx: nx,
+                    ny: ny,
+                    coverage: coverage,
+                    params: params,
+                    dark: dark,
+                    sdrBlend: sdrBlend,
+                    lx: lx,
+                    ly: ly,
+                    f0: f0
+                )
+            }
+        }
+
+        guard let space = CGColorSpace(name: CGColorSpace.sRGB),
+              let provider = CGDataProvider(data: Data(buffer) as CFData),
+              let image = CGImage(
+                width: pxW, height: pxH, bitsPerComponent: 8, bitsPerPixel: 32,
+                bytesPerRow: bytesPerRow, space: space,
+                bitmapInfo: CGBitmapInfo(rawValue: CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue),
+                provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent
+              ) else { return nil }
+
+        rimCache.setObject(image, forKey: key)
+        return (image, contentsCenter)
+    }
+
+    @inline(__always)
+    private static func shadeRimPixel(
+        buffer: inout [UInt8],
+        index: Int,
+        dIn: Double,
+        nx: Double,
+        ny: Double,
+        coverage: Double,
+        params: OpticalParams,
+        dark: Bool,
+        sdrBlend: Double,
+        lx: Double,
+        ly: Double,
+        f0: Double
+    ) {
+        let bezelW = params.bezelW
+        let glareR = params.glareR
+        let rimW = params.rimW
+
+        let xNorm = min(1.0, dIn / bezelW)
+        var nz = 1.0
+        if xNorm < 0.999 {
+            let xc = max(xNorm, 0.004)
+            let step = 0.004
+            let slope = (convexSquircleProfile(min(1.0, xc + step)) - convexSquircleProfile(max(0.0, xc - step))) / (2.0 * step) * 0.72
+            nz = 1.0 / hypot(slope, 1.0)
+        }
+
+        let fresnel = (f0 + (1.0 - f0) * pow(1.0 - nz, 3.5)) * (1.0 - smoothstep(bezelW * 0.55, bezelW, dIn))
+
+        let nl = nx * lx + ny * ly
+        let primaryArc = pow(max(nl, 0.0), 2.3)
+        let causticArc = params.oppositeBias * pow(max(-nl, 0.0), 2.5)
+        let geoGlare = exp(-dIn / glareR)
+        let glare = (primaryArc + causticArc) * geoGlare * params.glareStrength
+
+        let rimMask = 1.0 - smoothstep(rimW * 0.25, rimW, dIn)
+        let flankQuiet = 0.14 + 0.86 * pow(abs(nl), 1.85)
+        let directionalWeight = nl >= 0.0 ? 1.0 : (0.55 + 0.35 * params.oppositeBias)
+        let rim = rimMask * flankQuiet * directionalWeight * params.rimGain
+
+        let specWhite = min(1.0, fresnel * params.fresnelStrength + glare * 0.58 + rim * 0.78)
+
+        let prismZone = (primaryArc + 0.7 * causticArc) * (1.0 - smoothstep(0.0, 2.8, dIn))
+        let outerBand = exp(-pow((dIn - 0.55) / 0.55, 2.0))
+        let innerBand = exp(-pow((dIn - 1.55) / 0.85, 2.0))
+        let warmShift = prismZone * outerBand * params.dispersionStrength
+        let coolShift = prismZone * innerBand * params.dispersionStrength
+
+        let meniscusDecay = !dark ? (0.65 + 0.25 * sdrBlend) : 0.65
+        let meniscusMask = exp(-dIn / meniscusDecay) * (1.0 - smoothstep(0.8, 1.75, dIn))
+        let meniscusDir = !dark
+            ? ((0.65 + 0.15 * sdrBlend) + (0.35 - 0.10 * sdrBlend) * max(-nl, 0.0))
+            : (0.65 + 0.35 * max(-nl, 0.0))
+        let meniscusAlpha = meniscusMask * meniscusDir * params.meniscusStrength
+
+        let lipRamp = !dark ? (1.0 - sdrBlend * (1.0 - smoothstep(0.45, 1.15, dIn))) : 1.0
+        let specEffective = specWhite * lipRamp
+        let outAlpha = min(1.0, (specEffective + meniscusAlpha * (1.0 - specEffective)) * coverage)
+        if outAlpha <= 0.002 { return }
+
+        let baseR = min(1.0, specEffective + warmShift * 0.95 - coolShift * 0.35)
+        let baseG = min(1.0, specEffective + warmShift * 0.25 + coolShift * 0.30)
+        let baseB = min(1.0, specEffective - warmShift * 0.30 + coolShift * 0.95)
+
+        let rPremul = max(0.0, min(outAlpha, baseR * coverage))
+        let gPremul = max(0.0, min(outAlpha, baseG * coverage))
+        let bPremul = max(0.0, min(outAlpha, baseB * coverage))
+
+        buffer[index]     = UInt8((rPremul * 255.0 + 0.5).rounded(.down))
+        buffer[index + 1] = UInt8((gPremul * 255.0 + 0.5).rounded(.down))
+        buffer[index + 2] = UInt8((bPremul * 255.0 + 0.5).rounded(.down))
+        buffer[index + 3] = UInt8((outAlpha * 255.0 + 0.5).rounded(.down))
     }
 
     /// Cached crystal-gloss optical rim plate calibrated continuously to the display's live EDR headroom
@@ -345,7 +578,8 @@ enum LiquidGlassOpticsRenderer {
         let hBucket = profile.headroomBucket
         let h = Double(hBucket) / 4.0 // quantized continuous headroom in [0, 1]
         let sdrBlend = 1.0 - h
-        let key = "rim|\(wPt)|\(hPt)|\(rPt)|\(form.rawValue)|\(dark ? 1 : 0)|\(hBucket)|\(profile.isHDRCapable ? 1 : 0)|\(s)" as NSString
+        let canonicalForm: FormKind = (form == .strip) ? .bubble : form
+        let key = "rim|\(wPt)|\(hPt)|\(rPt)|\(canonicalForm.rawValue)|\(dark ? 1 : 0)|\(hBucket)|\(profile.isHDRCapable ? 1 : 0)|\(s)" as NSString
         if let cached = rimCache.object(forKey: key) { return cached }
 
         let pxW = max(1, Int((wPt * s).rounded()))
@@ -358,56 +592,10 @@ enum LiquidGlassOpticsRenderer {
         let hy = sdf.hy
         let r = sdf.r
 
-        // Crystal-gloss optical parameters smoothly interpolated between SDR (h = 0) and HDR (h = 1):
-        // - HDR XDR: refined specular energy lets native NSGlassEffectView lead without chalky double-white blowout,
-        //   while keeping crisp micro-chromatic crystal sparkle.
-        // - SDR Light: stronger directional glass-thickness meniscus + high-clarity inner glare above cool-silver body.
-        // - SDR Dark (IPS): crisp grazing crystal highlight lifts facets out of IPS backlight floor.
         let ipsDarkLift: Double = (dark && !profile.isHDRCapable) ? 1.18 : 1.0
-        let bezelW: Double
-        let glareR: Double
-        let rimW: Double
-        let fresnelStrength: Double
-        let glareStrength: Double
-        let oppositeBias: Double
-        let dispersionStrength: Double
-        let meniscusStrength: Double
-        let rimGain: Double
+        let params = OpticalParams.resolve(form: canonicalForm, dark: dark, sdrBlend: sdrBlend, ipsDarkLift: ipsDarkLift)
 
-        switch form {
-        case .bubble:
-            bezelW = 7.5
-            glareR = 3.2
-            rimW = 1.35
-            fresnelStrength = dark ? (0.21 + 0.04 * sdrBlend) * ipsDarkLift : (0.31 + 0.06 * sdrBlend)
-            glareStrength = dark ? (0.48 + 0.09 * sdrBlend) * ipsDarkLift : (0.76 + 0.14 * sdrBlend)
-            oppositeBias = dark ? 0.44 : 0.50
-            dispersionStrength = dark ? 0.11 : 0.14
-            meniscusStrength = dark ? 0.28 : (0.11 + 0.12 * sdrBlend)
-            rimGain = dark ? (0.50 + 0.10 * sdrBlend) * ipsDarkLift : (0.80 + 0.12 * sdrBlend)
-        case .strip:
-            bezelW = 6.0
-            glareR = 2.6
-            rimW = 1.25
-            fresnelStrength = dark ? (0.18 + 0.04 * sdrBlend) * ipsDarkLift : (0.29 + 0.06 * sdrBlend)
-            glareStrength = dark ? (0.44 + 0.08 * sdrBlend) * ipsDarkLift : (0.74 + 0.12 * sdrBlend)
-            oppositeBias = dark ? 0.40 : 0.46
-            dispersionStrength = dark ? 0.095 : 0.12
-            meniscusStrength = dark ? 0.26 : (0.10 + 0.12 * sdrBlend)
-            rimGain = dark ? (0.48 + 0.10 * sdrBlend) * ipsDarkLift : (0.78 + 0.12 * sdrBlend)
-        case .expanded:
-            bezelW = 6.5
-            glareR = 2.6
-            rimW = 1.15
-            fresnelStrength = dark ? (0.15 + 0.04 * sdrBlend) * ipsDarkLift : (0.24 + 0.06 * sdrBlend)
-            glareStrength = dark ? (0.40 + 0.10 * sdrBlend) * ipsDarkLift : (0.70 + 0.14 * sdrBlend)
-            oppositeBias = dark ? 0.38 : 0.46
-            dispersionStrength = dark ? 0.085 : 0.115
-            meniscusStrength = dark ? 0.10 : (0.045 + 0.125 * sdrBlend)
-            rimGain = dark ? (0.48 + 0.12 * sdrBlend) * ipsDarkLift : (0.81 + 0.10 * sdrBlend)
-        }
-
-        let maxActiveDepth = max(bezelW, glareR * 3.2) + 1.5
+        let maxActiveDepth = max(params.bezelW, params.glareR * 3.2) + 1.5
         let invScale = 1.0 / Double(s)
         let eps = 0.35
 
@@ -441,7 +629,6 @@ enum LiquidGlassOpticsRenderer {
                 let coverage = smoothstep(0.0, 0.5 * invScale, -d)
                 if coverage <= 0.001 { continue }
 
-                let dIn = -d
                 // Central-difference SDF gradient → outward 2D unit normal
                 let gx = sdf.distance(qx: xPt + eps, qy: yPt) - sdf.distance(qx: xPt - eps, qy: yPt)
                 let gy = sdf.distance(qx: xPt, qy: yPt + eps) - sdf.distance(qx: xPt, qy: yPt - eps)
@@ -449,73 +636,20 @@ enum LiquidGlassOpticsRenderer {
                 let nx = gl > 1e-6 ? gx / gl : 0.0
                 let ny = gl > 1e-6 ? gy / gl : -1.0
 
-                // Convex bezel slope & 3D normal z-component for Fresnel
-                let xNorm = min(1.0, dIn / bezelW)
-                var nz = 1.0
-                if xNorm < 0.999 {
-                    let xc = max(xNorm, 0.004)
-                    let step = 0.004
-                    let slope = (convexSquircleProfile(min(1.0, xc + step)) - convexSquircleProfile(max(0.0, xc - step))) / (2.0 * step) * 0.72
-                    nz = 1.0 / hypot(slope, 1.0)
-                }
-
-                // 1. Fresnel grazing rim reflection
-                let fresnel = (f0 + (1.0 - f0) * pow(1.0 - nz, 3.5)) * (1.0 - smoothstep(bezelW * 0.55, bezelW, dIn))
-
-                // 2. Dual-lobe directional glare (top-leading key + opposite-side internal caustic)
-                let nl = nx * lx + ny * ly
-                let primaryArc = pow(max(nl, 0.0), 2.3)
-                let causticArc = oppositeBias * pow(max(-nl, 0.0), 2.5)
-                let geoGlare = exp(-dIn / glareR)
-                let glare = (primaryArc + causticArc) * geoGlare * glareStrength
-
-                // 3. Crisp hairline rim modulated by light angle (quiet perpendicular flanks)
-                let rimMask = 1.0 - smoothstep(rimW * 0.25, rimW, dIn)
-                let flankQuiet = 0.14 + 0.86 * pow(abs(nl), 1.85)
-                let directionalWeight = nl >= 0.0 ? 1.0 : (0.55 + 0.35 * oppositeBias)
-                let rim = rimMask * flankQuiet * directionalWeight * rimGain
-
-                // Combine white specular energy
-                let specWhite = min(1.0, fresnel * fresnelStrength + glare * 0.58 + rim * 0.78)
-
-                // 4. Micro-chromatic prismatic rim dispersion (warm outer / cool inner at high-glare curved lip)
-                let prismZone = (primaryArc + 0.7 * causticArc) * (1.0 - smoothstep(0.0, 2.8, dIn))
-                let outerBand = exp(-pow((dIn - 0.55) / 0.55, 2.0))
-                let innerBand = exp(-pow((dIn - 1.55) / 0.85, 2.0))
-                let warmShift = prismZone * outerBand * dispersionStrength
-                let coolShift = prismZone * innerBand * dispersionStrength
-
-                // 5. Directional glass-thickness meniscus:
-                // Smoothly strengthens as EDR headroom approaches 0 on Light screens so the outermost
-                // 0..0.75pt cut edge carries crisp refractive definition (firmer on the bottom-trailing
-                // shadow lip, razor-delicate on the top-leading light edge) while inner specular gleams just inside.
-                let meniscusDecay = !dark ? (0.65 + 0.25 * sdrBlend) : 0.65
-                let meniscusMask = exp(-dIn / meniscusDecay) * (1.0 - smoothstep(0.8, 1.75, dIn))
-                let meniscusDir = !dark
-                    ? ((0.65 + 0.15 * sdrBlend) + (0.35 - 0.10 * sdrBlend) * max(-nl, 0.0))
-                    : (0.65 + 0.35 * max(-nl, 0.0))
-                let meniscusAlpha = meniscusMask * meniscusDir * meniscusStrength
-
-                let lipRamp = !dark ? (1.0 - sdrBlend * (1.0 - smoothstep(0.45, 1.15, dIn))) : 1.0
-                let specEffective = specWhite * lipRamp
-                let outAlpha = min(1.0, (specEffective + meniscusAlpha * (1.0 - specEffective)) * coverage)
-                if outAlpha <= 0.002 { continue }
-
-                // Premultiplied sRGB channels
-                let baseR = min(1.0, specEffective + warmShift * 0.95 - coolShift * 0.35)
-                let baseG = min(1.0, specEffective + warmShift * 0.25 + coolShift * 0.30)
-                let baseB = min(1.0, specEffective - warmShift * 0.30 + coolShift * 0.95)
-
-                // Dark meniscus adds alpha without luminance, producing a clean hairline on white
-                let rPremul = max(0.0, min(outAlpha, baseR * coverage))
-                let gPremul = max(0.0, min(outAlpha, baseG * coverage))
-                let bPremul = max(0.0, min(outAlpha, baseB * coverage))
-
-                let idx = rowBase + px * 4
-                buffer[idx]     = UInt8((rPremul * 255.0 + 0.5).rounded(.down))
-                buffer[idx + 1] = UInt8((gPremul * 255.0 + 0.5).rounded(.down))
-                buffer[idx + 2] = UInt8((bPremul * 255.0 + 0.5).rounded(.down))
-                buffer[idx + 3] = UInt8((outAlpha * 255.0 + 0.5).rounded(.down))
+                shadeRimPixel(
+                    buffer: &buffer,
+                    index: rowBase + px * 4,
+                    dIn: -d,
+                    nx: nx,
+                    ny: ny,
+                    coverage: coverage,
+                    params: params,
+                    dark: dark,
+                    sdrBlend: sdrBlend,
+                    lx: lx,
+                    ly: ly,
+                    f0: f0
+                )
             }
         }
 
@@ -607,6 +741,11 @@ final class PhysicalLiquidGlassRimView: NSView {
     private let imageLayer = CALayer()
     private let transitionBorderLayer = CAShapeLayer()
     private let transitionGradientLayer = CAGradientLayer()
+    private(set) var usesCompactNineSlice = false
+
+    #if DEBUG
+    var debugRimImageLayer: CALayer { imageLayer }
+    #endif
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -670,7 +809,7 @@ final class PhysicalLiquidGlassRimView: NSView {
         self.transitioning = transitioning
         self.opticsProfile = profile
         isBatchUpdating = false
-        if changed || imageLayer.contents == nil {
+        if changed || imageLayer.contents == nil || imageLayer.frame != bounds {
             updateRim()
         }
     }
@@ -706,6 +845,7 @@ final class PhysicalLiquidGlassRimView: NSView {
             transitionBorderLayer.frame = bounds
 
             if transitioning {
+                usesCompactNineSlice = false
                 imageLayer.isHidden = true
                 transitionGradientLayer.isHidden = false
                 let insetRect = bounds.insetBy(dx: 0.425, dy: 0.425)
@@ -719,17 +859,53 @@ final class PhysicalLiquidGlassRimView: NSView {
             } else {
                 transitionGradientLayer.isHidden = true
                 imageLayer.isHidden = false
-                let form: LiquidGlassOpticsRenderer.FormKind = compact
-                    ? (size.width <= 60 ? .bubble : .strip)
-                    : .expanded
-                imageLayer.contents = LiquidGlassOpticsRenderer.rimImage(
-                    size: size,
-                    cornerRadius: clampedRadius,
-                    form: form,
-                    dark: isDark,
-                    scale: scale,
-                    profile: opticsProfile
-                )
+                let isCompactPill = compact
+                    && size.width >= size.height - 0.5
+                    && clampedRadius >= size.height * 0.5 - 0.5
+                if isCompactPill,
+                   let plate = LiquidGlassOpticsRenderer.compactPillRimPlate(
+                        height: size.height,
+                        dark: isDark,
+                        scale: scale,
+                        profile: opticsProfile
+                   ) {
+                    usesCompactNineSlice = true
+                    let hPt = max(1, (size.height * 2).rounded() / 2)
+                    let stretch = LiquidGlassOpticsRenderer.compactPillCenterSlicePt
+                    let wPt = hPt + stretch
+                    let targetCenter: CGRect
+                    if size.width >= hPt + 4.0 {
+                        targetCenter = plate.contentsCenter
+                    } else {
+                        targetCenter = CGRect(
+                            x: (hPt * 0.5) / wPt,
+                            y: 0,
+                            width: stretch / wPt,
+                            height: 1.0
+                        )
+                    }
+                    if imageLayer.contentsCenter != targetCenter {
+                        imageLayer.contentsCenter = targetCenter
+                    }
+                    if (imageLayer.contents as AnyObject?) !== plate.image {
+                        imageLayer.contents = plate.image
+                    }
+                } else {
+                    usesCompactNineSlice = false
+                    let fullCenter = CGRect(x: 0, y: 0, width: 1, height: 1)
+                    if imageLayer.contentsCenter != fullCenter {
+                        imageLayer.contentsCenter = fullCenter
+                    }
+                    let form: LiquidGlassOpticsRenderer.FormKind = compact ? .bubble : .expanded
+                    imageLayer.contents = LiquidGlassOpticsRenderer.rimImage(
+                        size: size,
+                        cornerRadius: clampedRadius,
+                        form: form,
+                        dark: isDark,
+                        scale: scale,
+                        profile: opticsProfile
+                    )
+                }
             }
         }
     }

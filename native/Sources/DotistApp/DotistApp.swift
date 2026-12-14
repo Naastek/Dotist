@@ -976,6 +976,7 @@ final class BubblePointerView: NSView {
     var dragEnd: () -> Void = {}
     var preparePress: () -> Void = {}
     var cancelPress: () -> Void = {}
+    var pressChanged: (Bool) -> Void = { _ in }
     private var down: (mouse: NSPoint, origin: NSPoint)?
     private var dragged = false
     private var hoverTrackingArea: NSTrackingArea?
@@ -998,6 +999,7 @@ final class BubblePointerView: NSView {
         down = (window.convertPoint(toScreen: event.locationInWindow), window.frame.origin)
         dragged = false
         preparePress()
+        pressChanged(true)
     }
     override func mouseDragged(with event: NSEvent) {
         guard let down, let window else { return }
@@ -1011,12 +1013,14 @@ final class BubblePointerView: NSView {
     override func mouseUp(with event: NSEvent) {
         guard down != nil else { return }
         down = nil
+        pressChanged(false)
         defer { dragged = false }
         if dragged { dragEnd(); return }
         if bounds.contains(convert(event.locationInWindow, from: nil)) { action() }
         else { cancelPress() }
     }
     override func rightMouseDown(with event: NSEvent) {
+        pressChanged(false)
         cancelPress()
         down = nil
         dragged = false

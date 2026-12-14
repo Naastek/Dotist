@@ -661,11 +661,35 @@ final class ToolbarIconButton: DotistPlainButton {
     var swatchColor: DotistGroupColor? {
         didSet {
             symbolView.isHidden = swatchColor != nil
+            swatchView.swatchColor = swatchColor
+            swatchView.isHidden = swatchColor == nil
+        }
+    }
+
+    private final class ColorSwatchView: NSView {
+        var swatchColor: DotistGroupColor? { didSet { needsDisplay = true } }
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+        override func isAccessibilityElement() -> Bool { false }
+        override func viewDidChangeEffectiveAppearance() {
+            super.viewDidChangeEffectiveAppearance()
             needsDisplay = true
+        }
+        override func draw(_ dirtyRect: NSRect) {
+            guard let swatch = swatchColor, let ctx = NSGraphicsContext.current?.cgContext else { return }
+            let circle = CGRect(x: (bounds.width - 14) / 2, y: (bounds.height - 14) / 2, width: 14, height: 14)
+            if swatch == .none {
+                ctx.setStrokeColor(DotistDesign.resolve(DotistDesign.faint, in: effectiveAppearance))
+                ctx.setLineWidth(1)
+                ctx.strokeEllipse(in: circle.insetBy(dx: 0.5, dy: 0.5))
+            } else {
+                ctx.setFillColor(DotistDesign.resolve(DotistTheme.swatch(swatch), in: effectiveAppearance))
+                ctx.fillEllipse(in: circle)
+            }
         }
     }
 
     private let symbolView: OpticalSymbolView
+    private let swatchView = ColorSwatchView()
     private var iconHovered = false
     private var dragStartX: CGFloat?
     private var isDraggingToolbar = false
@@ -677,9 +701,8 @@ final class ToolbarIconButton: DotistPlainButton {
         super.init(frame: NSRect(x: 0, y: 0, width: 28, height: 28))
         self.title = ""
         pressedCornerRadius = 14
-        pressScale = 0.91
-        hoverBackground = DotistDesign.ink.withAlphaComponent(0.055)
-        pressedBackground = DotistDesign.ink.withAlphaComponent(0.11)
+        pressScale = DotistButtonFeedback.defaultPressScale
+        feedbackStyle = .luminous
         onHoverChange = { [weak self] hovering in
             guard let self else { return }
             self.iconHovered = hovering
@@ -688,6 +711,10 @@ final class ToolbarIconButton: DotistPlainButton {
         symbolView.autoresizingMask = [.width, .height]
         symbolView.frame = bounds
         addSubview(symbolView)
+        swatchView.autoresizingMask = [.width, .height]
+        swatchView.frame = bounds
+        swatchView.isHidden = true
+        addSubview(swatchView)
         toolTip = label
         setAccessibilityLabel(label)
     }
@@ -746,20 +773,6 @@ final class ToolbarIconButton: DotistPlainButton {
             return
         }
         super.mouseUp(with: event)
-    }
-
-    override func draw(_ dirtyRect: NSRect) {
-        super.draw(dirtyRect)
-        guard let swatch = swatchColor, let ctx = NSGraphicsContext.current?.cgContext else { return }
-        let circle = CGRect(x: (bounds.width - 14) / 2, y: (bounds.height - 14) / 2, width: 14, height: 14)
-        if swatch == .none {
-            ctx.setStrokeColor(DotistDesign.resolve(DotistDesign.faint, in: effectiveAppearance))
-            ctx.setLineWidth(1)
-            ctx.strokeEllipse(in: circle.insetBy(dx: 0.5, dy: 0.5))
-        } else {
-            ctx.setFillColor(DotistDesign.resolve(DotistTheme.swatch(swatch), in: effectiveAppearance))
-            ctx.fillEllipse(in: circle)
-        }
     }
 }
 

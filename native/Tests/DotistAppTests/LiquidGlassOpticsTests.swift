@@ -1,4 +1,6 @@
 import AppKit
+import DotistCore
+import QuartzCore
 import XCTest
 @testable import DotistApp
 
@@ -120,52 +122,244 @@ final class LiquidGlassOpticsTests: XCTestCase {
         XCTAssertTrue(nested.debugUsesNestedOpticalLens, "Option A: L3 nested controls must use optical lens layers instead of glass-on-glass")
     }
 
-    func testCompactLiquidDropletHoverGeometryAndSurfaceActivation() throws {
-        let size = CGSize(width: 250, height: 48)
-        let baseWidth: CGFloat = 96
-
-        let start = CompactLiquidDropletGeometry.compute(in: size, baseWidth: baseWidth, onRight: true, reveal: 0)
-        XCTAssertEqual(start.cornerRadius, 22, accuracy: 0.01)
-        XCTAssertTrue(start.anchor.contains(start.detail), "At reveal=0 the secondary droplet starts nested inside the anchor pill")
-        XCTAssertEqual(start.bridgeGap, 0, accuracy: 0.01)
-
-        let midRight = CompactLiquidDropletGeometry.compute(in: size, baseWidth: baseWidth, onRight: true, reveal: 0.42)
-        XCTAssertGreaterThan(midRight.bridgeGap, 8, "Mid-hover must separate the budding droplet across a visible liquid bridge")
-        XCTAssertLessThan(midRight.bridgeGap, CompactLiquidDropletGeometry.mergeSpacing, "Bridge gap must stay within NSGlassEffectContainerView merge spacing")
-        XCTAssertGreaterThanOrEqual(midRight.detail.width, 44, "Droplet width must never collapse below a full pill circle")
-        XCTAssertLessThan(midRight.detail.minX, start.anchor.minX, "Right-anchored pill buds leftward")
-
-        // Left-anchored pill must be the exact horizontal mirror.
-        let midLeft = CompactLiquidDropletGeometry.compute(in: size, baseWidth: baseWidth, onRight: false, reveal: 0.42)
-        XCTAssertEqual(midLeft.bridgeGap, midRight.bridgeGap, accuracy: 0.01)
-        XCTAssertEqual(midLeft.detail.minX, size.width - midRight.detail.maxX, accuracy: 0.01)
-        XCTAssertEqual(midLeft.anchor.minX, size.width - midRight.anchor.maxX, accuracy: 0.01)
-
-        let end = CompactLiquidDropletGeometry.compute(in: size, baseWidth: baseWidth, onRight: true, reveal: 1.0)
-        XCTAssertEqual(end.bridgeGap, 0, accuracy: 0.01)
-        XCTAssertEqual(end.detail.minX, FloatingSurface.compactOpticalInset, accuracy: 0.01)
-        XCTAssertEqual(end.detail.maxX, size.width - FloatingSurface.compactOpticalInset, accuracy: 0.01)
-
-        // Surface activation uses NSGlassEffectContainerView during live liquid hover and falls back cleanly under Reduce Transparency.
-        let surface = FloatingSurfaceView(frame: CGRect(origin: .zero, size: size))
+    func testZeroGapContinuousSDFHoverReusesSingleGlassHostAndNineSliceRimPlate() throws {
+        let fullSize = CGSize(width: 240, height: 48)
+        let baseWidth: CGFloat = 48
+        let surface = FloatingSurfaceView(frame: CGRect(origin: .zero, size: fullSize))
         surface.reduceTransparencyOverride = false
         surface.increasedContrastOverride = false
-        surface.batchUpdate(
-            frame: CGRect(origin: .zero, size: size),
-            compact: true,
-            transitioning: false,
-            liquidHoverMorph: true,
-            onRight: true,
-            reveal: 0.42,
-            baseWidth: baseWidth,
-            frameInsets: nil
-        )
-        let droplets = try XCTUnwrap(surface.dropletSurface)
-        XCTAssertFalse(droplets.isHidden)
-        XCTAssertTrue(surface.glassHost.isHidden)
-        XCTAssertEqual(droplets.containerView.spacing, CompactLiquidDropletGeometry.mergeSpacing)
+        surface.schemeOverride = .light
 
+        var firstRimImage: AnyObject?
+        var expandedContentsCenter: CGRect?
+        let initialGlassHost = surface.glassHost
+        let initialMask = surface.layer?.mask
+
+        for reveal: CGFloat in [0.0, 0.15, 0.42, 0.75, 1.0, 0.5, 0.0] {
+            surface.batchUpdate(
+                frame: CGRect(origin: .zero, size: fullSize),
+                compact: true,
+                transitioning: false,
+                onRight: true,
+                reveal: reveal,
+                baseWidth: baseWidth,
+                frameInsets: nil
+            )
+            surface.layoutSubtreeIfNeeded()
+
+            // Single persistent glassHost, never hidden or swapped during compact hover.
+            XCTAssertTrue(surface.glassHost === initialGlassHost)
+            XCTAssertFalse(surface.glassHost.isHidden, "Glass host must never swap/hide at reveal=\(reveal)")
+            XCTAssertTrue(surface.layer?.mask === initialMask, "Silhouette mask must never toggle during hover")
+            XCTAssertEqual(surface.subviews.count, 1, "Zero auxiliary droplet subviews may be inserted")
+
+            // Compact rim uses 9-slice contentsCenter from one cached pill plate across 44pt -> 236pt.
+            let rim = surface.glassHost.rimView
+            XCTAssertTrue(rim.usesCompactNineSlice, "Compact pill must use 9-slice stretching at reveal=\(reveal)")
+            let contents = try XCTUnwrap(rim.debugRimImageLayer.contents as AnyObject?)
+            let cc = rim.debugRimImageLayer.contentsCenter
+            XCTAssertGreaterThan(cc.minX, 0.4)
+            XCTAssertLessThan(cc.width, 0.2)
+            if let existing = firstRimImage {
+                XCTAssertTrue(contents === existing, "Must reuse identical cached CGImage plate across all hover widths")
+            } else {
+                firstRimImage = contents
+            }
+            if reveal > 0.1 {
+                if let existingCC = expandedContentsCenter {
+                    XCTAssertEqual(cc, existingCC, "Guard-banded contentsCenter must stay constant across expanded pill widths")
+                } else {
+                    expandedContentsCenter = cc
+                }
+            }
+        }
+
+        // Unified compact optics: .bubble and .strip render identical parameters at matching geometry.
+        let bubbleCG = try XCTUnwrap(LiquidGlassOpticsRenderer.rimImage(
+            size: CGSize(width: 44, height: 44), cornerRadius: 22, form: .bubble, dark: false, scale: 2
+        ))
+        let stripCG = try XCTUnwrap(LiquidGlassOpticsRenderer.rimImage(
+            size: CGSize(width: 44, height: 44), cornerRadius: 22, form: .strip, dark: false, scale: 2
+        ))
+        XCTAssertTrue(bubbleCG === stripCG, ".bubble and .strip must share unified compact optical parameters")
+
+        // Accessibility fallback hides glass cleanly and keeps solid layer visible.
         surface.reduceTransparencyOverride = true
-        XCTAssertTrue(droplets.isHidden, "Reduce Transparency must disable droplet glass and use solid fallback")
+        XCTAssertTrue(surface.glassHost.isHidden)
     }
+
+    func testEffectIsInteractiveOnlyOnCompactAndDisabledOnExpandedPanel() throws {
+        let host = NativeFloatingGlassHostView(frame: CGRect(x: 0, y: 0, width: 360, height: 600))
+        host.compact = false
+        host.radius = 18
+        host.updateAppearance()
+        XCTAssertFalse(host.isInteractiveEffectEnabled, "Expanded panel must disable interactive glass hover shimmer")
+        if #available(macOS 27.0, *) {
+            if host.glassView.responds(to: NSSelectorFromString("effectIsInteractive")) {
+                XCTAssertEqual(host.glassView.value(forKey: "effectIsInteractive") as? Bool, false)
+            }
+        }
+
+        host.compact = true
+        host.frame = CGRect(x: 0, y: 0, width: 44, height: 44)
+        host.radius = 22
+        host.updateAppearance()
+        XCTAssertTrue(host.isInteractiveEffectEnabled, "Compact bubble must enable interactive glass")
+        if #available(macOS 27.0, *) {
+            if host.glassView.responds(to: NSSelectorFromString("effectIsInteractive")) {
+                XCTAssertEqual(host.glassView.value(forKey: "effectIsInteractive") as? Bool, true)
+            }
+        }
+
+        // Bubble luminous press glow illuminates on compact press and clears on release or expand.
+        host.setPressed(true, animated: false)
+        XCTAssertTrue(host.isPressed)
+        XCTAssertEqual(host.pressGlowLayer.opacity, 1.0, accuracy: 0.001)
+        XCTAssertGreaterThan(host.pressGlowLayer.backgroundColor?.alpha ?? 0, 0.4)
+
+        host.setPressed(false, animated: false)
+        XCTAssertFalse(host.isPressed)
+        XCTAssertEqual(host.pressGlowLayer.opacity, 0.0, accuracy: 0.001)
+    }
+
+    func testSynchronousHoverTriggerAsymmetricTimingAndReduceMotionCompliance() throws {
+        // Asymmetric Emil Kowalski timing: enter 0.22s, exit 0.16s, zero overshoot.
+        XCTAssertEqual(FloatingPanelHostView.hoverEnterDuration, 0.22, accuracy: 0.001)
+        XCTAssertEqual(FloatingPanelHostView.hoverExitDuration, 0.16, accuracy: 0.001)
+        for step in 0...40 {
+            let t = Double(step) / 40.0
+            let enterVal = DotistUnitCurve.hoverEnter(t)
+            let exitVal = DotistUnitCurve.hoverExit(t)
+            XCTAssertGreaterThanOrEqual(enterVal, 0.0)
+            XCTAssertLessThanOrEqual(enterVal, 1.0001, "Hover enter curve must never overshoot")
+            XCTAssertGreaterThanOrEqual(exitVal, 0.0)
+            XCTAssertLessThanOrEqual(exitVal, 1.0001, "Hover exit curve must never overshoot")
+        }
+
+        _ = NSApplication.shared
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("scheme5-hover-sync-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = try TaskStore(databasePath: directory.appendingPathComponent("tasks.sqlite").path)
+        var settings = DotistSettingsPatch()
+        settings.hoverExpand = true
+        _ = try store.updateSettings(settings)
+        let model = try AppModel(store: store)
+
+        let panel = DotistPanel(
+            contentRect: NSRect(x: 900, y: 100, width: 364, height: 620),
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
+        panel.isReleasedWhenClosed = false
+        let input = PanelMotionTestEnvironment()
+        let motion = PanelMotion(model: model, panel: panel, size: panel.frame.size, title: { "" }, environment: input.environment)
+        defer { motion.stop(); panel.close() }
+        let state = TaskPanelState()
+        let host = FloatingPanelHostView(
+            model: model,
+            motion: motion,
+            colorState: state,
+            title: { "" },
+            groupName: nil,
+            contextMenu: { _, _ in },
+            content: NSView()
+        )
+        host.frame = NSRect(origin: .zero, size: panel.frame.size)
+        host.autoresizingMask = [.width, .height]
+        panel.contentView = host
+        motion.toggleBubble(in: input.area, animated: false)
+        host.layoutSubtreeIfNeeded()
+
+        // Normal motion: hover animation starts synchronously on the exact same runloop turn as setHover(true).
+        let savedMotionOverride = LayoutMotionInputs.testOverride
+        defer { LayoutMotionInputs.testOverride = savedMotionOverride }
+        LayoutMotionInputs.testOverride = .init(now: { ProcessInfo.processInfo.systemUptime }, reduceMotion: false)
+
+        motion.setHover(true, in: input.area)
+        XCTAssertTrue(motion.hovering)
+        XCTAssertTrue(host.debugHoverAnimationRunning, "Hover reveal animation must begin synchronously without async hop")
+
+        // Reduce Motion: hover enter and exit complete synchronously in one turn with zero animation timer.
+        motion.finishHover(true)
+        motion.setHover(false, in: input.area)
+        motion.finishHover(false)
+        LayoutMotionInputs.testOverride = .init(now: { ProcessInfo.processInfo.systemUptime }, reduceMotion: true)
+
+        let collapsedFrame = panel.frame
+        motion.setHover(true, in: input.area)
+        XCTAssertFalse(host.debugHoverAnimationRunning, "Reduce Motion must not schedule hover animation timers")
+        XCTAssertFalse(motion.hoverAnimating, "Reduce Motion hover enter must complete synchronously")
+        XCTAssertEqual(host.debugHoverReveal, 1.0, accuracy: 0.001)
+        XCTAssertGreaterThan(panel.frame.width, collapsedFrame.width)
+
+        motion.setHover(false, in: input.area)
+        XCTAssertFalse(motion.hoverAnimating, "Reduce Motion hover exit must complete synchronously")
+        XCTAssertEqual(host.debugHoverReveal, 0.0, accuracy: 0.001)
+        XCTAssertEqual(panel.frame.width, collapsedFrame.width, accuracy: 0.5)
+    }
+
+    func testPopAgentLuminousButtonFeedbackAndSolidAccessibilityFallback() throws {
+        // Asymmetric tactile durations
+        XCTAssertEqual(DotistButtonFeedback.pressInDuration, 0.06, accuracy: 0.001)
+        XCTAssertEqual(DotistButtonFeedback.releaseDuration, 0.18, accuracy: 0.001)
+        XCTAssertEqual(DotistButtonFeedback.defaultPressScale, 0.97, accuracy: 0.001)
+
+        for isDark in [false, true] {
+            // 1. Glass mode: Press brightness > Hover brightness > Rest, alphaValue == 1.0 always.
+            let rest = DotistButtonFeedback.resolve(state: .rest, isDark: isDark, solid: false)
+            let hover = DotistButtonFeedback.resolve(state: .hover, isDark: isDark, solid: false)
+            let press = DotistButtonFeedback.resolve(state: .press, isDark: isDark, solid: false)
+
+            XCTAssertEqual(rest.fill.alphaComponent, 0.0, accuracy: 0.001)
+            XCTAssertGreaterThan(hover.fill.alphaComponent, rest.fill.alphaComponent)
+            XCTAssertGreaterThan(press.fill.alphaComponent, hover.fill.alphaComponent)
+            XCTAssertGreaterThan(press.borderColor.alphaComponent, hover.borderColor.alphaComponent)
+            XCTAssertGreaterThan(press.topSheenColor.alphaComponent, hover.topSheenColor.alphaComponent)
+            XCTAssertEqual(rest.contentAlpha, 1.0)
+            XCTAssertEqual(hover.contentAlpha, 1.0)
+            XCTAssertEqual(press.contentAlpha, 1.0)
+            XCTAssertEqual(press.scale, 0.97, accuracy: 0.001)
+
+            // 2. Solid / Accessibility mode: distinct high-legibility tonal steps without top glass sheen.
+            let solidRest = DotistButtonFeedback.resolve(state: .rest, isDark: isDark, solid: true)
+            let solidHover = DotistButtonFeedback.resolve(state: .hover, isDark: isDark, solid: true)
+            let solidPress = DotistButtonFeedback.resolve(state: .press, isDark: isDark, solid: true)
+            XCTAssertEqual(solidRest.fill.alphaComponent, 0.0, accuracy: 0.001)
+            XCTAssertGreaterThan(solidHover.fill.alphaComponent, solidRest.fill.alphaComponent)
+            XCTAssertGreaterThan(solidPress.fill.alphaComponent, solidHover.fill.alphaComponent)
+            XCTAssertGreaterThan(solidPress.borderColor.alphaComponent, solidHover.borderColor.alphaComponent)
+            XCTAssertEqual(solidPress.topSheenColor.alphaComponent, 0.0, accuracy: 0.001)
+            XCTAssertEqual(solidPress.contentAlpha, 1.0)
+        }
+
+        // 3. Live DotistPlainButton verification: never dims alphaValue to 0.72, illuminates on press, respects solid mode.
+        let button = DotistPlainButton(frame: CGRect(x: 0, y: 0, width: 28, height: 28))
+        button.appearance = NSAppearance(named: .aqua)
+        button.solidSurfaceOverride = false
+        button.layoutSubtreeIfNeeded()
+
+        button.setInteractionStateForTesting(hovered: false, pressed: false)
+        XCTAssertEqual(button.alphaValue, 1.0, accuracy: 0.001)
+        let restFillAlpha = button.feedbackLayer.backgroundColor?.alpha ?? 0
+
+        button.setInteractionStateForTesting(hovered: true, pressed: false)
+        XCTAssertEqual(button.alphaValue, 1.0, accuracy: 0.001)
+        let hoverFillAlpha = button.feedbackLayer.backgroundColor?.alpha ?? 0
+        XCTAssertGreaterThan(hoverFillAlpha, restFillAlpha)
+        XCTAssertEqual(button.topSheenLayer.opacity, 1.0, accuracy: 0.001)
+
+        button.setInteractionStateForTesting(hovered: true, pressed: true)
+        XCTAssertEqual(button.alphaValue, 1.0, accuracy: 0.001, "Press must NEVER dim button alpha to 0.72")
+        let pressFillAlpha = button.feedbackLayer.backgroundColor?.alpha ?? 0
+        XCTAssertGreaterThan(pressFillAlpha, hoverFillAlpha, "Press must illuminate brighter than hover")
+        XCTAssertEqual(button.topSheenLayer.opacity, 1.0, accuracy: 0.001)
+
+        // Solid accessibility fallback on live button disables glass sheen and uses high-legibility border.
+        button.solidSurfaceOverride = true
+        XCTAssertEqual(button.alphaValue, 1.0, accuracy: 0.001)
+        XCTAssertEqual(button.topSheenLayer.opacity, 0.0, accuracy: 0.001)
+        XCTAssertGreaterThanOrEqual(button.feedbackLayer.borderWidth, 1.0)
+    }
+
 }

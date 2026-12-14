@@ -238,20 +238,218 @@ enum DotistDesign {
     }
 }
 
-/// Pure AppKit flat borderless button with first-mouse activation, keyboard focus accent, and hover callback.
+/// Unified 3-state luminous tactile feedback specification (Scheme 5):
+/// - Normal mode (on Liquid Glass): PopAgent luminous frosted-crystal hover & whole-surface bright press
+///   paired with crisp hairline contour legibility in Light mode, zero press dimming (`alphaValue == 1.0`).
+/// - Accessibility / Solid mode (`reduceTransparency || increasedContrast`): Antigravity-inspired
+///   high-legibility tonal stepping with unmistakable Rest → Hover → Press separation.
+enum DotistButtonFeedback {
+    enum InteractionState: Equatable, Sendable {
+        case rest
+        case hover
+        case press
+    }
+
+    enum SurfaceStyle: Equatable, Sendable {
+        /// Standard luminous glass button chrome (toolbar icons, nav buttons, pills, action chips).
+        case luminous
+        /// Subtle text-only / lightweight control (gentle luminous glow on hover/press).
+        case subtle
+        /// No background plate (foreground tint & micro-scale only).
+        case none
+    }
+
+    struct VisualSpec: Equatable {
+        let fill: NSColor
+        let borderColor: NSColor
+        let borderWidth: CGFloat
+        let topSheenColor: NSColor
+        let scale: CGFloat
+        let contentAlpha: CGFloat
+    }
+
+    /// Asymmetric Emil Kowalski tactile durations (instant press-in, luminous release fade).
+    static let pressInDuration: TimeInterval = 0.06
+    static let releaseDuration: TimeInterval = 0.18
+    static let hoverDuration: TimeInterval = 0.14
+    static let defaultPressScale: CGFloat = 0.97
+
+    /// Cool slate contour pigment for Light-mode hairline legibility without heavy gray mud.
+    private static let lightContourSlate = NSColor(srgbRed: 0.14, green: 0.17, blue: 0.24, alpha: 1.0)
+
+    static func resolve(
+        state: InteractionState,
+        isDark: Bool,
+        solid: Bool,
+        style: SurfaceStyle = .luminous,
+        pressScale: CGFloat = defaultPressScale
+    ) -> VisualSpec {
+        guard style != .none else {
+            return VisualSpec(
+                fill: .clear,
+                borderColor: .clear,
+                borderWidth: 0,
+                topSheenColor: .clear,
+                scale: state == .press ? pressScale : 1.0,
+                contentAlpha: 1.0
+            )
+        }
+
+        let intensity: CGFloat = style == .subtle ? 0.65 : 1.0
+
+        if solid {
+            // Accessibility / Solid surface fallback: high-legibility tonal stepping without transparency.
+            switch state {
+            case .rest:
+                return VisualSpec(
+                    fill: .clear,
+                    borderColor: .clear,
+                    borderWidth: 0,
+                    topSheenColor: .clear,
+                    scale: 1.0,
+                    contentAlpha: 1.0
+                )
+            case .hover:
+                let fill = isDark
+                    ? NSColor.white.withAlphaComponent(0.14 * intensity)
+                    : NSColor.black.withAlphaComponent(0.08 * intensity)
+                let border = isDark
+                    ? NSColor.white.withAlphaComponent(0.24 * intensity)
+                    : NSColor.black.withAlphaComponent(0.16 * intensity)
+                return VisualSpec(
+                    fill: fill,
+                    borderColor: border,
+                    borderWidth: 0.75,
+                    topSheenColor: .clear,
+                    scale: 1.0,
+                    contentAlpha: 1.0
+                )
+            case .press:
+                let fill = isDark
+                    ? NSColor.white.withAlphaComponent(0.24 * intensity)
+                    : NSColor.black.withAlphaComponent(0.16 * intensity)
+                let border = isDark
+                    ? NSColor.white.withAlphaComponent(0.38 * intensity)
+                    : NSColor.black.withAlphaComponent(0.28 * intensity)
+                return VisualSpec(
+                    fill: fill,
+                    borderColor: border,
+                    borderWidth: 1.0,
+                    topSheenColor: .clear,
+                    scale: pressScale,
+                    contentAlpha: 1.0
+                )
+            }
+        }
+
+        // Normal Liquid Glass mode: PopAgent luminous crystal fill + crisp hairline contour + top inner sheen.
+        switch state {
+        case .rest:
+            return VisualSpec(
+                fill: .clear,
+                borderColor: .clear,
+                borderWidth: 0,
+                topSheenColor: .clear,
+                scale: 1.0,
+                contentAlpha: 1.0
+            )
+        case .hover:
+            let fill = isDark
+                ? NSColor.white.withAlphaComponent(0.10 * intensity)
+                : NSColor.white.withAlphaComponent(0.28 * intensity)
+            let border = isDark
+                ? NSColor.white.withAlphaComponent(0.14 * intensity)
+                : lightContourSlate.withAlphaComponent(0.07 * intensity)
+            let topSheen = isDark
+                ? NSColor.white.withAlphaComponent(0.20 * intensity)
+                : NSColor.white.withAlphaComponent(0.65 * intensity)
+            return VisualSpec(
+                fill: fill,
+                borderColor: border,
+                borderWidth: 0.5,
+                topSheenColor: topSheen,
+                scale: 1.0,
+                contentAlpha: 1.0
+            )
+        case .press:
+            let fill = isDark
+                ? NSColor.white.withAlphaComponent(0.26 * intensity)
+                : NSColor.white.withAlphaComponent(0.68 * intensity)
+            let border = isDark
+                ? NSColor.white.withAlphaComponent(0.38 * intensity)
+                : NSColor.white.withAlphaComponent(0.90 * intensity)
+            let topSheen = isDark
+                ? NSColor.white.withAlphaComponent(0.42 * intensity)
+                : NSColor.white.withAlphaComponent(0.95 * intensity)
+            return VisualSpec(
+                fill: fill,
+                borderColor: border,
+                borderWidth: 0.75,
+                topSheenColor: topSheen,
+                scale: pressScale,
+                contentAlpha: 1.0
+            )
+        }
+    }
+
+    /// Synchronized whole-surface luminous press glow for the floating compact bubble.
+    static func bubblePressGlow(isDark: Bool, solid: Bool) -> VisualSpec {
+        if solid {
+            return VisualSpec(
+                fill: isDark ? NSColor.white.withAlphaComponent(0.18) : NSColor.black.withAlphaComponent(0.10),
+                borderColor: isDark ? NSColor.white.withAlphaComponent(0.34) : NSColor.black.withAlphaComponent(0.22),
+                borderWidth: 1.0,
+                topSheenColor: .clear,
+                scale: defaultPressScale,
+                contentAlpha: 1.0
+            )
+        }
+        return VisualSpec(
+            fill: isDark ? NSColor.white.withAlphaComponent(0.24) : NSColor.white.withAlphaComponent(0.52),
+            borderColor: isDark ? NSColor.white.withAlphaComponent(0.38) : NSColor.white.withAlphaComponent(0.88),
+            borderWidth: 0.85,
+            topSheenColor: isDark ? NSColor.white.withAlphaComponent(0.40) : NSColor.white.withAlphaComponent(0.92),
+            scale: defaultPressScale,
+            contentAlpha: 1.0
+        )
+    }
+
+    static func duration(for state: InteractionState, from previous: InteractionState) -> TimeInterval {
+        if state == .press { return pressInDuration }
+        if previous == .press { return releaseDuration }
+        return hoverDuration
+    }
+
+    static func isSolidSurface(appearance: NSAppearance) -> Bool {
+        NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
+            || DotistDesign.increasedContrast(appearance)
+    }
+}
+
+/// Pure AppKit flat borderless button with first-mouse activation, keyboard focus accent,
+/// unified PopAgent luminous glass feedback, crisp contour legibility, and solid accessibility fallback.
 class DotistPlainButton: NSButton {
     var onAction: (() -> Void)?
     var onHoverChange: ((Bool) -> Void)?
     var normalColor: NSColor = DotistDesign.muted { didSet { refreshColors() } }
     var hoverColor: NSColor? { didSet { refreshColors() } }
     var focusedColor: NSColor = DotistDesign.accent { didSet { refreshColors() } }
-    var hoverBackground: NSColor?
-    var pressedBackground: NSColor?
-    var pressedCornerRadius: CGFloat = 7
-    var pressScale: CGFloat = 0.94
+    var feedbackStyle: DotistButtonFeedback.SurfaceStyle = .luminous { didSet { updatePressedLayer() } }
+    var hoverBackground: NSColor? { didSet { updatePressedLayer() } }
+    var pressedBackground: NSColor? { didSet { updatePressedLayer() } }
+    var pressedCornerRadius: CGFloat = 7 { didSet { needsLayout = true; updatePressedLayer() } }
+    var pressScale: CGFloat = DotistButtonFeedback.defaultPressScale
+    var solidSurfaceOverride: Bool? = nil { didSet { updatePressedLayer() } }
     private(set) var isHovered = false
-    private var isPressed = false
+    private(set) var isPressed = false
+    private var lastInteractionState: DotistButtonFeedback.InteractionState = .rest
     private var trackingArea: NSTrackingArea?
+
+    let feedbackLayer = CALayer()
+    let topSheenLayer = CAGradientLayer()
+    private let topSheenMask = CAShapeLayer()
+    private let pressRadialLayer = CAGradientLayer()
+    private var lastPressOrigin = CGPoint(x: 0.5, y: 0.5)
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -264,6 +462,30 @@ class DotistPlainButton: NSButton {
         setButtonType(.momentaryChange)
         target = self
         action = #selector(handleClick)
+
+        feedbackLayer.zPosition = -1
+        feedbackLayer.masksToBounds = true
+        feedbackLayer.cornerCurve = .continuous
+        feedbackLayer.backgroundColor = NSColor.clear.cgColor
+        feedbackLayer.borderColor = NSColor.clear.cgColor
+        feedbackLayer.borderWidth = 0
+        layer?.insertSublayer(feedbackLayer, at: 0)
+
+        pressRadialLayer.type = .radial
+        pressRadialLayer.locations = [0.0, 0.50, 1.0]
+        pressRadialLayer.startPoint = lastPressOrigin
+        pressRadialLayer.endPoint = CGPoint(x: 1.4, y: 1.4)
+        pressRadialLayer.opacity = 0
+        feedbackLayer.addSublayer(pressRadialLayer)
+
+        topSheenMask.fillColor = NSColor.clear.cgColor
+        topSheenMask.strokeColor = NSColor.white.cgColor
+        topSheenMask.lineWidth = 0.75
+        topSheenLayer.startPoint = CGPoint(x: 0.5, y: 0.0)
+        topSheenLayer.endPoint = CGPoint(x: 0.5, y: 0.45)
+        topSheenLayer.mask = topSheenMask
+        topSheenLayer.opacity = 0
+        feedbackLayer.addSublayer(topSheenLayer)
     }
 
     required init?(coder: NSCoder) { nil }
@@ -280,6 +502,27 @@ class DotistPlainButton: NSButton {
 
     @objc private func handleClick() {
         onAction?()
+    }
+
+    override func layout() {
+        super.layout()
+        DotistMotion.disableActions {
+            let clampedRadius = min(pressedCornerRadius, min(bounds.width, bounds.height) * 0.5)
+            feedbackLayer.frame = bounds
+            feedbackLayer.cornerRadius = clampedRadius
+            pressRadialLayer.frame = bounds
+            topSheenLayer.frame = bounds
+            topSheenMask.frame = bounds
+            if bounds.width > 2 && bounds.height > 2 {
+                let insetRect = bounds.insetBy(dx: 0.75, dy: 0.75)
+                topSheenMask.path = DotistContinuousPath.roundedRect(
+                    in: insetRect,
+                    cornerRadius: max(0, clampedRadius - 0.75)
+                )
+            } else {
+                topSheenMask.path = nil
+            }
+        }
     }
 
     override func updateTrackingAreas() {
@@ -306,6 +549,14 @@ class DotistPlainButton: NSButton {
 
     override func mouseDown(with event: NSEvent) {
         guard isEnabled else { return }
+        if bounds.width > 0.5 && bounds.height > 0.5 {
+            let local = convert(event.locationInWindow, from: nil)
+            let nx = min(1.0, max(0.0, (local.x - bounds.minX) / bounds.width))
+            let ny = min(1.0, max(0.0, (local.y - bounds.minY) / bounds.height))
+            lastPressOrigin = CGPoint(x: nx, y: ny)
+        } else {
+            lastPressOrigin = CGPoint(x: 0.5, y: 0.5)
+        }
         isPressed = true
         updatePressedLayer()
         super.mouseDown(with: event)
@@ -345,45 +596,115 @@ class DotistPlainButton: NSButton {
         needsDisplay = true
     }
 
-    private func updatePressedLayer() {
-        let targetAlpha: CGFloat = isPressed ? 0.72 : 1.0
+    var currentInteractionState: DotistButtonFeedback.InteractionState {
+        if isPressed { return .press }
+        if isHovered { return .hover }
+        return .rest
+    }
+
+    #if DEBUG
+    func setInteractionStateForTesting(hovered: Bool, pressed: Bool) {
+        isHovered = hovered
+        isPressed = pressed
+        refreshColors()
+        updatePressedLayer()
+    }
+    #endif
+
+    func updatePressedLayer() {
+        let state = currentInteractionState
+        let previous = lastInteractionState
+        lastInteractionState = state
+
+        let isDark = DotistColorScheme.from(effectiveAppearance) == .dark
+        let solid = solidSurfaceOverride ?? DotistButtonFeedback.isSolidSurface(appearance: effectiveAppearance)
+        let spec = DotistButtonFeedback.resolve(
+            state: state,
+            isDark: isDark,
+            solid: solid,
+            style: feedbackStyle,
+            pressScale: pressScale
+        )
+
         let targetTransform: CATransform3D
-        if isPressed && pressScale < 0.999 && bounds.width > 1 && bounds.height > 1 {
+        if state == .press && spec.scale < 0.999 && bounds.width > 1 && bounds.height > 1 {
             var t = CATransform3DIdentity
             t = CATransform3DTranslate(t, bounds.midX, bounds.midY, 0)
-            t = CATransform3DScale(t, pressScale, pressScale, 1)
+            t = CATransform3DScale(t, spec.scale, spec.scale, 1)
             t = CATransform3DTranslate(t, -bounds.midX, -bounds.midY, 0)
             targetTransform = t
         } else {
             targetTransform = CATransform3DIdentity
         }
+
         let targetBg: CGColor
-        if isPressed, let pressedBackground {
+        if state == .press, let pressedBackground {
             targetBg = DotistDesign.resolve(pressedBackground, in: effectiveAppearance)
-        } else if isHovered, let hoverBackground {
+        } else if state == .hover, let hoverBackground {
             targetBg = DotistDesign.resolve(hoverBackground, in: effectiveAppearance)
         } else {
-            targetBg = NSColor.clear.cgColor
+            targetBg = DotistDesign.resolve(spec.fill, in: effectiveAppearance)
         }
 
+        let targetBorder = DotistDesign.resolve(spec.borderColor, in: effectiveAppearance)
+        let sheenCG = DotistDesign.resolve(spec.topSheenColor, in: effectiveAppearance)
+        let sheenOpacity: Float = spec.topSheenColor.alphaComponent > 0.001 ? 1.0 : 0.0
+        let clampedRadius = bounds.width > 0 && bounds.height > 0
+            ? min(pressedCornerRadius, min(bounds.width, bounds.height) * 0.5)
+            : pressedCornerRadius
+
+        let showRadialBloom = state == .press && !solid && feedbackStyle != .none
+        let radialCenterAlpha: CGFloat = (isDark ? 0.36 : 0.52) * (feedbackStyle == .subtle ? 0.65 : 1.0)
+        let radialMidAlpha: CGFloat = radialCenterAlpha * 0.45
+        let radialColors: [CGColor] = [
+            NSColor.white.withAlphaComponent(radialCenterAlpha).cgColor,
+            NSColor.white.withAlphaComponent(radialMidAlpha).cgColor,
+            NSColor.white.withAlphaComponent(0.0).cgColor
+        ]
+        let maxDx = max(lastPressOrigin.x, 1.0 - lastPressOrigin.x)
+        let maxDy = max(lastPressOrigin.y, 1.0 - lastPressOrigin.y)
+        let radialEnd = CGPoint(
+            x: lastPressOrigin.x + max(0.85, maxDx * 1.35),
+            y: lastPressOrigin.y + max(0.95, maxDy * 1.45)
+        )
+        let radialSeedEnd = CGPoint(
+            x: lastPressOrigin.x + max(0.85, maxDx * 1.35) * 0.32,
+            y: lastPressOrigin.y + max(0.95, maxDy * 1.45) * 0.32
+        )
+
         let applyLayer = {
-            self.layer?.cornerRadius = self.pressedCornerRadius
+            self.layer?.cornerRadius = clampedRadius
             self.layer?.cornerCurve = .continuous
-            self.layer?.backgroundColor = targetBg
+            self.feedbackLayer.frame = self.bounds
+            self.feedbackLayer.cornerRadius = clampedRadius
+            self.feedbackLayer.backgroundColor = targetBg
+            self.feedbackLayer.borderColor = targetBorder
+            self.feedbackLayer.borderWidth = spec.borderWidth
+            self.pressRadialLayer.frame = self.bounds
+            self.pressRadialLayer.colors = radialColors
+            self.pressRadialLayer.startPoint = self.lastPressOrigin
+            self.pressRadialLayer.endPoint = radialEnd
+            self.pressRadialLayer.opacity = showRadialBloom ? 1.0 : 0.0
+            self.topSheenLayer.colors = [sheenCG, NSColor.clear.cgColor]
+            self.topSheenLayer.opacity = sheenOpacity
             self.layer?.transform = targetTransform
         }
         if DotistMotion.shouldReduceMotion || window?.isVisible != true {
-            alphaValue = targetAlpha
             DotistMotion.disableActions(applyLayer)
         } else {
-            let duration: TimeInterval = isPressed ? 0.08 : 0.14
-            DotistMotion.animate(duration: duration, timingFunction: DotistMotion.snappyEaseOut) {
-                self.animator().alphaValue = targetAlpha
-            }
+            let duration = DotistButtonFeedback.duration(for: state, from: previous)
             CATransaction.begin()
             CATransaction.setAnimationDuration(duration)
             CATransaction.setAnimationTimingFunction(DotistMotion.snappyEaseOut)
             applyLayer()
+            if showRadialBloom && previous != .press {
+                let expand = CABasicAnimation(keyPath: "endPoint")
+                expand.fromValue = NSValue(point: radialSeedEnd)
+                expand.toValue = NSValue(point: radialEnd)
+                expand.duration = 0.12
+                expand.timingFunction = DotistMotion.snappyEaseOut
+                self.pressRadialLayer.add(expand, forKey: "pressRadialExpand")
+            }
             CATransaction.commit()
         }
     }
@@ -409,6 +730,7 @@ final class DotistTabBarView: FlippedView {
     private let trackLayer = CALayer()
     private let sliderLayer = CALayer()
     private var hasPositionedIndicator = false
+    private var pressedOptionID: String?
     private var typographyObserver: AnyCancellable?
 
     override init(frame frameRect: NSRect) {
@@ -451,6 +773,12 @@ final class DotistTabBarView: FlippedView {
             }
             button.onHoverChanged = { [weak self] in
                 self?.updateSelectionState(animated: false)
+            }
+            button.onPressChanged = { [weak self] id, pressed in
+                guard let self else { return }
+                self.pressedOptionID = pressed ? id : (self.pressedOptionID == id ? nil : self.pressedOptionID)
+                self.updateButtonFeedbackChrome()
+                self.updateSlider(animated: true, pressTransition: true)
             }
             addSubview(button)
             buttons.append(button)
@@ -504,7 +832,38 @@ final class DotistTabBarView: FlippedView {
         isUpdatingSelection = true
         layout()
         isUpdatingSelection = false
+        updateButtonFeedbackChrome()
         updateSlider(animated: animated && hasPositionedIndicator)
+    }
+
+    private func updateButtonFeedbackChrome() {
+        let isDark = DotistColorScheme.from(effectiveAppearance) == .dark
+        let solid = DotistButtonFeedback.isSolidSurface(appearance: effectiveAppearance)
+        let concentricRadius = max(0, bounds.height / 2 - trackInset)
+        for button in buttons {
+            let isSelected = button.optionID == selection
+            let showUnselectedChrome = style == .glassSlider && !isSelected
+            let state: DotistButtonFeedback.InteractionState
+            if showUnselectedChrome && button.isPressed {
+                state = .press
+            } else if showUnselectedChrome && button.isHovered {
+                state = .hover
+            } else {
+                state = .rest
+            }
+            let spec = DotistButtonFeedback.resolve(
+                state: state,
+                isDark: isDark,
+                solid: solid,
+                style: .subtle
+            )
+            button.applyFeedback(
+                spec: spec,
+                cornerRadius: min(concentricRadius, button.bounds.height / 2),
+                appearance: effectiveAppearance,
+                animated: window?.isVisible == true && !DotistMotion.shouldReduceMotion
+            )
+        }
     }
 
     override func layout() {
@@ -531,12 +890,13 @@ final class DotistTabBarView: FlippedView {
             }
         }
         if !isUpdatingSelection {
+            updateButtonFeedbackChrome()
             updateSlider(animated: false)
         }
         if !buttons.isEmpty { hasPositionedIndicator = true }
     }
 
-    private func updateSlider(animated: Bool) {
+    private func updateSlider(animated: Bool, pressTransition: Bool = false) {
         guard style == .glassSlider,
               let index = options.firstIndex(where: { $0.0 == selection }),
               buttons.indices.contains(index) else {
@@ -546,29 +906,69 @@ final class DotistTabBarView: FlippedView {
         let targetBtn = buttons[index]
         let targetFrame = targetBtn.frame
         let isDark = DotistColorScheme.from(effectiveAppearance) == .dark
-        // High-contrast elevated glass pill clearly distinguished from the recessed track in both Light and Dark mode.
-        let fillColor = (isDark
-            ? NSColor.white.withAlphaComponent(0.22)
-            : NSColor.white.withAlphaComponent(0.96)).cgColor
-        let borderColor = (isDark
-            ? NSColor.white.withAlphaComponent(0.26)
-            : NSColor.black.withAlphaComponent(0.07)).cgColor
+        let solid = DotistButtonFeedback.isSolidSurface(appearance: effectiveAppearance)
+        let isSliderPressed = pressedOptionID == selection
+
+        // High-contrast elevated glass pill with PopAgent whole-surface luminous press illumination
+        // (and high-legibility tonal step in solid accessibility mode).
+        let fillColor: CGColor
+        let borderColor: CGColor
+        let borderWidth: CGFloat
+        if isSliderPressed {
+            if solid {
+                fillColor = (isDark
+                    ? NSColor.white.withAlphaComponent(0.32)
+                    : NSColor.black.withAlphaComponent(0.14)).cgColor
+                borderColor = (isDark
+                    ? NSColor.white.withAlphaComponent(0.45)
+                    : NSColor.black.withAlphaComponent(0.26)).cgColor
+                borderWidth = 1.0
+            } else {
+                fillColor = (isDark
+                    ? NSColor.white.withAlphaComponent(0.34)
+                    : NSColor.white.withAlphaComponent(1.0)).cgColor
+                borderColor = (isDark
+                    ? NSColor.white.withAlphaComponent(0.46)
+                    : NSColor.white.withAlphaComponent(0.96)).cgColor
+                borderWidth = 0.75
+            }
+        } else {
+            fillColor = (isDark
+                ? NSColor.white.withAlphaComponent(0.22)
+                : NSColor.white.withAlphaComponent(0.96)).cgColor
+            borderColor = (isDark
+                ? NSColor.white.withAlphaComponent(0.26)
+                : NSColor.black.withAlphaComponent(0.07)).cgColor
+            borderWidth = 0.5
+        }
         let shadowColor = NSColor.black.cgColor
-        let shadowOpacity: Float = isDark ? 0.34 : 0.14
+        let shadowOpacity: Float = isDark ? (isSliderPressed ? 0.42 : 0.34) : (isSliderPressed ? 0.18 : 0.14)
         let concentricRadius = max(0, bounds.height / 2 - trackInset)
+        let targetTransform = isSliderPressed
+            ? CATransform3DMakeScale(DotistButtonFeedback.defaultPressScale, DotistButtonFeedback.defaultPressScale, 1)
+            : CATransform3DIdentity
 
         let apply = {
             self.sliderLayer.opacity = 1
             self.sliderLayer.backgroundColor = fillColor
             self.sliderLayer.borderColor = borderColor
+            self.sliderLayer.borderWidth = borderWidth
             self.sliderLayer.shadowColor = shadowColor
             self.sliderLayer.shadowOpacity = shadowOpacity
+            self.sliderLayer.transform = CATransform3DIdentity
             self.sliderLayer.frame = targetFrame
             self.sliderLayer.cornerRadius = min(concentricRadius, targetFrame.height / 2)
+            self.sliderLayer.transform = targetTransform
         }
         if animated && !DotistMotion.shouldReduceMotion && window?.isVisible == true {
+            let duration: TimeInterval
+            if pressTransition {
+                duration = isSliderPressed ? DotistButtonFeedback.pressInDuration : DotistButtonFeedback.releaseDuration
+            } else {
+                duration = 0.18
+            }
             CATransaction.begin()
-            CATransaction.setAnimationDuration(0.18)
+            CATransaction.setAnimationDuration(duration)
             CATransaction.setAnimationTimingFunction(DotistMotion.snappyEaseOut)
             apply()
             CATransaction.commit()
@@ -589,8 +989,11 @@ final class DotistTabBarView: FlippedView {
         var onSelect: ((String) -> Void)?
         var onMove: ((Int) -> Void)?
         var onHoverChanged: (() -> Void)?
+        var onPressChanged: ((String, Bool) -> Void)?
         private(set) var isHovered = false
+        private(set) var isPressed = false
         private var trackingArea: NSTrackingArea?
+        private let feedbackLayer = CALayer()
 
         init(id: String, title: String) {
             self.optionID = id
@@ -602,11 +1005,44 @@ final class DotistTabBarView: FlippedView {
             setButtonType(.momentaryChange)
             target = self
             action = #selector(clicked)
+
+            feedbackLayer.cornerCurve = .continuous
+            feedbackLayer.backgroundColor = NSColor.clear.cgColor
+            feedbackLayer.borderColor = NSColor.clear.cgColor
+            layer?.insertSublayer(feedbackLayer, at: 0)
         }
 
         required init?(coder: NSCoder) { nil }
         override var acceptsFirstResponder: Bool { true }
         override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+        override func layout() {
+            super.layout()
+            DotistMotion.disableActions {
+                feedbackLayer.frame = bounds
+            }
+        }
+
+        func applyFeedback(spec: DotistButtonFeedback.VisualSpec, cornerRadius: CGFloat, appearance: NSAppearance, animated: Bool) {
+            let fill = DotistDesign.resolve(spec.fill, in: appearance)
+            let border = DotistDesign.resolve(spec.borderColor, in: appearance)
+            let apply = {
+                self.feedbackLayer.frame = self.bounds
+                self.feedbackLayer.cornerRadius = cornerRadius
+                self.feedbackLayer.backgroundColor = fill
+                self.feedbackLayer.borderColor = border
+                self.feedbackLayer.borderWidth = spec.borderWidth
+            }
+            if animated {
+                CATransaction.begin()
+                CATransaction.setAnimationDuration(isPressed ? DotistButtonFeedback.pressInDuration : DotistButtonFeedback.releaseDuration)
+                CATransaction.setAnimationTimingFunction(DotistMotion.snappyEaseOut)
+                apply()
+                CATransaction.commit()
+            } else {
+                DotistMotion.disableActions(apply)
+            }
+        }
 
         override func updateTrackingAreas() {
             super.updateTrackingAreas()
@@ -624,6 +1060,14 @@ final class DotistTabBarView: FlippedView {
         override func mouseExited(with event: NSEvent) {
             isHovered = false
             onHoverChanged?()
+        }
+
+        override func mouseDown(with event: NSEvent) {
+            isPressed = true
+            onPressChanged?(optionID, true)
+            super.mouseDown(with: event)
+            isPressed = false
+            onPressChanged?(optionID, false)
         }
 
         @objc private func clicked() {

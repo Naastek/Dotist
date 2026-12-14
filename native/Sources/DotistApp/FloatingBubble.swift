@@ -54,6 +54,7 @@ final class FloatingBubbleView: FlippedView {
     var reveal: CGFloat = 0 { didSet { if abs(reveal - oldValue) > 0.0001 { updateLayout() } } }
     var extra: CGFloat = 0 { didSet { if abs(extra - oldValue) > 0.0001 { updateLayout() } } }
     var filter: [String] = [] { didSet { if filter != oldValue { updateContent() } } }
+    var onPressChanged: ((Bool) -> Void)?
 
     private let detailClipView = FlippedView()
     private let detailTextView = BubbleTextView()
@@ -83,6 +84,7 @@ final class FloatingBubbleView: FlippedView {
         addSubview(detailClipView)
         addSubview(filterTextView)
 
+        countTextView.wantsLayer = true
         countTextView.centered = true
         addSubview(countTextView)
 
@@ -131,6 +133,34 @@ final class FloatingBubbleView: FlippedView {
         }
         pointerView.cancelPress = { [weak self] in
             self?.motion.cancelExpansionOnPress()
+        }
+        pointerView.pressChanged = { [weak self] pressed in
+            guard let self else { return }
+            self.applyBubblePressScale(pressed)
+            self.onPressChanged?(pressed)
+        }
+    }
+
+    private func applyBubblePressScale(_ pressed: Bool) {
+        guard let countLayer = countTextView.layer else { return }
+        let targetTransform: CATransform3D
+        if pressed && countTextView.bounds.width > 1 && countTextView.bounds.height > 1 {
+            var t = CATransform3DIdentity
+            t = CATransform3DTranslate(t, countTextView.bounds.midX, countTextView.bounds.midY, 0)
+            t = CATransform3DScale(t, DotistButtonFeedback.defaultPressScale, DotistButtonFeedback.defaultPressScale, 1)
+            t = CATransform3DTranslate(t, -countTextView.bounds.midX, -countTextView.bounds.midY, 0)
+            targetTransform = t
+        } else {
+            targetTransform = CATransform3DIdentity
+        }
+        if DotistMotion.shouldReduceMotion || window?.isVisible != true {
+            DotistMotion.disableActions { countLayer.transform = targetTransform }
+        } else {
+            CATransaction.begin()
+            CATransaction.setAnimationDuration(pressed ? DotistButtonFeedback.pressInDuration : DotistButtonFeedback.releaseDuration)
+            CATransaction.setAnimationTimingFunction(DotistMotion.snappyEaseOut)
+            countLayer.transform = targetTransform
+            CATransaction.commit()
         }
     }
 

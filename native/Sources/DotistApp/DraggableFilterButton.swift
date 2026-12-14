@@ -18,9 +18,11 @@ final class DraggableFilterButtonView: FlippedView {
     var distance: Int { didSet { refresh() } }
     var choose: () -> Void
 
+    private let feedbackLayer = CALayer()
     private let labelView = DateFilterInkLabelView()
     private let motion: DateFilterSelectionMotion
     private var hovered = false
+    private var isPressed = false
     private var trackingArea: NSTrackingArea?
     private var downPoint: (mouse: NSPoint, origin: NSPoint)?
     private var draggedWindow = false
@@ -36,6 +38,11 @@ final class DraggableFilterButtonView: FlippedView {
         self.motion = DateFilterSelectionMotion(selected: selected)
         super.init(frame: .zero)
         wantsLayer = true
+        feedbackLayer.cornerCurve = .continuous
+        feedbackLayer.backgroundColor = NSColor.clear.cgColor
+        feedbackLayer.borderColor = NSColor.clear.cgColor
+        feedbackLayer.borderWidth = 0
+        layer?.addSublayer(feedbackLayer)
         addSubview(labelView)
         setAccessibilityElement(true)
         setAccessibilityRole(.button)
@@ -86,6 +93,8 @@ final class DraggableFilterButtonView: FlippedView {
         guard let window else { return }
         downPoint = (window.convertPoint(toScreen: event.locationInWindow), window.frame.origin)
         draggedWindow = false
+        isPressed = true
+        updatePressBrightness(animated: true)
     }
 
     override func mouseDragged(with event: NSEvent) {
@@ -94,7 +103,11 @@ final class DraggableFilterButtonView: FlippedView {
         let dx = current.x - downPoint.mouse.x
         let dy = current.y - downPoint.mouse.y
         guard draggedWindow || hypot(dx, dy) > 4 else { return }
-        draggedWindow = true
+        if !draggedWindow {
+            draggedWindow = true
+            isPressed = false
+            updatePressBrightness(animated: true)
+        }
         window.setFrameOrigin(NSPoint(x: downPoint.origin.x + dx, y: downPoint.origin.y + dy))
     }
 
@@ -103,8 +116,52 @@ final class DraggableFilterButtonView: FlippedView {
         downPoint = nil
         let wasDragged = draggedWindow
         draggedWindow = false
+        if isPressed {
+            isPressed = false
+            updatePressBrightness(animated: true)
+        }
         if !wasDragged, bounds.contains(convert(event.locationInWindow, from: nil)) {
             choose()
+        }
+    }
+
+    private func updatePressBrightness(animated: Bool) {
+        let isDark = DotistColorScheme.from(effectiveAppearance) == .dark
+        let solid = DotistButtonFeedback.isSolidSurface(appearance: effectiveAppearance)
+        let spec = DotistButtonFeedback.resolve(
+            state: isPressed ? .press : .rest,
+            isDark: isDark,
+            solid: solid,
+            style: .subtle
+        )
+        let fillCG = DotistDesign.resolve(spec.fill, in: effectiveAppearance)
+        let borderCG = DotistDesign.resolve(spec.borderColor, in: effectiveAppearance)
+        let targetTransform: CATransform3D
+        if isPressed && bounds.width > 1 && bounds.height > 1 {
+            var t = CATransform3DIdentity
+            t = CATransform3DTranslate(t, bounds.midX, bounds.midY, 0)
+            t = CATransform3DScale(t, spec.scale, spec.scale, 1)
+            t = CATransform3DTranslate(t, -bounds.midX, -bounds.midY, 0)
+            targetTransform = t
+        } else {
+            targetTransform = CATransform3DIdentity
+        }
+        let apply = {
+            self.feedbackLayer.frame = self.bounds.insetBy(dx: 0, dy: 1)
+            self.feedbackLayer.cornerRadius = min(7, self.feedbackLayer.frame.height * 0.5)
+            self.feedbackLayer.backgroundColor = fillCG
+            self.feedbackLayer.borderColor = borderCG
+            self.feedbackLayer.borderWidth = spec.borderWidth
+            self.layer?.transform = targetTransform
+        }
+        if animated && !DotistMotion.shouldReduceMotion && window?.isVisible == true {
+            CATransaction.begin()
+            CATransaction.setAnimationDuration(isPressed ? DotistButtonFeedback.pressInDuration : DotistButtonFeedback.releaseDuration)
+            CATransaction.setAnimationTimingFunction(DotistMotion.snappyEaseOut)
+            apply()
+            CATransaction.commit()
+        } else {
+            DotistMotion.disableActions(apply)
         }
     }
 
@@ -134,6 +191,10 @@ final class DraggableFilterButtonView: FlippedView {
 
     override func layout() {
         super.layout()
+        DotistMotion.disableActions {
+            feedbackLayer.frame = bounds.insetBy(dx: 0, dy: 1)
+            feedbackLayer.cornerRadius = min(7, feedbackLayer.frame.height * 0.5)
+        }
         labelView.frame = bounds
     }
 

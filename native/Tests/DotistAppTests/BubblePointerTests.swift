@@ -160,4 +160,20 @@ final class BubblePointerTests: XCTestCase {
             XCTAssertEqual(panel.frame.size, NSSize(width: 280, height: 48))
         }
     }
+
+    func testDraggingBubbleKeepsPressedStateUntilMouseUp() {
+        let panel = panel(width: 48)
+        let pointer = panel.contentView as! BubblePointerView
+        var pressTransitions: [Bool] = []
+        pointer.pressChanged = { pressTransitions.append($0) }
+
+        pointer.mouseDown(with: event(.leftMouseDown, at: NSPoint(x: 224, y: 224), in: panel))
+        XCTAssertEqual(pressTransitions, [true])
+
+        pointer.mouseDragged(with: event(.leftMouseDragged, at: NSPoint(x: 260, y: 240), in: panel))
+        XCTAssertEqual(pressTransitions, [true], "Dragging past threshold must keep luminous press state steady until mouseUp")
+
+        pointer.mouseUp(with: event(.leftMouseUp, at: NSPoint(x: 260, y: 240), in: panel))
+        XCTAssertEqual(pressTransitions, [true, false])
+    }
 }

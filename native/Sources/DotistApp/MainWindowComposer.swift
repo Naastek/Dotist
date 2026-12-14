@@ -19,9 +19,9 @@ extension MainPanelView: NSTextFieldDelegate {
         composerGlassHost.layer?.addSublayer(composerGroupDivider)
 
         composerGroupButton.title = ""
-        composerGroupButton.pressScale = 0.96
-        composerGroupButton.hoverBackground = nil
-        composerGroupButton.pressedBackground = nil
+        composerGroupButton.pressedCornerRadius = 9
+        composerGroupButton.pressScale = DotistButtonFeedback.defaultPressScale
+        composerGroupButton.feedbackStyle = .subtle
         composerGroupButton.onHoverChange = { [weak self] hovering in
             self?.composerGroupLabel.tintColor = hovering ? DotistDesign.ink : DotistDesign.muted
             self?.composerGroupChevron.tintColor = hovering ? DotistDesign.ink : DotistDesign.faint
@@ -47,6 +47,9 @@ extension MainPanelView: NSTextFieldDelegate {
         composerBarView.layer?.addSublayer(composerCueLayer)
 
         composerDueButton.title = ""
+        composerDueButton.pressedCornerRadius = 9
+        composerDueButton.pressScale = DotistButtonFeedback.defaultPressScale
+        composerDueButton.feedbackStyle = .subtle
         composerDueButton.addSubview(composerDueLabel)
         composerDueButton.addSubview(composerCalendarIcon)
         composerDueButton.onAction = { [weak self] in self?.toggleComposerDuePopover() }
