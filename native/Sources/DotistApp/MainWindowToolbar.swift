@@ -47,7 +47,8 @@ extension MainPanelView {
         filterStripClipView.wantsLayer = true
         filterStripClipView.layer?.masksToBounds = true
 
-        filterStripGlass.cornerRadius = 12
+        filterStripGlass.cornerRadius = TaskDateFilterMetrics.rowHeight / 2
+        filterStripGlass.nestedInGlass = true
         filterStripClipView.addSubview(filterStripGlass)
 
         filterStripScroll.drawsBackground = false

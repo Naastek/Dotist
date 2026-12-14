@@ -284,6 +284,7 @@ final class GroupManagerView: FlippedView, NSTextFieldDelegate {
         addInputGlass.interactive = true
         addInputGlass.showsSpecularRim = false
         addInputGlass.clearStyle = false
+        addInputGlass.nestedInGlass = true
         addInputGlass.embeddedContentView = addInputHost
         addInputContainer.addSubview(addInputGlass)
 

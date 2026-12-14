@@ -32,6 +32,9 @@ final class TransientGlassView: NSView {
     var compact: Bool = false { didSet { if compact != oldValue { updateAppearance() } } }
     var clearStyle: Bool = false { didSet { if clearStyle != oldValue { updateAppearance() } } }
     var showsSpecularRim: Bool = false { didSet { if showsSpecularRim != oldValue { updateAppearance() } } }
+    /// Set true for glass pills embedded inside an already-glass panel (e.g. filter strip, composer dock)
+    /// so SDR/Light surfaces maintain a continuous 360° contour instead of blown-out top/bottom specular arcs.
+    var nestedInGlass: Bool = false { didSet { if nestedInGlass != oldValue { updateAppearance() } } }
     var activeGlow: Bool = false { didSet { if activeGlow != oldValue { updateAppearance() } } }
     var solidOverride: Bool? = nil { didSet { if solidOverride != oldValue { updateAppearance() } } }
     var schemeOverride: DotistColorScheme? = nil { didSet { if schemeOverride != oldValue { updateAppearance() } } }
@@ -50,9 +53,12 @@ final class TransientGlassView: NSView {
 
     private let glassView = NSGlassEffectView()
     private let rimView = PhysicalLiquidGlassRimView()
+    private let sdrContourLayer = CAShapeLayer()
+    private let sdrInnerHighlightLayer = CAShapeLayer()
     private let solidLayer = CALayer()
     private let solidTintLayer = CALayer()
     private var workspaceObserver: NSObjectProtocol?
+    private var screenObserver: NSObjectProtocol?
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -66,6 +72,16 @@ final class TransientGlassView: NSView {
 
         addSubview(glassView)
         addSubview(rimView)
+
+        sdrContourLayer.fillColor = NSColor.clear.cgColor
+        sdrContourLayer.lineWidth = 0.5
+        sdrContourLayer.isHidden = true
+        layer?.addSublayer(sdrContourLayer)
+
+        sdrInnerHighlightLayer.fillColor = NSColor.clear.cgColor
+        sdrInnerHighlightLayer.lineWidth = 0.5
+        sdrInnerHighlightLayer.isHidden = true
+        layer?.addSublayer(sdrInnerHighlightLayer)
 
         workspaceObserver = NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification,
@@ -83,6 +99,27 @@ final class TransientGlassView: NSView {
         if let workspaceObserver {
             NSWorkspace.shared.notificationCenter.removeObserver(workspaceObserver)
         }
+        if let screenObserver {
+            NotificationCenter.default.removeObserver(screenObserver)
+        }
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if let screenObserver {
+            NotificationCenter.default.removeObserver(screenObserver)
+            self.screenObserver = nil
+        }
+        if let window {
+            screenObserver = NotificationCenter.default.addObserver(
+                forName: NSWindow.didChangeScreenNotification,
+                object: window,
+                queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated { self?.updateAppearance() }
+            }
+        }
+        updateAppearance()
     }
 
     override func hitTest(_ point: NSPoint) -> NSView? {
@@ -134,6 +171,20 @@ final class TransientGlassView: NSView {
             solidLayer.cornerRadius = clamped
             solidTintLayer.cornerRadius = clamped
             glassView.cornerRadius = clamped
+            if !sdrContourLayer.isHidden {
+                sdrContourLayer.frame = bounds
+                sdrContourLayer.path = DotistContinuousPath.roundedRect(
+                    in: bounds.insetBy(dx: 0.25, dy: 0.25),
+                    cornerRadius: max(0, clamped - 0.25)
+                )
+            }
+            if !sdrInnerHighlightLayer.isHidden {
+                sdrInnerHighlightLayer.frame = bounds
+                sdrInnerHighlightLayer.path = DotistContinuousPath.roundedRect(
+                    in: bounds.insetBy(dx: 0.75, dy: 0.75),
+                    cornerRadius: max(0, clamped - 0.75)
+                )
+            }
             if let content = embeddedContentView {
                 content.frame = glassView.isHidden ? bounds : glassView.bounds
             }
@@ -153,6 +204,8 @@ final class TransientGlassView: NSView {
             if solid {
                 glassView.isHidden = true
                 rimView.isHidden = true
+                sdrContourLayer.isHidden = true
+                sdrInnerHighlightLayer.isHidden = true
                 solidLayer.isHidden = false
                 solidTintLayer.isHidden = false
                 solidLayer.cornerRadius = clamped
@@ -188,14 +241,22 @@ final class TransientGlassView: NSView {
     }
 
     private func applyProductionGlass(scheme: DotistColorScheme, clamped: CGFloat) {
+        let isDark = scheme == .dark
+        let isSDR = DotistDisplayOptics.isSDR(for: window)
         glassView.style = (compact || clearStyle) ? .clear : .regular
         if groupColor == .none {
-            glassView.tintColor = activeGlow
-                ? DotistDesign.accent.withAlphaComponent(scheme == .dark ? 0.08 : 0.045)
-                : nil
+            if activeGlow {
+                glassView.tintColor = DotistDesign.accent.withAlphaComponent(isDark ? 0.08 : (isSDR ? 0.08 : 0.045))
+            } else if nestedInGlass {
+                glassView.tintColor = DotistDisplayOptics.nestedGlassTint(isDark: isDark, isSDR: isSDR)
+            } else if isSDR {
+                glassView.tintColor = DotistDisplayOptics.neutralSDRElevatedTint(isDark: isDark)
+            } else {
+                glassView.tintColor = nil
+            }
         } else {
             let base = DotistTheme.tint(groupColor, scheme)
-            let alphaScale: CGFloat = compact ? GlassTintMaterial.compactTintScale : (activeGlow ? 1.15 : 1.0)
+            let alphaScale: CGFloat = compact ? GlassTintMaterial.compactTintScale : (activeGlow ? 1.15 : (nestedInGlass && isSDR ? 1.15 : 1.0))
             glassView.tintColor = base.withAlphaComponent(min(0.36, base.alphaComponent * alphaScale))
         }
         if #available(macOS 27.0, *) {
@@ -208,9 +269,37 @@ final class TransientGlassView: NSView {
             rimView.configure(
                 cornerRadius: clamped,
                 compact: compact,
-                isDark: scheme == .dark,
-                transitioning: false
+                isDark: isDark,
+                transitioning: false,
+                isSDR: isSDR
             )
+        }
+
+        // Continuous 360° balanced glass contour for nested pills & SDR light surfaces so top/bottom
+        // edges stay cohesive instead of clipping to invisible white while leaving grey side arcs.
+        let showContour = nestedInGlass || (isSDR && !isDark && !showRim)
+        sdrContourLayer.isHidden = !showContour
+        sdrInnerHighlightLayer.isHidden = !(nestedInGlass && !isDark)
+        if showContour && !bounds.isEmpty {
+            sdrContourLayer.frame = bounds
+            sdrContourLayer.path = DotistContinuousPath.roundedRect(
+                in: bounds.insetBy(dx: 0.25, dy: 0.25),
+                cornerRadius: max(0, clamped - 0.25)
+            )
+            if isDark {
+                sdrContourLayer.strokeColor = NSColor.white.withAlphaComponent(isSDR ? 0.16 : 0.11).cgColor
+            } else {
+                let strokeAlpha: CGFloat = nestedInGlass ? (isSDR ? 0.095 : 0.06) : 0.085
+                sdrContourLayer.strokeColor = NSColor(srgbRed: 0.08, green: 0.11, blue: 0.16, alpha: strokeAlpha).cgColor
+            }
+        }
+        if nestedInGlass && !isDark && !bounds.isEmpty {
+            sdrInnerHighlightLayer.frame = bounds
+            sdrInnerHighlightLayer.path = DotistContinuousPath.roundedRect(
+                in: bounds.insetBy(dx: 0.75, dy: 0.75),
+                cornerRadius: max(0, clamped - 0.75)
+            )
+            sdrInnerHighlightLayer.strokeColor = NSColor.white.withAlphaComponent(isSDR ? 0.62 : 0.44).cgColor
         }
     }
 }

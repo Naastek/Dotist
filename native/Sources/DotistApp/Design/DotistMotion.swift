@@ -79,6 +79,8 @@ enum DotistUnitCurve {
 
     static func easeOut(_ t: Double) -> Double { evaluate(t, points: easeOutPoints) }
     static func easeInOut(_ t: Double) -> Double { evaluate(t, points: easeInOutPoints) }
+    /// Critically-damped silky fluid morph curve (cubic-bezier(0.22, 1.0, 0.36, 1.0), zero overshoot).
+    static func liquidFluid(_ t: Double) -> Double { evaluate(t, points: (0.22, 1.0, 0.36, 1.0)) }
 }
 
 /// Centralized Core Animation / NSAnimationContext helper enforcing reduceMotion and no spring overshoot.

@@ -157,6 +157,8 @@ final class NativeFloatingGlassHostView: NSView {
     private var lastMaskInset: CGFloat = -1
     private var lastMaskFeather: CGFloat = -1
     private var lastMaskScale: CGFloat = -1
+    private var screenObserver: NSObjectProtocol?
+    private var screenParamsObserver: NSObjectProtocol?
 
     private var effectiveRadius: CGFloat {
         guard bounds.width > 0, bounds.height > 0 else { return max(0, radius) }
@@ -181,6 +183,10 @@ final class NativeFloatingGlassHostView: NSView {
     }
 
     required init?(coder: NSCoder) { nil }
+    isolated deinit {
+        if let screenObserver { NotificationCenter.default.removeObserver(screenObserver) }
+        if let screenParamsObserver { NotificationCenter.default.removeObserver(screenParamsObserver) }
+    }
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
     override func isAccessibilityElement() -> Bool { false }
 
@@ -192,8 +198,27 @@ final class NativeFloatingGlassHostView: NSView {
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        if let screenObserver { NotificationCenter.default.removeObserver(screenObserver); self.screenObserver = nil }
+        if let screenParamsObserver { NotificationCenter.default.removeObserver(screenParamsObserver); self.screenParamsObserver = nil }
+        if let window {
+            screenObserver = NotificationCenter.default.addObserver(
+                forName: NSWindow.didChangeScreenNotification,
+                object: window,
+                queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated { self?.updateAppearance() }
+            }
+            screenParamsObserver = NotificationCenter.default.addObserver(
+                forName: NSApplication.didChangeScreenParametersNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated { self?.updateAppearance() }
+            }
+        }
         lastMaskScale = -1
         needsLayout = true
+        updateAppearance()
     }
 
     private func syncCornerContainment() {
@@ -249,8 +274,11 @@ final class NativeFloatingGlassHostView: NSView {
 
     func updateAppearance() {
         let scheme: DotistColorScheme = isDark ? .dark : .light
+        let isSDR = DotistDisplayOptics.isSDR(for: window)
         let targetStyle: NSGlassEffectView.Style = material == .clear ? .clear : .regular
-        let materialTint = groupColor == .none ? nil : DotistTheme.tint(groupColor, scheme)
+        let materialTint: NSColor? = groupColor == .none
+            ? (isSDR ? DotistDisplayOptics.neutralSDRElevatedTint(isDark: isDark) : nil)
+            : DotistTheme.tint(groupColor, scheme)
 
         DotistMotion.disableActions {
             syncCornerContainment()
@@ -281,7 +309,8 @@ final class NativeFloatingGlassHostView: NSView {
             cornerRadius: effectiveRadius,
             compact: compact,
             isDark: isDark,
-            transitioning: transitioning
+            transitioning: transitioning,
+            isSDR: isSDR
         )
     }
 }

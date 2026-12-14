@@ -11,6 +11,7 @@ extension MainPanelView: NSTextFieldDelegate {
         composerFocusGlass.cornerRadius = 12
         composerFocusGlass.interactive = true
         composerFocusGlass.showsSpecularRim = false
+        composerFocusGlass.nestedInGlass = true
         composerFocusGlass.alphaValue = 1
         composerFocusGlass.embeddedContentView = composerGlassHost
         composerBarView.addSubview(composerFocusGlass)

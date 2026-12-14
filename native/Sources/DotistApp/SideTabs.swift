@@ -59,6 +59,8 @@ private final class SideTabVerticalTextView: FlippedView {
     var text: String = "" { didSet { if text != oldValue { needsDisplay = true } } }
     var language: String = "en" { didSet { if language != oldValue { needsDisplay = true } } }
     var textColor: NSColor = DotistDesign.ink { didSet { if textColor != oldValue { needsDisplay = true } } }
+    /// Stable resting height from collapsed layout so characters never truncate to "…" mid-morph.
+    var restingHeight: CGFloat = 44 { didSet { if abs(restingHeight - oldValue) > 0.5 { needsDisplay = true } } }
 
     override var isOpaque: Bool { false }
 
@@ -74,7 +76,8 @@ private final class SideTabVerticalTextView: FlippedView {
             ]
             var chars = Array(trimmed).map(String.init)
             let step = SideTabVerticalLayout.cjkCharStep
-            let maxCount = max(1, Int(floor(bounds.height / step)))
+            let layoutH = max(bounds.height, restingHeight)
+            let maxCount = max(1, Int(floor(layoutH / step)))
             if chars.count > maxCount {
                 chars = Array(chars.prefix(max(1, maxCount - 1))) + ["…"]
             }
@@ -123,7 +126,7 @@ enum SideTabGeometry {
     static let spacing: CGFloat = 2
     static let topInset: CGFloat = 40
     static let reorderDuration = 0.16
-    static let expansionDuration = 0.18
+    static let expansionDuration = 0.28
     static let collapseDelay = 0.14
     static let shadowInset: CGFloat = 0
     static var stride: CGFloat { height + spacing }
@@ -132,7 +135,9 @@ enum SideTabGeometry {
 
     static func outerCornerRadius(for width: CGFloat, progress: CGFloat) -> CGFloat {
         let p = min(1, max(0, progress))
-        let target = 14 + 2 * p
+        // Strict concentric true pills in both states:
+        // collapsed (28pt wide -> outer 14 / inner 10 = 20/2) -> expanded (30pt row -> outer 19 / inner 15 = 30/2).
+        let target = 14 + 5 * p
         return min(target, width / 2)
     }
 
@@ -300,7 +305,7 @@ struct SideTabExpansion {
 
     func progress(at time: TimeInterval) -> CGFloat {
         let t = min(1, max(0, (time - started) / SideTabGeometry.expansionDuration))
-        let eased = DotistUnitCurve.easeOut(t)
+        let eased = DotistUnitCurve.liquidFluid(t)
         return origin + (target - origin) * CGFloat(eased)
     }
 
@@ -381,6 +386,7 @@ final class SideTabItemView: FlippedView {
     private var interactive = true
     private var rowName = ""
     private var selected = false
+    private var isPressed = false
 
     init(id: String) {
         self.rowID = id
@@ -398,6 +404,7 @@ final class SideTabItemView: FlippedView {
         dotLayer.cornerCurve = .continuous
         layer?.addSublayer(dotLayer)
 
+        verticalLabelView.wantsLayer = true
         verticalLabelView.isHidden = true
         addSubview(verticalLabelView)
 
@@ -428,6 +435,7 @@ final class SideTabItemView: FlippedView {
     }
 
     override func mouseDown(with event: NSEvent) {
+        isPressed = true
         if interactive && !DotistMotion.shouldReduceMotion && bounds.width > 1 {
             animatePressScale(0.96, duration: 0.08)
         }
@@ -437,6 +445,7 @@ final class SideTabItemView: FlippedView {
     override func mouseDragged(with event: NSEvent) { send(event) }
 
     override func mouseUp(with event: NSEvent) {
+        isPressed = false
         if !DotistMotion.shouldReduceMotion {
             animatePressScale(1.0, duration: 0.14)
         }
@@ -520,6 +529,16 @@ final class SideTabItemView: FlippedView {
         }
 
         let hasVerticalName = selected && showCollapsedLabel && !row.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        // Clean two-stage fluid handoff:
+        // Stage 1 (p: 0.00 -> 0.32): vertical name softly scales down & fades out without ever truncating.
+        // Breath gap (p: 0.32 -> 0.36): zero double-text overlap.
+        // Stage 2 (p: 0.36 -> 1.00): horizontal dot + label glide smoothly into resting position.
+        let vRaw = min(1, max(0, p / 0.32))
+        let vEaseOut = 1 - vRaw * vRaw * (3 - 2 * vRaw)
+        let hRaw = textOpacity <= 0 ? 0 : CGFloat(min(1, max(0, (textOpacity - 0.36) / 0.64)))
+        let hEaseIn = hRaw * hRaw * (3 - 2 * hRaw)
+        let isMorphing = p > 0.001 && p < 0.999
+
         let dotW: CGFloat
         let dotH: CGFloat
         let dotCenterX: CGFloat
@@ -527,13 +546,11 @@ final class SideTabItemView: FlippedView {
         let dotOpacity: Float
 
         if hasVerticalName {
-            // Collapsed selected item shows ONLY its full vertical name centered in the pill (no dot).
-            // During horizontal expansion, fade in the left-aligned 8pt dot beside the horizontal label.
             dotW = 8
             dotH = 8
-            dotCenterX = 12
+            dotCenterX = 12 + 3 * (1 - hEaseIn)
             dotCenterY = size.height / 2
-            dotOpacity = Float(max(0, min(1, (p - 0.25) / 0.75)))
+            dotOpacity = Float(hEaseIn)
         } else {
             dotW = selected ? (6 + 2 * p) : (7.5 + 0.5 * p)
             dotH = selected ? (16 - 8 * p) : (7.5 + 0.5 * p)
@@ -544,9 +561,11 @@ final class SideTabItemView: FlippedView {
             dotOpacity = 1
         }
 
+        let rawDotX = dotCenterX - dotW / 2
+        let rawDotY = dotCenterY - dotH / 2
         let dotRect = CGRect(
-            x: (dotCenterX - dotW / 2).roundedToPixel,
-            y: (dotCenterY - dotH / 2).roundedToPixel,
+            x: isMorphing ? rawDotX : rawDotX.roundedToPixel,
+            y: isMorphing ? rawDotY : rawDotY.roundedToPixel,
             width: dotW,
             height: dotH
         )
@@ -571,28 +590,52 @@ final class SideTabItemView: FlippedView {
             layer?.opacity = Float(row.opacity)
         }
 
-        // Cross-fade collapsed vertical name out during early expansion, and horizontal name in cleanly.
-        let verticalAlpha = hasVerticalName ? max(0, 1 - p * 2.5) : 0
+        let verticalAlpha = hasVerticalName ? vEaseOut : 0
         if verticalAlpha > 0.01 {
             let vPad: CGFloat = 6
+            let stableH = max(24, SideTabVerticalLayout.collapsedHeight(name: row.name, language: language, selected: true) - vPad * 2)
             verticalLabelView.isHidden = false
             verticalLabelView.text = row.name
             verticalLabelView.language = language
             verticalLabelView.textColor = DotistDesign.ink
-            verticalLabelView.frame = CGRect(
+            verticalLabelView.restingHeight = stableH
+            let targetVFrame = CGRect(
                 x: 0,
-                y: vPad,
+                y: (size.height - stableH) / 2,
                 width: size.width,
-                height: max(0, size.height - vPad * 2)
+                height: stableH
             )
-            verticalLabelView.alphaValue = verticalAlpha
+            DotistMotion.disableActions {
+                if verticalLabelView.frame != targetVFrame {
+                    verticalLabelView.frame = targetVFrame
+                }
+                verticalLabelView.alphaValue = verticalAlpha
+                if !isPressed, let vLayer = verticalLabelView.layer {
+                    let s = 0.86 + 0.14 * verticalAlpha
+                    if abs(s - 1.0) > 0.002 {
+                        let cx = targetVFrame.width / 2
+                        let cy = targetVFrame.height / 2
+                        var t = CATransform3DIdentity
+                        t = CATransform3DTranslate(t, cx, cy, 0)
+                        t = CATransform3DScale(t, s, s, 1)
+                        t = CATransform3DTranslate(t, -cx, -cy, 0)
+                        vLayer.transform = t
+                    } else {
+                        vLayer.transform = CATransform3DIdentity
+                    }
+                }
+            }
         } else {
             verticalLabelView.isHidden = true
+            if !isPressed {
+                DotistMotion.disableActions { verticalLabelView.layer?.transform = CATransform3DIdentity }
+            }
         }
 
-        let horizontalAlpha = textOpacity <= 0 ? 0 : CGFloat(max(0, min(1, (textOpacity - 0.18) / 0.82)))
+        let horizontalAlpha = hEaseIn
+        let glideX = 5 * (1 - hEaseIn)
         labelClipView.frame = CGRect(
-            x: 22,
+            x: 22 + glideX,
             y: 0,
             width: max(0, size.width - 30),
             height: size.height
@@ -629,9 +672,11 @@ final class SideTabsCanvasView: FlippedView {
 
     private let railGlassView = NSGlassEffectView()
     private let railFallbackLayer = CAShapeLayer()
+    private let railSDRContourLayer = CAShapeLayer()
     private let railContentHost = FlippedView()
     private let trackLayer = CALayer()
-    private let selectionSliderLayer = CALayer()
+    private let selectionSliderLayer = CAGradientLayer()
+    private let sliderInnerSpecularLayer = CAShapeLayer()
     private var itemViews: [String: SideTabItemView] = [:]
     private var previousFrames: [String: CGRect] = [:]
     private var lastSelectedRowID: String?
@@ -652,6 +697,11 @@ final class SideTabsCanvasView: FlippedView {
         }
         addSubview(railGlassView)
 
+        railSDRContourLayer.fillColor = NSColor.clear.cgColor
+        railSDRContourLayer.lineWidth = 0.5
+        railSDRContourLayer.isHidden = true
+        layer?.addSublayer(railSDRContourLayer)
+
         railContentHost.wantsLayer = true
         railContentHost.layer?.masksToBounds = false
 
@@ -659,10 +709,16 @@ final class SideTabsCanvasView: FlippedView {
         railContentHost.layer?.addSublayer(trackLayer)
 
         selectionSliderLayer.cornerCurve = .continuous
+        selectionSliderLayer.startPoint = CGPoint(x: 0.5, y: 0.0)
+        selectionSliderLayer.endPoint = CGPoint(x: 0.5, y: 1.0)
         selectionSliderLayer.shadowColor = NSColor.black.cgColor
-        selectionSliderLayer.shadowOffset = CGSize(width: 0, height: -1)
-        selectionSliderLayer.shadowRadius = 3.5
+        selectionSliderLayer.shadowOffset = CGSize(width: 0, height: -1.5)
+        selectionSliderLayer.shadowRadius = 4.5
         railContentHost.layer?.addSublayer(selectionSliderLayer)
+
+        sliderInnerSpecularLayer.fillColor = NSColor.clear.cgColor
+        sliderInnerSpecularLayer.lineWidth = 0.5
+        selectionSliderLayer.addSublayer(sliderInnerSpecularLayer)
 
         addSubview(railContentHost)
     }
@@ -697,6 +753,7 @@ final class SideTabsCanvasView: FlippedView {
         contrast: DotistColorContrast,
         color: (String?) -> DotistGroupColor,
         visible: Bool = true,
+        isReordering: Bool = false,
         appearanceOverride: NSAppearance? = nil
     ) {
         if let appearanceOverride { appearance = appearanceOverride }
@@ -704,6 +761,7 @@ final class SideTabsCanvasView: FlippedView {
 
         let resolvedAppearance = appearanceOverride ?? effectiveAppearance
         let isDark = DotistColorScheme.from(resolvedAppearance) == .dark
+        let isSDR = DotistDisplayOptics.isSDR(for: window)
         let useLiveGlass = !reduceTransparency && contrast != .increased && window != nil
         let progress = CGFloat(min(1, max(0, textOpacity)))
         let alpha: Float = (reduceTransparency || contrast == .increased) ? 1.0 : Float(min(100, opacity)) / 100.0
@@ -748,17 +806,24 @@ final class SideTabsCanvasView: FlippedView {
         var fallbackFillCG = NSColor.clear.cgColor
         var fallbackStrokeCG = NSColor.clear.cgColor
         var trackFillCG = NSColor.clear.cgColor
-        var sliderFillCG = NSColor.clear.cgColor
+        var sliderTopCG = NSColor.clear.cgColor
+        var sliderBottomCG = NSColor.clear.cgColor
         var sliderBorderCG = NSColor.clear.cgColor
+        var sliderInnerSpecularCG = NSColor.clear.cgColor
         var sliderShadowOpacity: Float = 0
 
         resolvedAppearance.performAsCurrentDrawingAppearance {
             if useLiveGlass {
-                // Match FloatingSurfaceView & TransientGlassView 1:1 using full PopAgent chromatic tint.
-                glassTintNS = selectedColor == .none ? nil : DotistTheme.tint(selectedColor, isDark ? .dark : .light)
+                // Match FloatingSurfaceView & TransientGlassView 1:1 using full PopAgent chromatic tint,
+                // plus cool-silver SDR headroom tint when neutral on non-HDR light displays.
+                if selectedColor == .none {
+                    glassTintNS = isSDR ? DotistDisplayOptics.neutralSDRElevatedTint(isDark: isDark) : nil
+                } else {
+                    glassTintNS = DotistTheme.tint(selectedColor, isDark ? .dark : .light)
+                }
                 trackFillCG = (isDark
-                    ? NSColor.black.withAlphaComponent(0.16)
-                    : NSColor.black.withAlphaComponent(0.045)).cgColor
+                    ? NSColor.black.withAlphaComponent(0.14)
+                    : NSColor(srgbRed: 0.08, green: 0.11, blue: 0.16, alpha: isSDR ? 0.038 : 0.028)).cgColor
             } else {
                 let base = DotistDesign.paper
                 let tinted = selectedColor == .none ? base : DotistTheme.mix(base, with: DotistTheme.swatch(selectedColor), by: isDark ? 0.14 : 0.08)
@@ -766,19 +831,27 @@ final class SideTabsCanvasView: FlippedView {
                 fallbackStrokeCG = DotistDesign.rule.withAlphaComponent(contrast == .increased ? 0.8 : 0.45).cgColor
             }
 
-            // Match DotistTabBarView (.glassSlider) high-contrast elevated selection pill in both Light and Dark mode.
+            // Luminous translucent Liquid Glass lens slider (top specular sheen + translucent body + crisp refractive edge).
             if isDark {
-                sliderFillCG = NSColor.white.withAlphaComponent(contrast == .increased ? 0.28 : 0.22).cgColor
-                sliderBorderCG = NSColor.white.withAlphaComponent(0.26).cgColor
-                sliderShadowOpacity = 0.22
+                let topA: CGFloat = contrast == .increased ? 0.36 : 0.28
+                let botA: CGFloat = contrast == .increased ? 0.24 : 0.17
+                sliderTopCG = NSColor.white.withAlphaComponent(topA).cgColor
+                sliderBottomCG = NSColor.white.withAlphaComponent(botA).cgColor
+                sliderBorderCG = NSColor.white.withAlphaComponent(0.32).cgColor
+                sliderInnerSpecularCG = NSColor.white.withAlphaComponent(0.14).cgColor
+                sliderShadowOpacity = 0.24
             } else {
-                let baseWhite = NSColor.white
-                let fill = selectedColor == .none
-                    ? baseWhite.withAlphaComponent(0.96)
-                    : DotistTheme.mix(baseWhite, with: DotistTheme.swatch(selectedColor), by: 0.08).withAlphaComponent(0.96)
-                sliderFillCG = fill.cgColor
-                sliderBorderCG = NSColor.black.withAlphaComponent(0.07).cgColor
-                sliderShadowOpacity = 0.12
+                let topBase = selectedColor == .none
+                    ? NSColor.white
+                    : DotistTheme.mix(.white, with: DotistTheme.swatch(selectedColor), by: 0.05)
+                let botBase = selectedColor == .none
+                    ? NSColor(srgbRed: 0.955, green: 0.97, blue: 0.99, alpha: 1)
+                    : DotistTheme.mix(NSColor(srgbRed: 0.955, green: 0.97, blue: 0.99, alpha: 1), with: DotistTheme.swatch(selectedColor), by: 0.09)
+                sliderTopCG = topBase.withAlphaComponent(isSDR ? 0.94 : 0.90).cgColor
+                sliderBottomCG = botBase.withAlphaComponent(isSDR ? 0.86 : 0.76).cgColor
+                sliderBorderCG = NSColor(srgbRed: 0.08, green: 0.11, blue: 0.16, alpha: isSDR ? 0.105 : 0.065).cgColor
+                sliderInnerSpecularCG = NSColor.white.withAlphaComponent(isSDR ? 0.82 : 0.65).cgColor
+                sliderShadowOpacity = isSDR ? 0.14 : 0.10
             }
         }
 
@@ -801,9 +874,22 @@ final class SideTabsCanvasView: FlippedView {
                 if trackLayer.frame != railContentHost.bounds { trackLayer.frame = railContentHost.bounds }
                 if abs(trackLayer.cornerRadius - outerR) > 0.01 { trackLayer.cornerRadius = outerR }
                 trackLayer.backgroundColor = trackFillCG
+
+                let showSDRContour = isSDR && !isDark && railOpacity > 0
+                if railSDRContourLayer.isHidden != !showSDRContour { railSDRContourLayer.isHidden = !showSDRContour }
+                if showSDRContour {
+                    railSDRContourLayer.frame = railRect
+                    railSDRContourLayer.path = DotistContinuousPath.roundedRect(
+                        in: CGRect(origin: .zero, size: railRect.size).insetBy(dx: 0.25, dy: 0.25),
+                        cornerRadius: max(1, outerR - 0.25)
+                    )
+                    railSDRContourLayer.strokeColor = NSColor(srgbRed: 0.08, green: 0.11, blue: 0.16, alpha: 0.09).cgColor
+                    railSDRContourLayer.opacity = railOpacity
+                }
             } else {
                 if railContentHost.frame != railRect { railContentHost.frame = railRect }
                 if !trackLayer.isHidden { trackLayer.isHidden = true }
+                if !railSDRContourLayer.isHidden { railSDRContourLayer.isHidden = true }
             }
 
             let hideFallback = useLiveGlass || railOpacity <= 0
@@ -849,8 +935,10 @@ final class SideTabsCanvasView: FlippedView {
                 height: row.rect.height
             )
 
-            // Animate vertical reorder slides smoothly while keeping expansion frames synchronized to the display link.
-            if let oldFrame = previousFrames[row.id],
+            // Animate vertical reorder slides smoothly ONLY during actual drag reorder;
+            // keep expansion/collapse morph frames locked 1:1 to the 120Hz display link.
+            if isReordering,
+               let oldFrame = previousFrames[row.id],
                abs(oldFrame.width - targetFrame.width) < 0.5,
                abs(oldFrame.height - targetFrame.height) < 0.5,
                abs(oldFrame.minY - targetFrame.minY) > 0.5,
@@ -894,37 +982,45 @@ final class SideTabsCanvasView: FlippedView {
             let sliderOpacity: Float = railOpacity
             let selectionChanged = lastSelectedRowID != nil && lastSelectedRowID != selectedRowID
             let shouldSlide = selectionChanged && !reduceMotion && lastSliderFrame != .zero && window?.isVisible == true
-            let sliderCurve: CALayerCornerCurve = sliderFrame.width <= sliderR * 2 + 0.5 ? .circular : .continuous
 
             let fromPos = selectionSliderLayer.presentation()?.position ?? selectionSliderLayer.position
             let fromBounds = selectionSliderLayer.presentation()?.bounds ?? selectionSliderLayer.bounds
             let fromRadius = selectionSliderLayer.presentation()?.cornerRadius ?? selectionSliderLayer.cornerRadius
-            let fromBg = selectionSliderLayer.presentation()?.backgroundColor ?? selectionSliderLayer.backgroundColor
+            let fromColors = selectionSliderLayer.presentation()?.colors ?? selectionSliderLayer.colors
 
             let frameChanged = abs(lastSliderFrame.minX - sliderFrame.minX) > 0.01
                 || abs(lastSliderFrame.minY - sliderFrame.minY) > 0.01
                 || abs(lastSliderFrame.width - sliderFrame.width) > 0.01
                 || abs(lastSliderFrame.height - sliderFrame.height) > 0.01
 
+            let targetColors: [CGColor] = [sliderTopCG, sliderBottomCG]
             DotistMotion.disableActions {
                 // Only update model geometry when it actually changed so redundant sync calls
                 // (e.g. async Combine sink or mouse-move) never cancel a running slide animation.
                 if frameChanged || selectionSliderLayer.isHidden {
                     selectionSliderLayer.frame = sliderFrame
                 }
-                selectionSliderLayer.cornerCurve = sliderCurve
+                selectionSliderLayer.cornerCurve = .continuous
                 selectionSliderLayer.cornerRadius = sliderR
-                selectionSliderLayer.backgroundColor = sliderFillCG
+                selectionSliderLayer.colors = targetColors
                 selectionSliderLayer.borderColor = sliderBorderCG
                 selectionSliderLayer.borderWidth = 0.5
-                selectionSliderLayer.shadowOpacity = sliderShadowOpacity
+                selectionSliderLayer.shadowOpacity = sliderShadowOpacity * (useLiveGlass ? 1 : alpha)
                 selectionSliderLayer.opacity = sliderOpacity
                 selectionSliderLayer.isHidden = false
+
+                let innerRect = CGRect(origin: .zero, size: sliderFrame.size)
+                sliderInnerSpecularLayer.frame = innerRect
+                sliderInnerSpecularLayer.path = DotistContinuousPath.roundedRect(
+                    in: innerRect.insetBy(dx: 0.75, dy: 0.75),
+                    cornerRadius: max(1, sliderR - 0.75)
+                )
+                sliderInnerSpecularLayer.strokeColor = sliderInnerSpecularCG
             }
 
             if shouldSlide {
                 let group = CAAnimationGroup()
-                group.duration = 0.18
+                group.duration = 0.22
                 group.timingFunction = DotistMotion.snappyEaseOut
 
                 let posAnim = CABasicAnimation(keyPath: "position")
@@ -940,11 +1036,11 @@ final class SideTabsCanvasView: FlippedView {
                 radiusAnim.toValue = sliderR
 
                 var animations: [CAAnimation] = [posAnim, boundsAnim, radiusAnim]
-                if let fromBg {
-                    let bgAnim = CABasicAnimation(keyPath: "backgroundColor")
-                    bgAnim.fromValue = fromBg
-                    bgAnim.toValue = sliderFillCG
-                    animations.append(bgAnim)
+                if let fromColors {
+                    let colorAnim = CABasicAnimation(keyPath: "colors")
+                    colorAnim.fromValue = fromColors
+                    colorAnim.toValue = targetColors
+                    animations.append(colorAnim)
                 }
                 group.animations = animations
                 selectionSliderLayer.add(group, forKey: "sliderSlide")
@@ -1530,7 +1626,10 @@ final class SideTabsController: NSObject {
             entrance: arrivals,
             collapsedHeights: collapsedHeights
         )
-        let bounds = sample.window
+        // Lock the child window frame to the union envelope during active collapsed <-> expanded morphs
+        // so NSGlassEffectView morphs purely on the GPU at 120Hz with 0 WindowServer surface resizes.
+        let isMorphing = !isAllSelected && expansionProgressAfter > 0.001 && expansionProgressAfter < 0.999
+        let bounds = isMorphing ? restingSnapshot.window.union(expandedSnapshot.window) : sample.window
         let frameSizeChanged = window.frame.size != bounds.size
         if window.frame != bounds {
             window.setFrame(bounds, display: false)
@@ -1587,6 +1686,7 @@ final class SideTabsController: NSObject {
             contrast: contrast,
             color: { [model] in model.themeColor(forGroup: $0) },
             visible: railShouldBeVisible,
+            isReordering: dragging && preview != nil,
             appearanceOverride: DotistDesign.appearance(for: model.settings.theme)
         )
         if frameSizeChanged && painted {
@@ -1596,7 +1696,7 @@ final class SideTabsController: NSObject {
             canvasView.layoutSubtreeIfNeeded()
         }
 
-        window.ignoresMouseEvents = !railShouldBeVisible || !painted || taskDragPoint != nil || (press == nil && !bounds.contains(mouse))
+        window.ignoresMouseEvents = !railShouldBeVisible || !painted || taskDragPoint != nil || (press == nil && !sample.window.contains(mouse))
         window.alphaValue = painted ? parent.alphaValue : 0
 
         let overlapsPanel = bounds.maxX > frame.minX

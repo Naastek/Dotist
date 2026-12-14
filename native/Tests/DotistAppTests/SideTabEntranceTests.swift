@@ -287,13 +287,14 @@ final class SideTabEntranceControllerTests: XCTestCase {
                 // an additional mouse-moved event.
                 h.clock.mouseButtons = 0
                 h.sample(10.8)
-                h.sample(11.0)
+                let settledTime = 10.8 + SideTabGeometry.expansionDuration
+                h.sample(settledTime)
                 XCTAssertGreaterThan(h.controller.renderedRows[0].rect.width, innerWidth)
                 let expandedWidth = h.controller.renderedRows[0].rect.width
                 h.clock.mouseButtons = 1
                 h.clock.mouse = CGPoint(x: h.panel.frame.midX, y: h.panel.frame.midY)
                 h.panel.setFrameOrigin(CGPoint(x: h.panel.frame.minX + 1, y: h.panel.frame.minY + 10))
-                h.sample(11.2)
+                h.sample(settledTime + 0.2)
                 XCTAssertEqual(h.controller.renderedRows[0].rect.width, expandedWidth, accuracy: 0.001)
             }
         }

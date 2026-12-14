@@ -64,4 +64,43 @@ final class LiquidGlassOpticsTests: XCTestCase {
         // Deep interior (x = 24) must be fully opaque (1)
         XCTAssertEqual(try XCTUnwrap(rep.colorAt(x: 24, y: midY)).alphaComponent, 1.0, accuracy: 0.01)
     }
+
+    func testSDRLightRimProvidesVisibleOuterMeniscusOnWhiteWithoutInteriorHaze() throws {
+        let size = CGSize(width: 360, height: 616)
+        let hdrCG = try XCTUnwrap(LiquidGlassOpticsRenderer.rimImage(
+            size: size, cornerRadius: 18, form: .expanded, dark: false, scale: 2, sdr: false
+        ))
+        let sdrCG = try XCTUnwrap(LiquidGlassOpticsRenderer.rimImage(
+            size: size, cornerRadius: 18, form: .expanded, dark: false, scale: 2, sdr: true
+        ))
+        let hdrRep = NSBitmapImageRep(cgImage: hdrCG)
+        let sdrRep = NSBitmapImageRep(cgImage: sdrCG)
+
+        // Interior center must remain 100% transparent on SDR too
+        let center = try XCTUnwrap(sdrRep.colorAt(x: sdrRep.pixelsWide / 2, y: sdrRep.pixelsHigh / 2)?.usingColorSpace(.sRGB))
+        XCTAssertEqual(center.alphaComponent, 0, accuracy: 0.002)
+
+        // When composited over pure #FFFFFF white, SDR's top outer lip must stay visibly darker than HDR's white clip
+        func minWhiteCompositeLum(_ rep: NSBitmapImageRep) throws -> CGFloat {
+            let cx = rep.pixelsWide / 2
+            var lowest: CGFloat = 1.0
+            for y in 0...3 {
+                let c = try XCTUnwrap(rep.colorAt(x: cx, y: y)?.usingColorSpace(.sRGB))
+                // NSBitmapImageRep.colorAt returns unpremultiplied channels; composite over pure #FFFFFF white:
+                let a = c.alphaComponent
+                let r = c.redComponent * a + (1 - a)
+                let g = c.greenComponent * a + (1 - a)
+                let b = c.blueComponent * a + (1 - a)
+                let lum = 0.2126 * r + 0.7152 * g + 0.0722 * b
+                lowest = min(lowest, lum)
+            }
+            return lowest
+        }
+
+        let hdrTopOverWhite = try minWhiteCompositeLum(hdrRep)
+        let sdrTopOverWhite = try minWhiteCompositeLum(sdrRep)
+        XCTAssertLessThan(sdrTopOverWhite, hdrTopOverWhite, "SDR Light rim must preserve visible outer meniscus contrast over pure white")
+        XCTAssertNotNil(DotistDisplayOptics.neutralSDRElevatedTint(isDark: false))
+        XCTAssertNil(DotistDisplayOptics.neutralSDRElevatedTint(isDark: true))
+    }
 }

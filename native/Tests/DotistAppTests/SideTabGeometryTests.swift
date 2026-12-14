@@ -27,8 +27,9 @@ final class SideTabGeometryTests: XCTestCase {
 
         let expandedOuter = SideTabGeometry.outerCornerRadius(for: 108, progress: 1)
         let expandedInner = SideTabGeometry.innerCornerRadius(for: expandedOuter)
-        XCTAssertEqual(expandedOuter, 16, accuracy: 0.001)
+        XCTAssertEqual(expandedOuter, 19, accuracy: 0.001)
         XCTAssertEqual(expandedInner, expandedOuter - SideTabGeometry.railPadding, accuracy: 0.001)
+        XCTAssertEqual(expandedInner, SideTabGeometry.height / 2, accuracy: 0.001)
 
         XCTAssertTrue(SideTabVerticalLayout.isCJK("工作"))
         XCTAssertTrue(SideTabVerticalLayout.isCJK("日本語"))
@@ -273,7 +274,7 @@ final class SideTabWindowSynchronizationTests: XCTestCase {
         let mouse = CGPoint(x: row0.midX, y: row0.midY)
         testMouse = mouse
         controller.synchronize(mouse: mouse)
-        for _ in 0..<26 {
+        for _ in 0..<36 {
             try await Task.sleep(for: .milliseconds(10))
             controller.synchronize(mouse: mouse)
         }
@@ -291,7 +292,7 @@ final class SideTabWindowSynchronizationTests: XCTestCase {
         testMouse = outside
         controller.synchronize(mouse: outside)
         XCTAssertGreaterThan(child.frame.width, collapsed.width)
-        for _ in 0..<45 {
+        for _ in 0..<52 {
             try await Task.sleep(for: .milliseconds(10))
             controller.synchronize(mouse: outside)
         }
