@@ -35,7 +35,8 @@ final class SideTabAndTimerWakeupTests: XCTestCase {
         env.reduceMotion = { clock.reduceMotion }
         env.desktopEvents = false
         env.inputMonitors = false
-        let controller = SideTabsController(parent: panel, model: model, state: TaskPanelState(), motion: motion, environment: env)
+        let state = TaskPanelState(groupID: model.visibleGroups.first?.id)
+        let controller = SideTabsController(parent: panel, model: model, state: state, motion: motion, environment: env)
         return (clock, model, panel, motion, panelInput, controller)
     }
 

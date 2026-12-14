@@ -18,10 +18,12 @@ final class SideTabEntranceTests: XCTestCase {
             let sample = try XCTUnwrap(SideTabsSnapshot.render(names: ["Same", "Same"], language: "en",
                 scheme: scheme, inward: false, expanded: false, showLabels: false, opacity: 100, color: { _ in .none }))
             let bitmap = NSBitmapImageRep(cgImage: sample.image)
-            let scale = CGFloat(bitmap.pixelsWide) / (sample.tabs[0].width + SideTabGeometry.railPadding * 2)
+            let innerWidth = SideTabGeometry.collapsedWidth - SideTabGeometry.railPadding * 2
+            let scale = CGFloat(bitmap.pixelsWide) / SideTabGeometry.collapsedWidth
             let colors = try sample.tabs.map { rect in
                 try XCTUnwrap(bitmap.colorAt(x: Int(rect.midX * scale), y: Int(rect.midY * scale))?.usingColorSpace(.deviceRGB))
             }
+            XCTAssertEqual(sample.tabs[0].width, innerWidth)
             XCTAssertGreaterThan(abs(colors[0].redComponent - colors[1].redComponent), 0.08)
         }
     }
@@ -136,7 +138,6 @@ final class SideTabEntranceSamplingTests: XCTestCase {
                 XCTAssertLessThanOrEqual(sample.window.maxX, 1000)
                 for (index, rect) in sample.tabs.enumerated() {
                     XCTAssertTrue(sample.window.insetBy(dx: -0.000001, dy: -0.000001).contains(rect))
-                    XCTAssertEqual(rect.maxY, panel.maxY - SideTabGeometry.topInset - SideTabGeometry.railPadding - CGFloat(index) * SideTabGeometry.stride)
                     XCTAssertEqual(rect.minX - sample.window.minX, SideTabGeometry.railPadding, accuracy: 0.000001)
                     XCTAssertEqual(sample.window.maxX - rect.maxX, SideTabGeometry.railPadding, accuracy: 0.000001)
                     XCTAssertEqual(sample.opacities[index], Double(values[index]))
@@ -213,6 +214,7 @@ final class SideTabEntranceControllerTests: XCTestCase {
                 .deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent(".cache/side-tabs-entrance/fixture-" + UUID().uuidString)
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             model = try AppModel(store: TaskStore(databasePath: directory.appendingPathComponent("tasks.sqlite").path))
+            state.groupID = model.visibleGroups.first?.id
             panel = DotistPanel(contentRect: CGRect(x: inward ? -1000 : 500, y: 100, width: 364, height: 620),
                 styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
             panel.isReleasedWhenClosed = false
@@ -264,28 +266,29 @@ final class SideTabEntranceControllerTests: XCTestCase {
                 h.clock.reduceMotion = reduceMotion
                 h.sample(10)
                 h.sample(10.5)
-                XCTAssertEqual(h.controller.renderedRows[0].rect.width, 16, accuracy: 0.001)
+                let innerWidth = SideTabGeometry.collapsedWidth - SideTabGeometry.railPadding * 2
+                XCTAssertEqual(h.controller.renderedRows[0].rect.width, innerWidth, accuracy: 0.001)
 
                 // Simulate a press elsewhere followed by fast parent frame and
-                // pointer updates, including crossings of the selected ear.
+                // pointer updates, including crossings of the floating rail.
                 h.clock.mouseButtons = 1
                 for step in 0..<20 {
                     let x: CGFloat = inward ? -1000 + CGFloat(step % 3) : 500 + CGFloat(step * 13)
                     let frame = CGRect(x: x, y: 100 + CGFloat(step * 2),
                         width: 364 + CGFloat(step), height: 620 - CGFloat(step))
                     h.clock.mouse = step.isMultiple(of: 2) ? CGPoint(x: x + 200, y: frame.midY) :
-                        CGPoint(x: inward ? max(x - SideTabGeometry.panelGap - SideTabGeometry.collapsedWidth, -996) + 12 : x - SideTabGeometry.panelGap - 10,
-                                y: frame.maxY - SideTabGeometry.topInset - SideTabGeometry.railPadding - SideTabGeometry.height / 2)
+                        CGPoint(x: inward ? max(x - SideTabGeometry.panelGap - SideTabGeometry.collapsedWidth, -996) + 12 : x - SideTabGeometry.panelGap - 12,
+                                y: frame.maxY - SideTabGeometry.topInset - SideTabGeometry.railPadding - SideTabGeometry.collapsedRowHeight / 2)
                     h.panel.setFrame(frame, display: false)
                     h.sample(10.51 + Double(step) * 0.01)
-                    XCTAssertEqual(h.controller.renderedRows[0].rect.width, 16, accuracy: 0.001)
+                    XCTAssertEqual(h.controller.renderedRows[0].rect.width, innerWidth, accuracy: 0.001)
                 }
-                // Releasing over the ear is a genuine hover, without requiring
+                // Releasing over the rail is a genuine hover, without requiring
                 // an additional mouse-moved event.
                 h.clock.mouseButtons = 0
                 h.sample(10.8)
                 h.sample(11.0)
-                XCTAssertGreaterThan(h.controller.renderedRows[0].rect.width, 16)
+                XCTAssertGreaterThan(h.controller.renderedRows[0].rect.width, innerWidth)
                 let expandedWidth = h.controller.renderedRows[0].rect.width
                 h.clock.mouseButtons = 1
                 h.clock.mouse = CGPoint(x: h.panel.frame.midX, y: h.panel.frame.midY)
@@ -357,12 +360,14 @@ final class SideTabEntranceControllerTests: XCTestCase {
         XCTAssertEqual(main.controller.renderedRows[0].rect.width, innerW)
         XCTAssertEqual(group.controller.renderedRows.first { $0.groupID == id }?.rect.width, innerW)
         XCTAssertEqual(group.controller.renderedRows[0].rect.width, innerW)
+        // Default "All" auto-hides at rest until hovered; selecting a group keeps the rail persistently visible.
         main.state.groupID = main.model.visibleGroups.last?.id
         main.sample(10.5)
         XCTAssertEqual(main.controller.renderedRows[0].rect.width, innerW)
         group.state.groupID = nil
         group.sample(10.5)
-        XCTAssertEqual(group.controller.renderedRows[0].rect.width, innerW)
+        group.sample(11.0)
+        XCTAssertTrue(group.controller.renderedRows.allSatisfy { $0.opacity == 0 }, "Switching to All must hide the rail at rest")
     }
 
     func testEntranceWaitsForTheActualPanelExpansionCompletion() throws {
@@ -448,7 +453,8 @@ final class SideTabOriginalAPIRegressionTests: XCTestCase {
         environment.mouseButtons = { 0 }
         environment.desktopEvents = false
         environment.inputMonitors = false
-        let controller = SideTabsController(parent: parent, model: model, state: TaskPanelState(), motion: motion, environment: environment)
+        let state = TaskPanelState(groupID: model.visibleGroups.first?.id)
+        let controller = SideTabsController(parent: parent, model: model, state: state, motion: motion, environment: environment)
         defer { controller.stop(); motion.stop(); parent.close(); motionPanel.close() }
         let child = try XCTUnwrap(parent.childWindows?.first)
         let host = try XCTUnwrap(child.contentView)

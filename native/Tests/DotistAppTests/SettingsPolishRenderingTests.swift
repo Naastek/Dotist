@@ -152,8 +152,8 @@ final class SettingsPolishRenderingTests: XCTestCase {
                 try XCTUnwrap(bitmap.representation(using: .png, properties: [:])).write(to: output.appendingPathComponent("preview-" + label + ".png"))
             }
             let geometry = SideTabGeometry.snapshot(
-                panel: CGRect(x: 34, y: 0, width: 74, height: 164),
-                fullWidths: [84, 84, 84],
+                panel: CGRect(x: 38, y: 0, width: 70, height: 164),
+                fullWidths: [88, 88, 88],
                 progress: 0,
                 inward: false,
                 selectedIndex: 0,
@@ -164,10 +164,10 @@ final class SettingsPolishRenderingTests: XCTestCase {
             // Verify unified floating rail capsule silhouette and 8pt breathing gap to preview panel.
             if (playback.values.max() ?? 0) > 0.25 {
                 let railRect = geometry.window
-                XCTAssertEqual(34 - railRect.maxX, SideTabGeometry.panelGap, accuracy: 6.5)
+                XCTAssertEqual(38 - railRect.maxX, SideTabGeometry.panelGap, accuracy: 6.5)
                 XCTAssertEqual(railRect.width, SideTabGeometry.collapsedWidth, accuracy: 0.001)
                 let y = Int((12 + 164 - railRect.midY) * scale)
-                let painted = (0..<Int(40 * scale)).filter { x in
+                let painted = (0..<Int(46 * scale)).filter { x in
                     guard let color = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB) else { return false }
                     return min(color.redComponent, color.greenComponent, color.blueComponent) < 1 - 1.0 / 255
                 }

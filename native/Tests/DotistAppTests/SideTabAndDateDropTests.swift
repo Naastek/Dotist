@@ -85,15 +85,15 @@ final class SideTabAndDateDropTests: XCTestCase {
         let outwardTabs = SideTabsController(parent: outwardPanel, model: model, state: state, motion: outwardMotion, environment: outwardEnv)
         defer { outwardTabs.stop(); outwardMotion.stop(); outwardPanel.close() }
 
-        // Advance past entrance animation so all tabs are interactive in 10pt resting narrow-edge state.
+        // Advance past entrance animation; when on default "All", rail is auto-hidden until task drag approaches.
         now += 1.0
         outwardTabs.synchronize()
         XCTAssertFalse(outwardTabs.expanded)
         XCTAssertEqual(outwardTabs.renderedRows.count, groups.count + 1)
 
-        // Resting floating rail hit on "life" (index 2):
-        let lifeY = outwardPanel.frame.maxY - SideTabGeometry.topInset - SideTabGeometry.railPadding - 2 * SideTabGeometry.stride - SideTabGeometry.height / 2
-        let restingLifePoint = CGPoint(x: outwardPanel.frame.minX - SideTabGeometry.panelGap - SideTabGeometry.collapsedWidth / 2, y: lifeY)
+        // Resting floating rail hit on "life" (index 2) using actual rendered vertical row center:
+        let lifeRow = outwardTabs.renderedRows[2].rect.offsetBy(dx: outwardTabs.window.frame.minX, dy: outwardTabs.window.frame.minY)
+        let restingLifePoint = CGPoint(x: lifeRow.midX, y: lifeRow.midY)
         let restingHit = outwardTabs.updateTaskDrop(at: restingLifePoint)
         XCTAssertEqual(restingHit, life.id, "Dragging onto resting floating rail must hit life row immediately")
         XCTAssertTrue(outwardTabs.expanded, "Task drag over side rail must expand even with mouse button held")
@@ -101,12 +101,14 @@ final class SideTabAndDateDropTests: XCTestCase {
 
         // Advance on the same animation clock to reach full outward expansion.
         now += SideTabGeometry.expansionDuration
-        let expandedLifePoint = CGPoint(x: outwardPanel.frame.minX - 40, y: lifeY)
+        outwardTabs.synchronize()
+        let expandedLifeRow = outwardTabs.renderedRows[2].rect.offsetBy(dx: outwardTabs.window.frame.minX, dy: outwardTabs.window.frame.minY)
+        let expandedLifePoint = CGPoint(x: expandedLifeRow.midX, y: expandedLifeRow.midY)
         XCTAssertEqual(outwardTabs.updateTaskDrop(at: expandedLifePoint), life.id)
 
         // Dragging onto "全部" (index 0) maps to implicit ungrouped inbox.
-        let allY = outwardPanel.frame.maxY - SideTabGeometry.topInset - SideTabGeometry.railPadding - SideTabGeometry.height / 2
-        let allPoint = CGPoint(x: outwardPanel.frame.minX - 40, y: allY)
+        let expandedAllRow = outwardTabs.renderedRows[0].rect.offsetBy(dx: outwardTabs.window.frame.minX, dy: outwardTabs.window.frame.minY)
+        let allPoint = CGPoint(x: expandedAllRow.midX, y: expandedAllRow.midY)
         XCTAssertEqual(outwardTabs.updateTaskDrop(at: allPoint), DotistGroup.inboxID)
         XCTAssertEqual(outwardTabs.dropTargetID, "all")
 
@@ -136,14 +138,17 @@ final class SideTabAndDateDropTests: XCTestCase {
         inwardTabs.synchronize()
         XCTAssertFalse(inwardTabs.expanded)
 
-        // Hit resting floating rail clamped near left edge (x = 16) at "life" row:
-        let inwardRestingPoint = CGPoint(x: 16, y: lifeY)
+        // Hit resting floating rail clamped near left edge at "life" row:
+        let inwardLifeRow = inwardTabs.renderedRows[2].rect.offsetBy(dx: inwardTabs.window.frame.minX, dy: inwardTabs.window.frame.minY)
+        let inwardRestingPoint = CGPoint(x: inwardLifeRow.midX, y: inwardLifeRow.midY)
         XCTAssertEqual(inwardTabs.updateTaskDrop(at: inwardRestingPoint), life.id)
         XCTAssertTrue(inwardTabs.expanded)
 
-        // Advance to full inward expansion and hit inside expanded width (x = 40):
+        // Advance to full inward expansion and hit inside expanded width at "all" row:
         inwardNow += SideTabGeometry.expansionDuration
-        XCTAssertEqual(inwardTabs.updateTaskDrop(at: CGPoint(x: 40, y: allY)), DotistGroup.inboxID)
+        inwardTabs.synchronize()
+        let inwardAllRow = inwardTabs.renderedRows[0].rect.offsetBy(dx: inwardTabs.window.frame.minX, dy: inwardTabs.window.frame.minY)
+        XCTAssertEqual(inwardTabs.updateTaskDrop(at: CGPoint(x: inwardAllRow.midX, y: inwardAllRow.midY)), DotistGroup.inboxID)
         inwardTabs.endTaskDrop()
         XCTAssertNil(inwardTabs.dropTargetID)
     }

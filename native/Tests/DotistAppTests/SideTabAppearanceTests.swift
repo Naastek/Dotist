@@ -119,7 +119,7 @@ final class SideTabAppearanceTests: XCTestCase {
                     scheme: scheme,
                     inward: false,
                     expanded: expanded,
-                    showLabels: expanded,
+                    showLabels: true,
                     opacity: 100,
                     selectedIndex: 1,
                     color: { id in
@@ -141,6 +141,35 @@ final class SideTabAppearanceTests: XCTestCase {
                     let name = "rail-\(scheme)-\(expanded ? "expanded" : "collapsed").png"
                     try XCTUnwrap(bitmap.representation(using: .png, properties: [:])).write(to: dir.appendingPathComponent(name))
                 }
+            }
+        }
+        // Also verify rotated English full name in collapsed vertical rail.
+        for scheme in [DotistColorScheme.light, .dark] {
+            let enSample = try XCTUnwrap(SideTabsSnapshot.render(
+                names: ["All", "Work", "Life", "Study"],
+                language: "en",
+                scheme: scheme,
+                inward: false,
+                expanded: false,
+                showLabels: true,
+                opacity: 100,
+                selectedIndex: 1,
+                color: { id in
+                    switch id {
+                    case "1": return .teal
+                    case "2": return .blue
+                    case "3": return .pink
+                    default: return .none
+                    }
+                }
+            ))
+            XCTAssertGreaterThan(enSample.tabs[1].height, enSample.tabs[0].height,
+                                 "Selected collapsed row must expand vertically to show the full English name")
+            if let dir = TestArtifacts.optionalDirectory(subdir: "side-rail") {
+                let bitmap = NSBitmapImageRep(cgImage: enSample.image)
+                try XCTUnwrap(bitmap.representation(using: .png, properties: [:])).write(
+                    to: dir.appendingPathComponent("rail-en-\(scheme)-collapsed.png")
+                )
             }
         }
     }

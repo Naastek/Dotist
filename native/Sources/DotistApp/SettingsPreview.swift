@@ -99,7 +99,7 @@ final class SettingsSideTabSampleView: FlippedView {
         panelLayer.cornerRadius = 10
         panelLayer.cornerCurve = .continuous
         panelLayer.borderWidth = 0.5
-        panelLayer.frame = CGRect(x: 34, y: 0, width: 74, height: 164)
+        panelLayer.frame = CGRect(x: 38, y: 0, width: 70, height: 164)
         layer?.addSublayer(panelLayer)
 
         canvasView.frame = CGRect(x: 0, y: 0, width: 108, height: 164)
@@ -125,7 +125,7 @@ final class SettingsSideTabSampleView: FlippedView {
             panelLayer.backgroundColor = DotistDesign.resolve(DotistDesign.surface, in: effectiveAppearance)
             panelLayer.borderColor = DotistDesign.resolve(DotistDesign.rule, in: effectiveAppearance)
         }
-        let panel = CGRect(x: 34, y: 0, width: 74, height: 164)
+        let panel = CGRect(x: 38, y: 0, width: 70, height: 164)
         let sample = SideTabGeometry.snapshot(
             panel: panel,
             fullWidths: [84, 84, 84],

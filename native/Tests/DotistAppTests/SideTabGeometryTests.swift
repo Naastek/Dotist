@@ -15,20 +15,28 @@ final class SideTabGeometryTests: XCTestCase {
     }
 
     func testWidthsFollowTextAndExpansionAndStrictConcentricRadii() {
-        XCTAssertEqual(SideTabGeometry.expandedWidth(textWidth: 10), 84)
-        XCTAssertEqual(SideTabGeometry.expandedWidth(textWidth: 82.2), 127)
-        XCTAssertEqual(SideTabGeometry.width(expanded: false, fullWidth: 127), SideTabGeometry.collapsedWidth)
-        XCTAssertEqual(SideTabGeometry.width(expanded: true, fullWidth: 127), 127)
+        XCTAssertEqual(SideTabGeometry.expandedWidth(textWidth: 10), 88)
+        XCTAssertEqual(SideTabGeometry.expandedWidth(textWidth: 82.2), 129)
+        XCTAssertEqual(SideTabGeometry.width(expanded: false, fullWidth: 129), SideTabGeometry.collapsedWidth)
+        XCTAssertEqual(SideTabGeometry.width(expanded: true, fullWidth: 129), 129)
 
         let collapsedOuter = SideTabGeometry.outerCornerRadius(for: SideTabGeometry.collapsedWidth, progress: 0)
         let collapsedInner = SideTabGeometry.innerCornerRadius(for: collapsedOuter)
-        XCTAssertEqual(collapsedOuter, 12, accuracy: 0.001)
+        XCTAssertEqual(collapsedOuter, 14, accuracy: 0.001)
         XCTAssertEqual(collapsedInner, collapsedOuter - SideTabGeometry.railPadding, accuracy: 0.001)
 
         let expandedOuter = SideTabGeometry.outerCornerRadius(for: 108, progress: 1)
         let expandedInner = SideTabGeometry.innerCornerRadius(for: expandedOuter)
         XCTAssertEqual(expandedOuter, 16, accuracy: 0.001)
         XCTAssertEqual(expandedInner, expandedOuter - SideTabGeometry.railPadding, accuracy: 0.001)
+
+        XCTAssertTrue(SideTabVerticalLayout.isCJK("工作"))
+        XCTAssertTrue(SideTabVerticalLayout.isCJK("日本語"))
+        XCTAssertFalse(SideTabVerticalLayout.isCJK("Work"))
+        XCTAssertFalse(SideTabVerticalLayout.isCJK("Projects 2026"))
+        XCTAssertGreaterThan(SideTabVerticalLayout.collapsedHeight(name: "工作", language: "zh-CN", selected: true), SideTabGeometry.collapsedRowHeight)
+        XCTAssertGreaterThan(SideTabVerticalLayout.collapsedHeight(name: "Work", language: "en", selected: true), SideTabGeometry.collapsedRowHeight)
+        XCTAssertEqual(SideTabVerticalLayout.collapsedHeight(name: "工作", language: "zh-CN", selected: false), SideTabGeometry.collapsedRowHeight)
     }
 
     func testFloatingRailMaintainsEightPointBreathingGapFromPanelGlassEdge() {
@@ -160,9 +168,14 @@ final class SideTabGeometryTests: XCTestCase {
                 }
                 let narrowPixels = NSBitmapImageRep(cgImage: collapsed.image)
                 let narrowPaper = NSBitmapImageRep(cgImage: collapsedBackground.image)
-                let narrowText = differingPixels(narrowPixels, narrowPaper,
-                    in: CGRect(x: 0, y: 0, width: narrowPixels.pixelsWide, height: narrowPixels.pixelsHigh))
-                XCTAssertEqual(narrowText, 0, "Collapsed rail must contain no text")
+                let selectedPxRect = CGRect(
+                    x: collapsed.tabs[0].minX * (CGFloat(narrowPixels.pixelsWide) / SideTabGeometry.collapsedWidth),
+                    y: collapsed.tabs[0].minY * (CGFloat(narrowPixels.pixelsWide) / SideTabGeometry.collapsedWidth),
+                    width: collapsed.tabs[0].width * (CGFloat(narrowPixels.pixelsWide) / SideTabGeometry.collapsedWidth),
+                    height: collapsed.tabs[0].height * (CGFloat(narrowPixels.pixelsWide) / SideTabGeometry.collapsedWidth)
+                )
+                XCTAssertGreaterThan(differingPixels(narrowPixels, narrowPaper, in: selectedPxRect), 8,
+                                     "Collapsed selected row must render its full vertical group name")
             }
         }
     }
@@ -207,7 +220,8 @@ final class SideTabWindowSynchronizationTests: XCTestCase {
         environment.reduceMotion = { true }
         environment.desktopEvents = false
         environment.mouse = { CGPoint(x: -10_000, y: -10_000) }
-        let controller = SideTabsController(parent: parent, model: model, state: TaskPanelState(), motion: motion, environment: environment)
+        let state = TaskPanelState(groupID: model.visibleGroups.first?.id)
+        let controller = SideTabsController(parent: parent, model: model, state: state, motion: motion, environment: environment)
         defer { controller.stop() }
         let child = try XCTUnwrap(parent.childWindows?.first { $0.identifier?.rawValue == "dotist.side-tabs" })
         let content = try XCTUnwrap(child.contentView)
@@ -239,18 +253,25 @@ final class SideTabWindowSynchronizationTests: XCTestCase {
         parent.isReleasedWhenClosed = false
         defer { parent.close() }
         let motion = PanelMotion(model: model, panel: parent, size: parent.frame.size, title: { "test" })
-        let controller = SideTabsController(parent: parent, model: model, state: TaskPanelState(), motion: motion)
+        let state = TaskPanelState(groupID: model.visibleGroups.first?.id)
+        var testMouse = CGPoint(x: parent.frame.maxX - 20, y: parent.frame.minY + 20)
+        var env = SideTabsController.Environment()
+        env.mouse = { testMouse }
+        env.mouseButtons = { 0 }
+        env.inputMonitors = false
+        let controller = SideTabsController(parent: parent, model: model, state: state, motion: motion, environment: env)
         defer { controller.stop() }
         parent.orderFront(nil)
         let child = try XCTUnwrap(parent.childWindows?.first { $0.identifier?.rawValue == "dotist.side-tabs" })
         let content = try XCTUnwrap(child.contentView)
-        controller.synchronize(mouse: CGPoint(x: parent.frame.maxX - 20, y: parent.frame.minY + 20))
+        controller.synchronize(mouse: testMouse)
         try await Task.sleep(for: .milliseconds(500))
-        controller.synchronize(mouse: CGPoint(x: parent.frame.maxX - 20, y: parent.frame.minY + 20))
+        controller.synchronize(mouse: testMouse)
         let collapsed = child.frame
         XCTAssertEqual(collapsed.width, SideTabGeometry.collapsedWidth, accuracy: 0.5)
         let row0 = controller.renderedRows[0].rect.offsetBy(dx: child.frame.minX, dy: child.frame.minY)
         let mouse = CGPoint(x: row0.midX, y: row0.midY)
+        testMouse = mouse
         controller.synchronize(mouse: mouse)
         for _ in 0..<26 {
             try await Task.sleep(for: .milliseconds(10))
@@ -267,6 +288,7 @@ final class SideTabWindowSynchronizationTests: XCTestCase {
 
         // Leaving keeps expanded width through collapseDelay, then retracts cleanly to collapsedWidth.
         let outside = CGPoint(x: parent.frame.midX, y: parent.frame.midY)
+        testMouse = outside
         controller.synchronize(mouse: outside)
         XCTAssertGreaterThan(child.frame.width, collapsed.width)
         for _ in 0..<45 {
@@ -275,6 +297,25 @@ final class SideTabWindowSynchronizationTests: XCTestCase {
         }
         content.layoutSubtreeIfNeeded()
         XCTAssertEqual(child.frame, collapsed)
+
+        // Switching to default "All" auto-hides the rail at rest until hovered near the left edge.
+        state.groupID = nil
+        testMouse = outside
+        controller.synchronize(mouse: outside)
+        for _ in 0..<30 {
+            try await Task.sleep(for: .milliseconds(15))
+            controller.synchronize(mouse: outside)
+        }
+        XCTAssertTrue(controller.renderedRows.allSatisfy { $0.opacity == 0 }, "Default All view must auto-hide the rail at rest")
+        let leftEdgeHover = CGPoint(x: parent.frame.minX - 6, y: parent.frame.maxY - 60)
+        testMouse = leftEdgeHover
+        controller.synchronize(mouse: leftEdgeHover)
+        for _ in 0..<30 {
+            try await Task.sleep(for: .milliseconds(15))
+            controller.synchronize(mouse: leftEdgeHover)
+        }
+        XCTAssertTrue(controller.expanded, "Hovering the left edge on All must reveal the rail expanded")
+        XCTAssertTrue(controller.renderedRows.allSatisfy { $0.opacity > 0.9 })
     }
 
     func testNativeTabMouseCaptureReordersWithoutSelectingOrMovingPanel() async throws {
@@ -283,7 +324,7 @@ final class SideTabWindowSynchronizationTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: directory) }
         let store = try TaskStore(databasePath: directory.appendingPathComponent("tasks.sqlite").path)
         let model = try AppModel(store: store)
-        let state = TaskPanelState()
+        let state = TaskPanelState(groupID: model.visibleGroups.first?.id)
         guard let area = NSScreen.main?.visibleFrame else {
             throw XCTSkip("Native mouse capture requires a WindowServer display")
         }
@@ -349,7 +390,8 @@ final class SideTabWindowSynchronizationTests: XCTestCase {
         parent.isReleasedWhenClosed = false
         defer { parent.close() }
         let motion = PanelMotion(model: model, panel: parent, size: parent.frame.size, title: { "test" })
-        let controller = SideTabsController(parent: parent, model: model, state: TaskPanelState(), motion: motion)
+        let state = TaskPanelState(groupID: model.visibleGroups.first?.id)
+        let controller = SideTabsController(parent: parent, model: model, state: state, motion: motion)
         defer { controller.stop() }
         let child = try XCTUnwrap(parent.childWindows?.first { $0.identifier?.rawValue == "dotist.side-tabs" })
         XCTAssertEqual(parent.childWindows?.filter { $0.identifier?.rawValue == "dotist.side-tabs" }.count, 1)
@@ -358,17 +400,22 @@ final class SideTabWindowSynchronizationTests: XCTestCase {
         XCTAssertEqual(child.backgroundColor, .clear)
 
         var placement = SideTabPlacement()
+        let items = [model.text("全部")] + model.visibleGroups.map { model.text($0.name) }
+        let selectedIdx = 1
+        let collapsedHeights = items.enumerated().map { idx, name in
+            SideTabVerticalLayout.collapsedHeight(name: name, language: model.language, selected: idx == selectedIdx)
+        }
         func assertAttached(file: StaticString = #filePath, line: UInt = #line) {
             let frame = parent.frame
             let visibleMinX = (parent.screen ?? NSScreen.main)?.visibleFrame.minX ?? frame.minX
-            let maxWidth = ([model.text("全部")] + model.visibleGroups.map { model.text($0.name) })
-                .map { SideTabGeometry.expandedWidth(name: $0, language: model.language) }.max() ?? SideTabGeometry.collapsedWidth
+            let maxWidth = items.map { SideTabGeometry.expandedWidth(name: $0, language: model.language) }.max() ?? SideTabGeometry.collapsedWidth
             placement.update(availableSpace: frame.minX - visibleMinX, expandedWidth: maxWidth)
             let inward = placement.inward
             XCTAssertEqual(child.frame, SideTabGeometry.snapshot(panel: frame,
-                fullWidths: Array(repeating: maxWidth, count: model.visibleGroups.count + 1),
-                progress: 0, inward: inward, visibleMinX: visibleMinX, selectedIndex: 0,
-                entrance: Array(repeating: 0, count: model.visibleGroups.count + 1)).window, file: file, line: line)
+                fullWidths: Array(repeating: maxWidth, count: items.count),
+                progress: 0, inward: inward, visibleMinX: visibleMinX, selectedIndex: selectedIdx,
+                entrance: Array(repeating: 0, count: items.count),
+                collapsedHeights: collapsedHeights).window, file: file, line: line)
         }
         assertAttached()
         for frame in [CGRect(x: 700, y: 170, width: 364, height: 620),
