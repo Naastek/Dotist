@@ -25,6 +25,54 @@ final class MenuBarTests: XCTestCase {
         XCTAssertEqual(MenuBarImage.todayCount(tasks: tasks, groupID: nil, now: calendar.date(byAdding: .day, value: 1, to: date)!, calendar: calendar), 4)
     }
 
+    func testCountFollowsSelectedFilterGroupAndFirstWeekday() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("menubar-filter-count-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = try TaskStore(databasePath: directory.appendingPathComponent("tasks.sqlite").path)
+        let defaults = try store.settings()
+        XCTAssertEqual(defaults.trayMode, "icon")
+        XCTAssertEqual(defaults.trayFilter, "today")
+
+        let overdue = try store.addTask(title: "overdue", dueDate: "2026-11-01")
+        _ = try store.addTask(title: "child-today", parentId: overdue.id, dueDate: "2026-11-02")
+        _ = try store.addTask(title: "tomorrow", dueDate: "2026-11-03")
+        _ = try store.addTask(title: "next-week", dueDate: "2026-11-09")
+        _ = try store.addTask(title: "undated")
+        let work = try store.addGroup(name: "Work")
+        let workParent = try store.addTask(title: "work-parent", category: work.id, dueDate: "2026-11-02")
+        _ = try store.addTask(title: "work-child-undated", parentId: workParent.id)
+        let done = try store.addTask(title: "done", dueDate: "2026-11-02")
+        _ = try store.patchTask(id: done.id, completed: true)
+
+        let tasks = try store.snapshot().tasks
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(secondsFromGMT: 0)!
+        calendar.firstWeekday = 2 // Monday
+        // 2026-11-02 is Monday
+        let date = calendar.date(from: DateComponents(year: 2026, month: 11, day: 2, hour: 12))!
+
+        // today: overdue + child-today + work-parent = 3
+        XCTAssertEqual(MenuBarImage.count(tasks: tasks, filter: "today", groupID: nil, now: date, calendar: calendar), 3)
+        // all: top-level open tasks only (overdue, tomorrow, next-week, undated, workParent) = 5
+        XCTAssertEqual(MenuBarImage.count(tasks: tasks, filter: "all", groupID: nil, now: date, calendar: calendar), 5)
+        XCTAssertEqual(MenuBarImage.count(tasks: tasks, filter: "all", groupID: work.id, now: date, calendar: calendar), 1)
+        XCTAssertEqual(MenuBarImage.count(tasks: tasks, filter: "tomorrow", groupID: nil, now: date, calendar: calendar), 1)
+        // week (Mon Nov 2..Sun Nov 8): child-today, tomorrow, work-parent = 3
+        XCTAssertEqual(MenuBarImage.count(tasks: tasks, filter: "week", groupID: nil, now: date, calendar: calendar), 3)
+        // nextweek (Mon Nov 9..Sun Nov 15): next-week = 1
+        XCTAssertEqual(MenuBarImage.count(tasks: tasks, filter: "nextweek", groupID: nil, now: date, calendar: calendar), 1)
+        // next7 (Nov 2..Nov 8): child-today, tomorrow, work-parent = 3
+        XCTAssertEqual(MenuBarImage.count(tasks: tasks, filter: "next7", groupID: nil, now: date, calendar: calendar), 3)
+        XCTAssertEqual(MenuBarImage.count(tasks: tasks, filter: "overdue", groupID: nil, now: date, calendar: calendar), 1)
+        // undated: undated + work-child-undated = 2
+        XCTAssertEqual(MenuBarImage.count(tasks: tasks, filter: "undated", groupID: nil, now: date, calendar: calendar), 2)
+        XCTAssertEqual(MenuBarImage.count(tasks: tasks, filter: "done", groupID: nil, now: date, calendar: calendar), 1)
+
+        // Verify system firstWeekday (Sunday = 1) includes Sunday 2026-11-01 in "week"
+        calendar.firstWeekday = 1
+        XCTAssertEqual(MenuBarImage.count(tasks: tasks, filter: "week", groupID: nil, now: date, calendar: calendar), 4)
+    }
+
     private var artifacts: URL? {
         TestArtifacts.optionalDirectory(env: "DOTIST_MENUBAR_ARTIFACTS", subdir: "menubar")
     }
@@ -187,7 +235,8 @@ final class MenuBarTests: XCTestCase {
         XCTAssertEqual(button.image?.size, MenuBarImage.size(count: 1))
         XCTAssertEqual(button.accessibilityLabel(), expected(1))
         _ = try store.addTask(title: "tomorrow", dueDate: "2026-11-03")
-        let snapshotArrived = expectation(for: NSPredicate { _, _ in model.tasks.count == 2 }, evaluatedWith: nil)
+        _ = try store.addTask(title: "undated")
+        let snapshotArrived = expectation(for: NSPredicate { _, _ in model.tasks.count == 3 }, evaluatedWith: nil)
         await fulfillment(of: [snapshotArrived], timeout: 3)
         XCTAssertEqual(button.toolTip, expected(1))
         now = calendar.date(byAdding: .day, value: 1, to: now)!
@@ -195,6 +244,16 @@ final class MenuBarTests: XCTestCase {
         await waitForCount(2)
         XCTAssertEqual(button.accessibilityLabel(), expected(2))
         XCTAssertEqual(button.title, "")
+
+        // Switching trayFilter to "all" updates both count and tooltip to reflect all open top-level tasks.
+        var allPatch = DotistSettingsPatch()
+        allPatch.trayFilter = "all"
+        model.updateSettings(allPatch)
+        let expectedAll = model.text("共有 {n} 件未完成任务").replacingOccurrences(of: "{n}", with: "3")
+        let allUpdated = expectation(for: NSPredicate { _, _ in controller.item?.button?.toolTip == expectedAll }, evaluatedWith: nil)
+        await fulfillment(of: [allUpdated], timeout: 3)
+        XCTAssertEqual(button.accessibilityLabel(), expectedAll)
+        XCTAssertEqual(button.image?.size, MenuBarImage.size(count: 3))
     }
 
     func testStatusItemLifecycleModesGroupsAndFullAccessibilityCount() async throws {
@@ -307,5 +366,79 @@ final class MenuBarTests: XCTestCase {
             XCTAssertFalse(try store.settings().showDock)
         }
         XCTAssertFalse(window.isVisible, "Never order the test window onto the desktop")
+    }
+
+    func testMenubarSettingsConditionallyShowScopeGroupAndRotateRows() async throws {
+        _ = NSApplication.shared
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("menubar-settings-rows-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = try TaskStore(databasePath: directory.appendingPathComponent("tasks.sqlite").path)
+        var patch = DotistSettingsPatch()
+        patch.language = "zh-CN"
+        patch.trayMode = "icon"
+        _ = try store.updateSettings(patch)
+        let model = try AppModel(store: store)
+        let host = SettingsWindowView(
+            model: model,
+            updater: NativeUpdater(model: model),
+            beginShortcutCapture: {},
+            endShortcutCapture: { _, _ in },
+            resetWindowSize: {},
+            initialModule: .menubar
+        )
+        host.frame = NSRect(x: 0, y: 0, width: 800, height: 540)
+        let window = NSWindow(contentRect: host.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        defer { window.close() }
+
+        func rowIDs() -> Set<String> {
+            func collect(_ view: NSView) -> [String] {
+                let id = view.accessibilityIdentifier()
+                let own = id.hasPrefix("settings-row-menubar.") ? [id] : []
+                return own + view.subviews.flatMap(collect)
+            }
+            return Set(collect(host))
+        }
+
+        func setMode(_ mode: String) async {
+            let ok = await withCheckedContinuation { continuation in
+                var next = DotistSettingsPatch()
+                next.trayMode = mode
+                model.updateSettings(next) { continuation.resume(returning: $0) }
+            }
+            XCTAssertTrue(ok)
+            try? await Task.sleep(for: .milliseconds(80))
+            host.syncIfNeeded()
+            host.layoutSubtreeIfNeeded()
+        }
+
+        host.layoutSubtreeIfNeeded()
+        XCTAssertEqual(rowIDs(), [
+            "settings-row-menubar.显示内容",
+            "settings-row-menubar.左键点击",
+            "settings-row-menubar.右键点击",
+        ])
+
+        for mode in ["count", "next", "next_date"] {
+            await setMode(mode)
+            XCTAssertEqual(rowIDs(), [
+                "settings-row-menubar.显示内容",
+                "settings-row-menubar.统计范围",
+                "settings-row-menubar.分组",
+                "settings-row-menubar.左键点击",
+                "settings-row-menubar.右键点击",
+            ], "Mode \(mode) should show scope and group, and hide rotate interval")
+        }
+
+        await setMode("rotate")
+        XCTAssertEqual(rowIDs(), [
+            "settings-row-menubar.显示内容",
+            "settings-row-menubar.统计范围",
+            "settings-row-menubar.分组",
+            "settings-row-menubar.轮播间隔",
+            "settings-row-menubar.左键点击",
+            "settings-row-menubar.右键点击",
+        ])
     }
 }

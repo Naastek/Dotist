@@ -44,8 +44,10 @@ final class MenuBarController: NSObject {
         }
         let countMode = model.settings.trayMode == "count"
         let group = selectedGroup()
-        let count = countMode ? MenuBarImage.todayCount(tasks: model.tasks, groupID: group == "all" ? nil : group, now: now()) : nil
-        let description = count.map(model.todayCountLabel) ?? "Dotist"
+        let groupID = group == "all" ? nil : group
+        let filter = model.settings.trayFilter
+        let count = countMode ? MenuBarImage.count(tasks: model.tasks, filter: filter, groupID: groupID, now: now()) : nil
+        let description = count.map { countDescription($0, filter: filter) } ?? "Dotist"
         item?.button?.image = MenuBarImage.make(count: count, accessibilityDescription: description)
         item?.button?.imagePosition = .imageLeading
         item?.button?.toolTip = description
@@ -123,33 +125,42 @@ final class MenuBarController: NSObject {
         return group == "all" || model.visibleGroups.contains(where: { $0.id == group }) ? group : "all"
     }
 
+    private func countDescription(_ count: Int, filter: String) -> String {
+        switch filter {
+        case "today":
+            return model.todayCountLabel(count)
+        case "all":
+            return model.text("共有 {n} 件未完成任务").replacingOccurrences(of: "{n}", with: "\(count)")
+        case "tomorrow":
+            return model.text("明天有 {n} 件未完成任务").replacingOccurrences(of: "{n}", with: "\(count)")
+        case "week":
+            return model.text("本周有 {n} 件未完成任务").replacingOccurrences(of: "{n}", with: "\(count)")
+        case "nextweek":
+            return model.text("下周有 {n} 件未完成任务").replacingOccurrences(of: "{n}", with: "\(count)")
+        case "next7":
+            return model.text("未来 7 天有 {n} 件未完成任务").replacingOccurrences(of: "{n}", with: "\(count)")
+        case "overdue":
+            return model.text("有 {n} 件已逾期任务").replacingOccurrences(of: "{n}", with: "\(count)")
+        case "undated":
+            return model.text("有 {n} 件无日期任务").replacingOccurrences(of: "{n}", with: "\(count)")
+        case "done":
+            return model.text("有 {n} 件已完成任务").replacingOccurrences(of: "{n}", with: "\(count)")
+        default:
+            return model.todayCountLabel(count)
+        }
+    }
+
     private func statusTitles() -> [String] {
         let prefs = model.settings
         guard ["next", "next_date", "rotate"].contains(prefs.trayMode) else { return [] }
         let selectedGroup = selectedGroup()
         let date = now()
-        let today = date.dotistDay
-        let calendar = Calendar.current
-        let start = calendar.startOfDay(for: date)
-        let weekday = calendar.component(.weekday, from: start)
-        let monday = calendar.date(byAdding: .day, value: -((weekday + 5) % 7), to: start)!
-        let values = prefs.trayFilter == "today"
-            ? model.todayTaskSections(groupID: selectedGroup == "all" ? nil : selectedGroup, now: date).openMatches
-            : model.tasks.filter { task in
-            guard selectedGroup == "all" || selectedGroup == task.category else { return false }
-            let due = task.dueDate
-            switch prefs.trayFilter {
-            case "all": return !task.completed && task.parentId == nil
-            case "overdue": return !task.completed && due.map { $0 < today } == true
-            case "undated": return !task.completed && due == nil && task.parentId == nil
-            case "done": return task.completed
-            case "tomorrow": return !task.completed && due == calendar.date(byAdding: .day, value: 1, to: start)?.dotistDay
-            case "week": return !task.completed && due.map { $0 >= monday.dotistDay && $0 <= calendar.date(byAdding: .day, value: 6, to: monday)!.dotistDay } == true
-            case "nextweek": return !task.completed && due.map { $0 >= calendar.date(byAdding: .day, value: 7, to: monday)!.dotistDay && $0 <= calendar.date(byAdding: .day, value: 13, to: monday)!.dotistDay } == true
-            case "next7": return !task.completed && due.map { $0 >= today && $0 <= calendar.date(byAdding: .day, value: 6, to: start)!.dotistDay } == true
-            default: return false
-            }
-        }
+        let values = MenuBarImage.matchingTasks(
+            tasks: model.tasks,
+            filter: prefs.trayFilter,
+            groupID: selectedGroup == "all" ? nil : selectedGroup,
+            now: date
+        )
         let list = values.sorted { a, b in
             if prefs.trayFilter == "done" { return a.updatedAt > b.updatedAt }
             if a.dueDate != b.dueDate { return (a.dueDate ?? "9999-99-99") < (b.dueDate ?? "9999-99-99") }
@@ -183,8 +194,38 @@ enum MenuBarImage {
         return NSSize(width: 19 + ceil(width) + 1, height: iconSize.height)
     }
 
+    static func matchingTasks(
+        tasks: [DotistTask],
+        filter: String,
+        groupID: String?,
+        now: Date = Date(),
+        calendar: Calendar = .current
+    ) -> [DotistTask] {
+        let filtering = TaskFiltering(tasks, now: now, calendar: calendar)
+        switch filter {
+        case "today":
+            return filtering.todaySections(groupID: groupID).openMatches
+        case "all":
+            return filtering.filter(scope: "all", groupID: groupID).matches.filter { $0.parentId == nil }
+        case "tomorrow", "week", "nextweek", "next7", "overdue", "undated", "done":
+            return filtering.filter(scope: filter, groupID: groupID).matches
+        default:
+            return filtering.todaySections(groupID: groupID).openMatches
+        }
+    }
+
+    static func count(
+        tasks: [DotistTask],
+        filter: String,
+        groupID: String?,
+        now: Date = Date(),
+        calendar: Calendar = .current
+    ) -> Int {
+        matchingTasks(tasks: tasks, filter: filter, groupID: groupID, now: now, calendar: calendar).count
+    }
+
     static func todayCount(tasks: [DotistTask], groupID: String?, now: Date = Date(), calendar: Calendar = .current) -> Int {
-        TaskFiltering(tasks, now: now, calendar: calendar).todaySections(groupID: groupID).openCount
+        count(tasks: tasks, filter: "today", groupID: groupID, now: now, calendar: calendar)
     }
 
     static func make(count: Int?, accessibilityDescription: String) -> NSImage {

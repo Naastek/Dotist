@@ -29,7 +29,7 @@ final class SettingsStore: @unchecked Sendable {
         idleOpacity: 55,
         idleDelaySecs: 5,
         idleFadeSecs: 2,
-        trayFilter: "all",
+        trayFilter: "today",
         trayGroup: "all",
         groupColors: "none",
         filters: SettingsStore.filterIDs,

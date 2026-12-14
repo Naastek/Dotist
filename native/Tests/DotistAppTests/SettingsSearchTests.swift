@@ -55,4 +55,12 @@ final class SettingsSearchTests: XCTestCase {
             XCTAssertTrue(SettingsSearchIndex.matches(query).contains { $0.target == "toolbar.颜色" }, query)
         }
     }
+    func testMenubarCountAndScopeKeywordsAreDiscoverable() {
+        for query in ["待办数量", "菜单栏 数字", "Menu bar count"] {
+            XCTAssertTrue(SettingsSearchIndex.matches(query).contains { $0.target == "menubar.显示内容" }, query)
+        }
+        for query in ["统计范围", "Menu bar Scope", "日期透视"] {
+            XCTAssertTrue(SettingsSearchIndex.matches(query).contains { $0.target == "menubar.统计范围" }, query)
+        }
+    }
 }

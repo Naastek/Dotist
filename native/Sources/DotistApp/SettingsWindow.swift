@@ -51,6 +51,7 @@ final class SettingsWindowView: FlippedView {
     private var pendingSyncAfterSliderDrag = false
     private var needsSyncWhenVisible = false
     private var pendingSyncScheduled = false
+    private var lastMenubarTrayMode: String?
 
     init(
         model: AppModel,
@@ -68,6 +69,7 @@ final class SettingsWindowView: FlippedView {
         self.changeShortcutScope = changeShortcutScope
         self.resetWindowSize = resetWindowSize
         self.activeModule = initialModule
+        self.lastMenubarTrayMode = model.settings.trayMode
         self.searchRow = SearchRowView(
             placeholder: model.text("搜索"),
             language: model.language,
@@ -173,7 +175,7 @@ final class SettingsWindowView: FlippedView {
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in
                 guard let self else { return }
-                if !self.query.isEmpty || self.activeModule == .appearance { self.scheduleSyncAll() }
+                if !self.query.isEmpty || self.activeModule == .appearance || self.activeModule == .menubar { self.scheduleSyncAll() }
             }
             .store(in: &cancellables)
 
@@ -240,6 +242,7 @@ final class SettingsWindowView: FlippedView {
     func selectModule(_ module: SettingsModule) {
         searchFeedback.cancel()
         activeModule = module
+        lastMenubarTrayMode = model.settings.trayMode
         rebuildSidebarList()
         rebuildDetail(preserveScroll: false)
     }
@@ -790,38 +793,69 @@ final class SettingsWindowView: FlippedView {
     }
 
     private func buildMenubarSections(width: CGFloat) -> [NSView] {
+        let mode = model.settings.trayMode
+        let showScopeAndGroup = mode != "icon"
+        let showRotateInterval = mode == "rotate"
+
         let modeMenu = makePopupMenu(
             label: "显示内容",
-            value: model.settings.trayMode,
+            value: mode,
             options: [
                 ("icon", model.text("仅图标")),
-                ("count", model.text("今日未完成（含逾期）")),
+                ("count", model.text("待办数量")),
                 ("next", model.text("下一个任务")),
                 ("next_date", model.text("下一个任务与日期")),
                 ("rotate", model.text("轮播：数字与最近的任务")),
             ]
         ) { [weak self] value in self?.update { $0.trayMode = value } }
 
-        var displayRows: [NSView] = [makeRow("显示内容", controls: [modeMenu])]
-        if ["next", "next_date", "rotate"].contains(model.settings.trayMode) {
+        var displayRows: [NSView] = [makeRow("显示内容", controls: [modeMenu], last: !showScopeAndGroup)]
+        if showScopeAndGroup {
+            var scopeOptions: [(String, String)] = [
+                ("today", model.text("今天（含逾期）")),
+                ("all", model.text("全部")),
+                ("tomorrow", model.text("明天")),
+                ("week", model.text("本周")),
+                ("nextweek", model.text("下周")),
+                ("next7", model.text("未来 7 天")),
+                ("overdue", model.text("已逾期")),
+                ("undated", model.text("无日期")),
+            ]
+            if model.settings.trayFilter == "done" {
+                scopeOptions.append(("done", model.text("已完成")))
+            }
             let filterMenu = makePopupMenu(
-                label: "日期透视",
+                label: "统计范围",
                 value: model.settings.trayFilter,
-                options: ["today", "all", "tomorrow", "week", "nextweek", "next7", "overdue", "undated", "done"].map { ($0, model.text(filterLabel($0))) }
+                options: scopeOptions
             ) { [weak self] value in self?.update { $0.trayFilter = value } }
-            displayRows.append(makeRow("日期透视", controls: [filterMenu]))
+            displayRows.append(makeRow("统计范围", controls: [filterMenu]))
+
+            let groupValue = model.settings.trayGroup == "all" || model.visibleGroups.contains(where: { $0.id == model.settings.trayGroup })
+                ? model.settings.trayGroup
+                : "all"
+            let groupMenu = makePopupMenu(
+                label: "分组",
+                value: groupValue,
+                options: [("all", model.text("全部分组"))] + model.visibleGroups.map { ($0.id, $0.name) }
+            ) { [weak self] value in self?.update { $0.trayGroup = value } }
+            displayRows.append(makeRow("分组", controls: [groupMenu], last: !showRotateInterval))
+        }
+        if showRotateInterval {
+            displayRows.append(makeSliderRow("轮播间隔", value: Double(model.settings.trayRotateSecs), range: 2...30, last: true) { $0.trayRotateSecs = UInt16($1.rounded()) })
         }
 
-        let groupValue = model.settings.trayGroup == "all" || model.visibleGroups.contains(where: { $0.id == model.settings.trayGroup })
-            ? model.settings.trayGroup
-            : "all"
-        let groupMenu = makePopupMenu(
-            label: "分组",
-            value: groupValue,
-            options: [("all", model.text("全部分组"))] + model.visibleGroups.map { ($0.id, $0.name) }
-        ) { [weak self] value in self?.update { $0.trayGroup = value } }
-        displayRows.append(makeRow("分组", controls: [groupMenu]))
-        displayRows.append(makeSliderRow("轮播间隔", value: Double(model.settings.trayRotateSecs), range: 2...30, last: true) { $0.trayRotateSecs = UInt16($1.rounded()) })
+        let displayFooter = mode == "count" ? "数量为 0 时仅显示图标；鼠标悬停可查看当前统计范围。" : ""
+        let displayGroup = makeGroup("显示内容", footer: displayFooter, rows: displayRows, width: width)
+        if let previousMode = lastMenubarTrayMode, previousMode != mode, !DotistMotion.shouldReduceMotion {
+            displayGroup.wantsLayer = true
+            let transition = CATransition()
+            transition.type = .fade
+            transition.duration = DotistMotion.standardDuration
+            transition.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            displayGroup.layer?.add(transition, forKey: "menubarModeTransition")
+        }
+        lastMenubarTrayMode = mode
 
         let clickOptions: [(String, String)] = [
             ("toggle", model.text("显示 / 收起窗口")),
@@ -840,7 +874,7 @@ final class SettingsWindowView: FlippedView {
         }
 
         return [
-            makeGroup("显示内容", rows: displayRows, width: width),
+            displayGroup,
             makeGroup("菜单栏", rows: [
                 makeRow("左键点击", controls: [leftMenu]),
                 makeRow("右键点击", controls: [rightMenu], last: true),
