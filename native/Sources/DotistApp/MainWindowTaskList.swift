@@ -489,8 +489,13 @@ extension MainPanelView: NSTableViewDataSource, NSTableViewDelegate {
                 let completed = done.roots.filter { !openIDs.contains($0.id) }
                 let roots = model.ordered(cachedPanelTasks.filter { $0.category == group.id && $0.parentId == nil })
                 let visible = group.id != DotistGroup.inboxID
-                addHeader(group, region: group.id, empty: roots.isEmpty, after: open.roots.last, inset: first ? 6 : 8, visible: visible)
-                if visible || !roots.isEmpty { first = false }
+                // Omit the hidden empty Inbox placeholder header when not dragging so switching between
+                // "All" and the first visible group keeps every group header and task at the exact same Y.
+                let needsHiddenInboxHeader = !visible && (!roots.isEmpty || drag != nil || addingToGroup == group.id)
+                if visible || needsHiddenInboxHeader {
+                    addHeader(group, region: group.id, empty: roots.isEmpty, after: open.roots.last, inset: first ? 6 : 8, visible: visible)
+                    if visible || !roots.isEmpty { first = false }
+                }
                 for (index, task) in open.roots.enumerated() {
                     addTree(
                         task,

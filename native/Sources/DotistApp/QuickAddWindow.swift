@@ -226,6 +226,10 @@ final class QuickAddView: FlippedView, NSTextFieldDelegate {
         needsLayout = true
     }
 
+    #if DEBUG
+    static var testDueMenuInterceptor: ((NSMenu) -> Void)?
+    #endif
+
     private func showDueMenu() {
         guard !composing else { return }
         let shownDue = entryDate.resolve(titleText, composing: composing).day
@@ -242,6 +246,12 @@ final class QuickAddView: FlippedView, NSTextFieldDelegate {
             clearItem.target = self
             menu.addItem(clearItem)
         }
+        #if DEBUG
+        if let interceptor = Self.testDueMenuInterceptor {
+            interceptor(menu)
+            return
+        }
+        #endif
         menu.popUp(positioning: nil, at: NSPoint(x: 0, y: dueButton.bounds.height + 4), in: dueButton)
     }
 

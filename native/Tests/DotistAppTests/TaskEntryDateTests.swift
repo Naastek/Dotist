@@ -213,14 +213,10 @@ final class TaskEntryDateTests: XCTestCase {
     @MainActor
     private func choosePopUpMenuItem(_ title: String, byPressing button: NSButton) throws {
         var capturedMenu: NSMenu?
-        let token = NotificationCenter.default.addObserver(forName: NSMenu.didBeginTrackingNotification, object: nil, queue: nil) { note in
-            guard let menu = note.object as? NSMenu else { return }
-            MainActor.assumeIsolated {
-                capturedMenu = menu
-                DispatchQueue.main.async { menu.cancelTracking() }
-            }
+        QuickAddView.testDueMenuInterceptor = { menu in
+            capturedMenu = menu
         }
-        defer { NotificationCenter.default.removeObserver(token) }
+        defer { QuickAddView.testDueMenuInterceptor = nil }
         XCTAssertTrue(button.accessibilityPerformPress())
         let menu = try XCTUnwrap(capturedMenu, "Menu was not built for \(title)")
         let item = try XCTUnwrap(menu.item(withTitle: title), "Available items: \(menu.items.map(\.title))")

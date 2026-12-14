@@ -98,4 +98,46 @@ final class TaskPanelTests: XCTestCase {
         XCTAssertEqual(model.dateRangeLabel(start: "2026-12-14", end: "2026-12-14", now: now), "今天")
         XCTAssertEqual(model.dateRangeLabel(start: "2026-12-15", end: "2026-12-15", now: now), "明天")
     }
+
+    func testSwitchingFromAllToFirstGroupWithEmptyInboxCausesZeroVerticalShift() throws {
+        _ = NSApplication.shared
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("dotist-shift-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let store = try TaskStore(databasePath: tempDir.appendingPathComponent("tasks.sqlite").path)
+        let work = try XCTUnwrap(try store.listGroups().first { $0.id != DotistGroup.inboxID })
+        _ = try store.addTask(title: "FSDI", category: work.id)
+        let model = try AppModel(store: store)
+        let state = TaskPanelState()
+
+        let panel = MainPanelView(
+            model: model,
+            state: state,
+            showViews: {},
+            showSearch: {},
+            showSettings: {},
+            showGroupPanel: { _ in },
+            collapse: {},
+            close: nil,
+            primary: true,
+            isCompactOrAnimating: { false },
+            sideTabDropTarget: nil,
+            endSideTabDrop: nil
+        )
+        panel.frame = CGRect(x: 0, y: 0, width: 364, height: 620)
+        panel.layoutSubtreeIfNeeded()
+        panel.reloadListEntries()
+
+        let allWorkHeader = try XCTUnwrap(panel.groupFrames.first { $0.id == work.id })
+        let allFirstRow = try XCTUnwrap(panel.rowFrames.first { $0.task.title == "FSDI" })
+
+        state.groupID = work.id
+        panel.reloadListEntries()
+
+        let singleWorkHeader = try XCTUnwrap(panel.groupFrames.first { $0.id == work.id })
+        let singleFirstRow = try XCTUnwrap(panel.rowFrames.first { $0.task.title == "FSDI" })
+
+        XCTAssertEqual(allWorkHeader.frame.minY, singleWorkHeader.frame.minY, accuracy: 0.01, "Group header must not shift vertically when switching from All to first group")
+        XCTAssertEqual(allFirstRow.frame.minY, singleFirstRow.frame.minY, accuracy: 0.01, "First task row must not shift vertically when switching from All to first group")
+    }
 }
