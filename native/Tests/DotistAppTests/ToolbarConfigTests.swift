@@ -1,3 +1,5 @@
+import AppKit
+import DotistCore
 import Foundation
 import XCTest
 @testable import DotistApp
@@ -51,5 +53,94 @@ final class ToolbarConfigTests: XCTestCase {
         config.reset()
         XCTAssertEqual(config.order, ToolbarConfig.defaultOrder)
         XCTAssertEqual(config.visibility, ToolbarConfig.defaultVisibility)
+    }
+
+    func testToolbarCollapseClearanceActiveVisibilityAndPopoverSecondClickGuard() throws {
+        _ = NSApplication.shared
+        let store = try TaskStore(databasePath: ":memory:")
+        var patch = DotistSettingsPatch()
+        patch.alwaysOnTop = true
+        patch.locked = true
+        _ = try store.updateSettings(patch)
+        let model = try AppModel(store: store)
+        let state = TaskPanelState()
+
+        let savedOrder = ToolbarConfig.shared.order
+        let savedVisibility = ToolbarConfig.shared.visibility
+        ToolbarConfig.shared.reset()
+        defer {
+            for item in ToolbarItem.allCases where item != .collapse {
+                ToolbarConfig.shared.setVisibility(savedVisibility[item] ?? .hover, for: item)
+            }
+            for item in savedOrder where item != .collapse {
+                if let first = ToolbarConfig.shared.order.first {
+                    _ = first
+                }
+            }
+        }
+
+        let panel = MainPanelView(
+            model: model,
+            state: state,
+            showViews: {},
+            showSearch: {},
+            showSettings: {},
+            showGroupPanel: { _ in },
+            collapse: {},
+            close: nil,
+            primary: true,
+            isCompactOrAnimating: { false },
+            sideTabDropTarget: nil,
+            endSideTabDrop: nil
+        )
+        panel.frame = CGRect(x: 0, y: 0, width: 364, height: 620)
+        panel.layoutSubtreeIfNeeded()
+
+        // 1. Collapse button must be 100% clear of the top-right curved resize bezel.
+        let collapseFrame = try XCTUnwrap(panel.toolbarFrames[.collapse])
+        for pt in [
+            CGPoint(x: collapseFrame.minX, y: collapseFrame.minY),
+            CGPoint(x: collapseFrame.maxX, y: collapseFrame.minY),
+            CGPoint(x: collapseFrame.minX, y: collapseFrame.maxY),
+            CGPoint(x: collapseFrame.maxX, y: collapseFrame.maxY),
+        ] {
+            XCTAssertNil(
+                PanelResizeGeometry.edge(at: pt, in: panel.bounds),
+                "Collapse button corner \(pt) must not be stolen by PanelResizeBorderView"
+            )
+        }
+
+        // 2. Persistent active states stay visible & accessible even when mouse leaves panel.
+        panel.panelHovered = false
+        panel.customStart = "2026-12-01"
+        panel.customEnd = "2026-12-18"
+        state.scope = "today"
+        panel.hideCompleted = true
+        panel.updateToolbarButtonStates()
+        panel.updateToolbarVisibility(animated: false)
+
+        for activeItem in [ToolbarItem.filter, .completion, .calendar, .pin, .lock] {
+            let btn = try XCTUnwrap(panel.toolbarItemViews[activeItem] as? ToolbarIconButton)
+            XCTAssertEqual(btn.alphaValue, 1.0, accuracy: 0.01, "Active item \(activeItem) must stay visible when mouse leaves")
+            XCTAssertTrue(btn.isInteractable)
+            XCTAssertFalse(btn.isAccessibilityHidden(), "Visible active item \(activeItem) must not be accessibility-hidden")
+        }
+        let inactiveViewsBtn = try XCTUnwrap(panel.toolbarItemViews[.views] as? ToolbarIconButton)
+        XCTAssertEqual(inactiveViewsBtn.alphaValue, 0.0, accuracy: 0.01, "Inactive hover item must hide when mouse leaves")
+        XCTAssertFalse(inactiveViewsBtn.isInteractable)
+        XCTAssertTrue(inactiveViewsBtn.isAccessibilityHidden())
+
+        // 3. Transient popover auto-close on mouseDown must prevent mouseUp from immediately reopening it.
+        let anchor = try XCTUnwrap(panel.toolbarItemViews[.color])
+        panel.clearPopoverState(closedKind: .color, recordRecentClose: true)
+        var reopened = false
+        panel.togglePopover(.color, anchor: anchor) { _ in
+            reopened = true
+            return NSViewController()
+        }
+        XCTAssertFalse(reopened, "Second click on transient popover anchor must close cleanly instead of reopening")
+
+        // 4. currentScopeLabel uses native range formatting without mixed weekday names.
+        XCTAssertFalse(panel.currentScopeLabel.contains("周"))
     }
 }

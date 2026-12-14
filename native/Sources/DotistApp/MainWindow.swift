@@ -68,6 +68,7 @@ final class MainPanelView: FlippedView {
     var toolbarFrames: [ToolbarItem: CGRect] = [:]
     var activePopover: NSPopover?
     var activePopoverKind: PopoverKind?
+    var lastClosedPopover: (kind: PopoverKind, at: TimeInterval)?
     enum PopoverKind: Equatable { case color, calendar, composerDue, taskDue(String) }
 
     var shelfTarget: String?
@@ -321,10 +322,13 @@ final class MainPanelView: FlippedView {
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         if window == nil {
+            toolbarDrag = nil
             resetPointerDragState()
             if drag != nil && drag?.committing == false {
                 cancelReorder()
             }
+        } else {
+            refreshPanelHoverFromPointer()
         }
     }
 
@@ -598,6 +602,10 @@ final class MainPanelView: FlippedView {
         tagManagerView = nil
 
         let showingManager = manageGroups || manageTags
+        if showingManager {
+            toolbarDrag = nil
+            activePopover?.close()
+        }
         headerContainer.isHidden = showingManager
         filterStripClipView.isHidden = showingManager
         contentBelowFilterView.isHidden = showingManager
@@ -626,6 +634,9 @@ final class MainPanelView: FlippedView {
         }
         needsLayout = true
         layout()
+        if !showingManager {
+            refreshPanelHoverFromPointer()
+        }
     }
 
     override func updateTrackingAreas() {

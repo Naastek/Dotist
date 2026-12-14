@@ -66,12 +66,38 @@ extension MainPanelView {
         filterStripClipView.addSubview(filterStripHoverView)
     }
 
+    var hasToolbarPopoverOpen: Bool {
+        guard activePopover?.isShown == true else { return false }
+        return activePopoverKind == .calendar || activePopoverKind == .color
+    }
+
+    func refreshPanelHoverFromPointer() {
+        guard let window, window.isVisible else { return }
+        if isCompactOrAnimating() {
+            panelHovered = false
+            return
+        }
+        let windowPoint = window.convertPoint(fromScreen: NSEvent.mouseLocation)
+        let local = convert(windowPoint, from: nil)
+        panelHovered = bounds.contains(local)
+    }
+
     private func isToolbarItemActive(_ item: ToolbarItem, filterOpenOverride: Bool? = nil) -> Bool {
         switch item {
-        case .filter: return filterOpenOverride ?? filterPresentation.isOpen
-        case .completion: return hideCompleted
-        case .calendar: return activePopoverKind == .calendar
-        default: return false
+        case .filter:
+            return (filterOpenOverride ?? filterPresentation.isOpen) || state.dateFilterActive
+        case .completion:
+            return hideCompleted
+        case .calendar:
+            return activePopoverKind == .calendar || customStart != nil
+        case .color:
+            return activePopoverKind == .color
+        case .pin:
+            return model.settings.alwaysOnTop
+        case .lock:
+            return model.settings.locked
+        default:
+            return false
         }
     }
 
@@ -118,7 +144,17 @@ extension MainPanelView {
         let btn = ToolbarIconButton(item: item, symbol: symbol, label: label, isCollapse: item == .collapse)
         btn.setAccessibilityIdentifier(toolbarAccessibilityIdentifier(for: item))
         btn.onAction = { [weak self, weak btn] in
-            guard let self, self.toolbarDrag == nil, let btn else { return }
+            guard let self, let btn else { return }
+            if self.toolbarDrag != nil {
+                // Recover cleanly if a previous ⌘-drag lost mouseUp due to focus loss/interruption.
+                if (NSEvent.pressedMouseButtons & 1) == 0 {
+                    self.toolbarDrag = nil
+                    self.layoutToolbar()
+                    self.updateToolbarVisibility(animated: false)
+                } else {
+                    return
+                }
+            }
             self.handleToolbarTap(item, anchor: btn)
         }
         if item != .collapse {
@@ -139,6 +175,12 @@ extension MainPanelView {
                 }
                 self.toolbarDrag = nil
                 self.rebuildToolbarControls()
+            }
+            btn.onCommandDragCancel = { [weak self] in
+                guard let self, self.toolbarDrag?.item == item else { return }
+                self.toolbarDrag = nil
+                self.layoutToolbar()
+                self.updateToolbarVisibility(animated: true)
             }
         }
         return btn
@@ -243,11 +285,23 @@ extension MainPanelView {
     }
 
     func togglePopover(_ kind: PopoverKind, anchor: NSView, makeController: (NSPopover) -> NSViewController?) {
-        if activePopoverKind == kind, activePopover?.isShown == true {
-            activePopover?.close()
-            clearPopoverState(closedKind: kind)
+        if activePopoverKind == kind {
+            let pop = activePopover
+            lastClosedPopover = nil
+            pop?.close()
+            clearPopoverState(closedKind: kind, recordRecentClose: false)
             return
         }
+        // When clicking the anchor button of an already-open transient popover, macOS closes the
+        // popover on mouseDown (firing popoverWillClose/DidClose) right before mouseUp triggers
+        // this button action. Treat that second click as a clean close instead of reopening.
+        if let recent = lastClosedPopover,
+           recent.kind == kind,
+           CACurrentMediaTime() - recent.at < 0.30 {
+            lastClosedPopover = nil
+            return
+        }
+        lastClosedPopover = nil
         activePopover?.close()
         let pop = NSPopover()
         pop.behavior = .transient
@@ -259,18 +313,26 @@ extension MainPanelView {
         activePopoverKind = kind
         pop.show(relativeTo: anchor.bounds, of: anchor, preferredEdge: .maxY)
         updateToolbarButtonStates()
+        updateToolbarVisibility(animated: true)
     }
 
-    func clearPopoverState(closedKind: PopoverKind?) {
+    func clearPopoverState(closedKind: PopoverKind?, recordRecentClose: Bool = true) {
         let wasCalendar = closedKind == .calendar
         let wasTaskDue: Bool
         if case .taskDue = closedKind { wasTaskDue = true } else { wasTaskDue = false }
+        if recordRecentClose, let closedKind {
+            lastClosedPopover = (closedKind, CACurrentMediaTime())
+        } else if !recordRecentClose {
+            lastClosedPopover = nil
+        }
         activePopover = nil
         activePopoverKind = nil
         if wasCalendar {
             filterPresentation.dateControlsChanged(false)
         }
+        refreshPanelHoverFromPointer()
         updateToolbarButtonStates()
+        updateToolbarVisibility(animated: true)
         if wasTaskDue {
             refreshVisibleTaskRowAppearance()
         }
@@ -306,11 +368,11 @@ extension MainPanelView {
 
     func updateToolbarVisibility(animated: Bool, filterOpenOverride: Bool? = nil) {
         let apply = {
+            let revealHoverItems = self.panelHovered || self.hasToolbarPopoverOpen || self.toolbarDrag != nil
             for item in self.sortableToolbarItems {
                 guard let view = self.toolbarItemViews[item] else { continue }
                 let visible = self.toolbarConfig.visibility(of: item) == .always
-                    || self.panelHovered
-                    || self.toolbarDrag != nil
+                    || revealHoverItems
                     || self.isToolbarItemActive(item, filterOpenOverride: filterOpenOverride)
                 let alpha: CGFloat = visible ? 1 : 0
                 if animated && !DotistMotion.shouldReduceMotion {
@@ -318,7 +380,7 @@ extension MainPanelView {
                 } else {
                     view.alphaValue = alpha
                 }
-                view.setAccessibilityHidden(self.toolbarConfig.visibility(of: item) == .hover && !self.panelHovered)
+                view.setAccessibilityHidden(!visible)
                 (view as? ToolbarIconButton)?.isInteractable = visible
             }
         }
@@ -334,10 +396,12 @@ extension MainPanelView {
         headerDragBackground.frame = headerContainer.bounds
         toolbarFrames.removeAll()
 
-        var right = w - 10
+        // Keep the top-right collapse button strictly inside the curved corner resize bezel
+        // (corner center (w-20, 20), innerCornerRadius 12.5 -> top-right corner (w-13, 10) is 12.2pt < 12.5pt).
+        var right = w - 13
         let btnSize: CGFloat = 28
         let spacing: CGFloat = 4
-        let y: CGFloat = (44 - btnSize) / 2
+        let y: CGFloat = 10
 
         if let collapseView = toolbarItemViews[.collapse] {
             let f = CGRect(x: right - btnSize, y: y, width: btnSize, height: btnSize)
@@ -372,7 +436,7 @@ extension MainPanelView {
     var currentScopeLabel: String {
         if let start = customStart {
             let end = customEnd ?? start
-            return start == end ? model.dueLabel(start) : model.dueLabel(start) + " – " + model.dueLabel(end)
+            return model.dateRangeLabel(start: start, end: end)
         }
         return model.text(TaskPanelState.scopeLabel(state.scope))
     }
@@ -583,6 +647,7 @@ final class ToolbarIconButton: DotistPlainButton {
     var onCommandDragBegin: (() -> Void)?
     var onCommandDragChange: ((CGFloat) -> Void)?
     var onCommandDragEnd: (() -> Void)?
+    var onCommandDragCancel: (() -> Void)?
 
     var symbolName: String {
         didSet {
@@ -660,13 +725,22 @@ final class ToolbarIconButton: DotistPlainButton {
         }
     }
 
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window == nil && (dragStartX != nil || isDraggingToolbar) {
+            dragStartX = nil
+            isDraggingToolbar = false
+            onCommandDragCancel?()
+        }
+    }
+
     override func mouseUp(with event: NSEvent) {
         if dragStartX != nil {
             dragStartX = nil
             if isDraggingToolbar {
                 isDraggingToolbar = false
                 onCommandDragEnd?()
-            } else {
+            } else if bounds.contains(convert(event.locationInWindow, from: nil)) {
                 onAction?()
             }
             return
@@ -690,6 +764,12 @@ final class ToolbarIconButton: DotistPlainButton {
 }
 
 extension MainPanelView: NSPopoverDelegate {
+    func popoverWillClose(_ notification: Notification) {
+        guard let closing = notification.object as? NSPopover, closing === activePopover,
+              let kind = activePopoverKind else { return }
+        lastClosedPopover = (kind, CACurrentMediaTime())
+    }
+
     func popoverDidClose(_ notification: Notification) {
         guard let closed = notification.object as? NSPopover, closed === activePopover else { return }
         clearPopoverState(closedKind: activePopoverKind)
