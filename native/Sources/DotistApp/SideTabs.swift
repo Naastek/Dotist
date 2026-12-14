@@ -323,6 +323,13 @@ struct SideTabExpansion {
         if next != target { origin = current; started = time; target = next }
         if reduceMotion { origin = next; target = next }
     }
+
+    mutating func freeze(at time: TimeInterval) {
+        let current = progress(at: time)
+        origin = current
+        target = current
+        started = time
+    }
 }
 
 struct SideTabEntrance {
@@ -1718,6 +1725,7 @@ final class SideTabsController: NSObject {
         }
         let itemIDs = items.map(\.id)
         let expansionProgressBefore = expansion.progress(at: now)
+        let previouslyHidden = entrance.values(ids: itemIDs, at: now).allSatisfy { $0 <= 0.001 }
 
         // Compute resting & expanded rail bounds to define clean hover & left-edge reveal zones.
         let restingSnapshot = SideTabGeometry.snapshot(
@@ -1741,7 +1749,7 @@ final class SideTabsController: NSObject {
         let current = SideTabGeometry.snapshot(
             panel: frame,
             fullWidths: widths,
-            progress: isAllSelected ? 1 : expansionProgressBefore,
+            progress: expansionProgressBefore,
             inward: inward,
             visibleMinX: visibleMinX,
             selectedIndex: selectedIndex,
@@ -1817,13 +1825,24 @@ final class SideTabsController: NSObject {
         let arrivals = entrance.values(ids: itemIDs, at: now)
 
         if isAllSelected {
-            // Keep full expanded geometry throughout fade-in and fade-out on "All" so the capsule
-            // glides cleanly out/in without warping into a vertical collapsed pill mid-fade.
-            expansion.setExpanded(true, at: now, reduceMotion: true)
+            if railShouldBeVisible {
+                // Reveal from hidden directly at full expanded width; if already visible, glide smoothly.
+                expansion.setExpanded(true, at: now, reduceMotion: previouslyHidden || settleTabs)
+            } else if previouslyHidden || arrivals.allSatisfy({ $0 <= 0.001 }) {
+                // Once completely hidden, reset to collapsed so a subsequent non-hover switch to a
+                // specific group enters directly as a resting vertical pill without wide-to-narrow squish.
+                expansion.setExpanded(false, at: now, reduceMotion: true)
+            } else {
+                // Keep whatever width we currently have (expanded or collapsed) while fading out on "All"
+                // so a collapsed pill never snaps wide mid-fade and an expanded rail never warps narrow.
+                expansion.freeze(at: now)
+            }
         } else {
-            expansion.setExpanded(expanded, at: now, reduceMotion: settleTabs)
+            // When appearing from hidden on a non-hover group switch, snap to the resting collapsed width
+            // before fade-in rather than animating down from a stale expanded width.
+            expansion.setExpanded(expanded, at: now, reduceMotion: previouslyHidden || settleTabs)
         }
-        let expansionProgressAfter = isAllSelected ? 1.0 : expansion.progress(at: now)
+        let expansionProgressAfter = expansion.progress(at: now)
         let sample = SideTabGeometry.snapshot(
             panel: frame,
             fullWidths: widths,
@@ -1834,18 +1853,29 @@ final class SideTabsController: NSObject {
             entrance: arrivals,
             collapsedHeights: collapsedHeights
         )
-        // Keep the transparent child window permanently sized to the union envelope of resting,
-        // expanded, and entrance-slide states so hover expand/collapse and All fade-in/out perform
-        // ZERO WindowServer setFrame IPC calls (eliminating 1-frame WindowServer vs CA desync snaps).
-        let entranceSlideDX: CGFloat = inward ? 0 : 6
-        let bounds: CGRect
-        if isAllSelected {
-            bounds = expandedSnapshot.window.union(expandedSnapshot.window.offsetBy(dx: entranceSlideDX, dy: 0))
-        } else {
-            bounds = restingSnapshot.window
-                .union(expandedSnapshot.window)
-                .union(restingSnapshot.window.offsetBy(dx: entranceSlideDX, dy: 0))
+        // Keep the transparent child window permanently sized to the selection-independent union envelope
+        // of the tallest possible resting rail, expanded rail, and entrance-slide offset so hover morphs
+        // AND switching between "All" and any group perform ZERO WindowServer setFrame IPC calls.
+        let maxSelectedCollapsedH = items.map {
+            SideTabVerticalLayout.collapsedHeight(name: $0.name, language: model.language, selected: true)
+        }.max() ?? SideTabGeometry.collapsedRowHeight
+        let maxCollapsedHeights = items.indices.map {
+            $0 == 0 ? maxSelectedCollapsedH : SideTabGeometry.collapsedRowHeight
         }
+        let maxRestingSnapshot = SideTabGeometry.snapshot(
+            panel: frame,
+            fullWidths: widths,
+            progress: 0,
+            inward: inward,
+            visibleMinX: visibleMinX,
+            selectedIndex: nil,
+            collapsedHeights: maxCollapsedHeights
+        )
+        let entranceSlideDX: CGFloat = inward ? 0 : 6
+        let bounds = maxRestingSnapshot.window
+            .union(expandedSnapshot.window)
+            .union(expandedSnapshot.window.offsetBy(dx: entranceSlideDX, dy: 0))
+            .union(maxRestingSnapshot.window.offsetBy(dx: entranceSlideDX, dy: 0))
         renderedRailFrame = sample.window
         let frameSizeChanged = window.frame.size != bounds.size
         if window.frame != bounds {

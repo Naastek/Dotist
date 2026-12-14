@@ -188,6 +188,14 @@ final class NativeFloatingGlassHostView: NSView {
     private var lastMaskScale: CGFloat = -1
     private var screenObserver: NSObjectProtocol?
     private var screenParamsObserver: NSObjectProtocol?
+    private var tintDisplayLink: CADisplayLink?
+    private var tintLinkTarget: GlassTintDisplayTarget?
+    private var tintAnimFrom: (r: CGFloat, g: CGFloat, b: CGFloat, a: CGFloat)?
+    private var tintAnimTo: (r: CGFloat, g: CGFloat, b: CGFloat, a: CGFloat)?
+    private var tintAnimTargetColor: NSColor?
+    private var tintAnimHasAppliedInitial: Bool = false
+    private var tintAnimBegan: CFTimeInterval = 0
+    private static let tintDuration: TimeInterval = 0.22
 
     private var effectiveRadius: CGFloat {
         guard bounds.width > 0, bounds.height > 0 else { return max(0, radius) }
@@ -213,6 +221,7 @@ final class NativeFloatingGlassHostView: NSView {
 
     required init?(coder: NSCoder) { nil }
     isolated deinit {
+        stopTintAnimation()
         if let screenObserver { NotificationCenter.default.removeObserver(screenObserver) }
         if let screenParamsObserver { NotificationCenter.default.removeObserver(screenParamsObserver) }
     }
@@ -378,7 +387,10 @@ final class NativeFloatingGlassHostView: NSView {
                 isPressed = false
             }
             if glassView.style != targetStyle { glassView.style = targetStyle }
-            if glassView.tintColor != materialTint { glassView.tintColor = materialTint }
+            applyGlassTint(
+                materialTint,
+                animated: !transitioning && !DotistMotion.shouldReduceMotion && window?.isVisible == true
+            )
 
             let expandedProfile = ExpandedGlassProfile.resolve(
                 material: material,
@@ -423,6 +435,92 @@ final class NativeFloatingGlassHostView: NSView {
             profile: profile
         )
     }
+
+    private func stopTintAnimation() {
+        tintDisplayLink?.invalidate()
+        tintDisplayLink = nil
+        tintLinkTarget = nil
+        tintAnimFrom = nil
+        tintAnimTo = nil
+    }
+
+    private static func srgbComponents(of color: NSColor?) -> (r: CGFloat, g: CGFloat, b: CGFloat, a: CGFloat)? {
+        guard let c = color?.usingColorSpace(.sRGB) else { return nil }
+        return (c.redComponent, c.greenComponent, c.blueComponent, c.alphaComponent)
+    }
+
+    private func applyGlassTint(_ target: NSColor?, animated: Bool) {
+        if tintAnimHasAppliedInitial && tintAnimTargetColor == target {
+            if !animated, tintDisplayLink != nil {
+                stopTintAnimation()
+                glassView.tintColor = target
+            }
+            return
+        }
+        let previousDisplayed = glassView.tintColor
+        let shouldAnimate = animated && tintAnimHasAppliedInitial && window?.isVisible == true
+        tintAnimHasAppliedInitial = true
+        tintAnimTargetColor = target
+
+        if shouldAnimate {
+            let fromRaw = Self.srgbComponents(of: previousDisplayed)
+            let toRaw = Self.srgbComponents(of: target)
+            if let from = fromRaw ?? toRaw.map({ ($0.r, $0.g, $0.b, CGFloat(0)) }),
+               let to = toRaw ?? fromRaw.map({ ($0.r, $0.g, $0.b, CGFloat(0)) }) {
+                let delta = max(abs(from.r - to.r), abs(from.g - to.g), abs(from.b - to.b), abs(from.a - to.a))
+                if delta > 0.002, let window {
+                    stopTintAnimation()
+                    tintAnimFrom = from
+                    tintAnimTo = to
+                    tintAnimBegan = CACurrentMediaTime()
+                    let linkTarget = GlassTintDisplayTarget(host: self)
+                    let link = window.displayLink(target: linkTarget, selector: #selector(GlassTintDisplayTarget.tick(_:)))
+                    link.add(to: .main, forMode: .common)
+                    tintLinkTarget = linkTarget
+                    tintDisplayLink = link
+                    return
+                }
+            }
+        }
+        stopTintAnimation()
+        if glassView.tintColor != target {
+            glassView.tintColor = target
+        }
+    }
+
+    fileprivate func stepGlassTint() {
+        guard let from = tintAnimFrom, let to = tintAnimTo else {
+            stopTintAnimation()
+            return
+        }
+        let t = min(1.0, max(0.0, (CACurrentMediaTime() - tintAnimBegan) / Self.tintDuration))
+        if t >= 1.0 || DotistMotion.shouldReduceMotion || transitioning {
+            let finalColor = tintAnimTargetColor
+            stopTintAnimation()
+            glassView.tintColor = finalColor
+            return
+        }
+        let eased = CGFloat(DotistUnitCurve.liquidFluid(t))
+        glassView.tintColor = NSColor(
+            srgbRed: from.r + (to.r - from.r) * eased,
+            green: from.g + (to.g - from.g) * eased,
+            blue: from.b + (to.b - from.b) * eased,
+            alpha: from.a + (to.a - from.a) * eased
+        )
+    }
+}
+
+@MainActor
+private final class GlassTintDisplayTarget: NSObject {
+    weak var host: NativeFloatingGlassHostView?
+    init(host: NativeFloatingGlassHostView) { self.host = host }
+    @objc func tick(_ link: CADisplayLink) {
+        guard let host else {
+            link.invalidate()
+            return
+        }
+        host.stepGlassTint()
+    }
 }
 
 /// Pure AppKit floating surface combining one persistent native Liquid Glass host,
@@ -447,9 +545,13 @@ final class FloatingSurfaceView: FlippedView {
         onRight: Bool,
         reveal: CGFloat,
         baseWidth: CGFloat,
-        frameInsets: DotistEdgeInsets?
+        frameInsets: DotistEdgeInsets?,
+        material: DotistPanelMaterial? = nil,
+        groupColor: DotistGroupColor? = nil
     ) {
         isBatchSyncing = true
+        if let material { self.material = material }
+        if let groupColor { self.groupColor = groupColor }
         self.compact = compact
         self.transitioning = transitioning
         self.onRight = onRight

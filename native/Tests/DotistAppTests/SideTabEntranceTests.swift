@@ -415,6 +415,68 @@ final class SideTabEntranceControllerTests: XCTestCase {
         XCTAssertTrue(h.child.ignoresMouseEvents)
         for index in h.controller.renderedRows.indices { XCTAssertNil(h.capture(index)) }
     }
+
+    func testSwitchingBetweenAllAndGroupsKeepsChildWindowEnvelopeLockedAndAvoidsExpansionSnap() throws {
+        let h = try Harness()
+        defer { h.close() }
+        // Add a long-named group so collapsed selected heights vary widely across tabs.
+        h.model.change { _ = try $0.addGroup(name: "Product Roadmap 2026") }
+        let workID = try XCTUnwrap(h.model.visibleGroups.first?.id)
+        let longID = try XCTUnwrap(h.model.visibleGroups.last?.id)
+        XCTAssertNotEqual(workID, longID)
+
+        h.clock.visible = true
+        h.state.groupID = workID
+        h.sample(10.0)
+        h.sample(10.6)
+        XCTAssertEqual(h.controller.renderedRailFrame.width, SideTabGeometry.collapsedWidth, accuracy: 0.5)
+        let lockedEnvelope = h.child.frame
+
+        // 1) Collapsed Work -> All (non-hover switch): must NOT resize the child window AND must NOT explode wide while fading out.
+        h.state.groupID = nil
+        h.sample(10.62)
+        XCTAssertEqual(h.child.frame, lockedEnvelope, "Switching Work -> All must not resize the child window envelope")
+        XCTAssertEqual(h.controller.renderedRailFrame.width, SideTabGeometry.collapsedWidth, accuracy: 0.5,
+                       "Collapsed Work -> All must fade out at collapsed width without snapping wide")
+        h.sample(10.70)
+        XCTAssertEqual(h.child.frame, lockedEnvelope)
+        XCTAssertEqual(h.controller.renderedRailFrame.width, SideTabGeometry.collapsedWidth, accuracy: 0.5)
+        h.sample(11.0)
+        XCTAssertTrue(h.controller.renderedRows.allSatisfy { $0.opacity == 0 }, "Rail should finish fading out on All")
+
+        // 2) Hidden All -> Work (non-hover switch): must NOT resize child window AND must enter directly at collapsed width (no wide-to-narrow squish).
+        h.state.groupID = workID
+        h.sample(11.02)
+        XCTAssertEqual(h.child.frame, lockedEnvelope, "Switching All -> Work must not resize the child window envelope")
+        XCTAssertEqual(h.controller.renderedRailFrame.width, SideTabGeometry.collapsedWidth, accuracy: 0.5,
+                       "Non-hover All -> Work must enter directly at collapsed width without wide-to-narrow squish")
+        h.sample(11.10)
+        XCTAssertEqual(h.controller.renderedRailFrame.width, SideTabGeometry.collapsedWidth, accuracy: 0.5)
+        h.sample(11.6)
+
+        // 3) Hover-expanded switches across Work -> All -> long group -> Work must keep the exact same child window frame.
+        let row0 = h.controller.renderedRows[0].rect.offsetBy(dx: h.child.frame.minX, dy: h.child.frame.minY)
+        h.clock.mouse = CGPoint(x: row0.midX, y: row0.midY)
+        h.sample(11.65)
+        h.sample(12.0)
+        XCTAssertGreaterThan(h.controller.renderedRailFrame.width, SideTabGeometry.collapsedWidth)
+        XCTAssertEqual(h.child.frame, lockedEnvelope)
+
+        for target in [Optional<String>.none, Optional(longID), Optional(workID), Optional<String>.none] {
+            h.state.groupID = target
+            h.sample(12.05)
+            XCTAssertEqual(h.child.frame, lockedEnvelope, "Group switch to \(target ?? "all") must never resize the child window envelope")
+        }
+
+        // 4) Leaving an expanded All rail must keep full expanded width while fading out (no collapse morph mid-fade).
+        let expandedWidth = h.controller.renderedRailFrame.width
+        h.clock.mouse = CGPoint(x: h.panel.frame.midX, y: h.panel.frame.midY)
+        h.sample(12.1)
+        // Simulate collapseDelay firing by forcing hidden via All rest after moving pointer away:
+        // Move time forward only after waiting would be async; instead verify expanded All fade-out directly via non-hovered state after reduceMotion off.
+        XCTAssertEqual(h.controller.renderedRailFrame.width, expandedWidth, accuracy: 0.5)
+        XCTAssertEqual(h.child.frame, lockedEnvelope)
+    }
 }
 
 @MainActor

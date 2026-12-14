@@ -47,6 +47,10 @@ final class TaskContentTransitionView: NSView {
     /// Optional directional provider returning `+1` when moving down the side-tab list,
     /// `-1` when moving up, or `0` for non-directional transitions.
     var groupDirectionProvider: ((_ from: String?, _ to: String?) -> CGFloat)?
+    /// Optional predicate returning `true` when the list view itself will animate the
+    /// group change with a live structural row diff (e.g. `All <-> Group` with shared visible rows),
+    /// bypassing full-viewport bitmap snapshotting and avoiding opacity dips on shared rows.
+    var shouldBypassSnapshotForGroupSwitch: ((_ from: String?, _ to: String?) -> Bool)?
     private weak var state: TaskPanelState?
     private var subscriptions: Set<AnyCancellable> = []
     private var selection: TaskContentSelection?
@@ -83,6 +87,10 @@ final class TaskContentTransitionView: NSView {
             subscriptions.removeAll()
             state.$groupID.dropFirst().sink { [weak self, weak state] value in
                 guard let self, value != state?.groupID else { return }
+                if self.shouldBypassSnapshotForGroupSwitch?(state?.groupID, value) == true {
+                    if self.isTransitioning { self.stop(publishOpacity: true) }
+                    return
+                }
                 self.slideDirection = self.groupDirectionProvider?(state?.groupID, value) ?? 0
                 self.capturePresentedViewport()
             }.store(in: &subscriptions)
@@ -155,16 +163,17 @@ final class TaskContentTransitionView: NSView {
             layer?.contents = pixels
             layer?.opacity = 1
             layer?.transform = CATransform3DIdentity
+            // Atomically hide live content beneath the captured outgoing bitmap on the exact same
+            // frame so muted text and anti-aliased glyph edges never double-composite for 1 tick.
+            opacity?.set(0, offsetY: 0)
         }
         generation = UUID()
         let request = generation
         DispatchQueue.main.async { [weak self] in
             guard let self, self.generation == request, self.snapshotImage != nil else { return }
             if self.disabled || LayoutMotionInputs.shouldReduceMotion(false) { self.stop() }
-            else {
-                let startOffsetY = self.slideDirection * Self.slideDistance
-                self.opacity?.set(Double(1 - self.outgoingOpacity), offsetY: startOffsetY)
-                if self.pending { self.begin() }
+            else if self.pending {
+                self.begin()
             }
         }
     }

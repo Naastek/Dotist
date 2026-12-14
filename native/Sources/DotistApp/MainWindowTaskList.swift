@@ -108,9 +108,15 @@ extension MainPanelView: NSTableViewDataSource, NSTableViewDelegate {
             }
         }
         contentTransitionView.opacity = contentTransitionOpacity
+        contentTransitionView.shouldBypassSnapshotForGroupSwitch = { [weak self] from, to in
+            self?.canUseLiveGroupDiff(from: from, to: to) ?? false
+        }
         contentTransitionView.groupDirectionProvider = { [weak self] from, to in
-            guard let self, from != to else { return 0 }
-            let order: [String?] = [nil] + self.model.visibleGroups.map { Optional($0.id) }
+            // Switching between "All" (superset) and any specific group shares identical
+            // group headers & tasks at the same Y coordinates; vertical sliding splits them
+            // into double-vision ghosts. Only slide directionally between distinct sibling groups.
+            guard let self, let from, let to, from != to else { return 0 }
+            let order = self.model.visibleGroups.map(\.id)
             guard let oldIdx = order.firstIndex(of: from),
                   let newIdx = order.firstIndex(of: to) else { return 0 }
             return newIdx > oldIdx ? 1 : -1
@@ -142,8 +148,14 @@ extension MainPanelView: NSTableViewDataSource, NSTableViewDelegate {
         contentTransitionView.update(state: state, selection: TaskContentSelection(state: state), disabled: disabledTransition)
 
         let contextKey = "\(state.groupID ?? "")|\(state.scope)|\(state.activeTag ?? "")|\(customStart ?? "")|\(customEnd ?? "")|\(hideCompleted)"
+        let scopeKey = "\(state.scope)|\(state.activeTag ?? "")|\(customStart ?? "")|\(customEnd ?? "")|\(hideCompleted)"
         let sameContext = !lastRenderedListContext.isEmpty && contextKey == lastRenderedListContext
+        let previousGroupID = lastRenderedGroupID
+        let sameScope = !lastRenderedScopeKey.isEmpty && scopeKey == lastRenderedScopeKey
+        let isAllGroupToggle = sameScope && previousGroupID != state.groupID && (previousGroupID == nil || state.groupID == nil)
         lastRenderedListContext = contextKey
+        lastRenderedGroupID = state.groupID
+        lastRenderedScopeKey = scopeKey
 
         let oldIDs = previousEntries.map(\.id)
         let newIDs = entries.map(\.id)
@@ -155,6 +167,26 @@ extension MainPanelView: NSTableViewDataSource, NSTableViewDelegate {
         let hasActiveCollapseMotion = isFinalizingGroupCollapse
             || groupCollapseMotions.values.contains { $0.fraction > 0.001 && $0.fraction < 0.999 }
         let shouldAnimateDrag = drag != nil && canDiffTable
+        let sharedIDs = isAllGroupToggle ? Set(oldIDs).intersection(newIDs) : []
+        let hasVisibleSharedRow: Bool = {
+            guard !sharedIDs.isEmpty else { return false }
+            let visible = taskTableView.rows(in: taskTableView.visibleRect)
+            guard visible.length > 0 else { return false }
+            for rowIdx in visible.location..<(visible.location + visible.length) where previousEntries.indices.contains(rowIdx) {
+                if sharedIDs.contains(previousEntries[rowIdx].id) { return true }
+            }
+            return false
+        }()
+        let shouldAnimateGroupToggle = isAllGroupToggle
+            && drag == nil
+            && !hasActiveCollapseMotion
+            && canDiffTable
+            && editingTaskID == nil
+            && draftAfterTaskID == nil
+            && addingToGroup == nil
+            && !oldIDs.isEmpty
+            && !newIDs.isEmpty
+            && hasVisibleSharedRow
         let shouldAnimateMutation = sameContext
             && drag == nil
             && !hasActiveCollapseMotion
@@ -164,18 +196,16 @@ extension MainPanelView: NSTableViewDataSource, NSTableViewDelegate {
             && addingToGroup == nil
             && !oldIDs.isEmpty
 
+        if shouldAnimateGroupToggle && contentTransitionView.isTransitioning {
+            contentTransitionView.stop(publishOpacity: true)
+        }
+
         if oldIDs == newIDs,
            taskTableView.numberOfRows == entries.count {
-            if drag != nil {
-                // During drag when only indent level / placeholder state changed, refresh cells in place without reload flicker.
-                let visible = taskTableView.rows(in: taskTableView.visibleRect)
-                if visible.length > 0 {
-                    for rowIdx in visible.location..<(visible.location + visible.length) {
-                        if let cell = taskTableView.view(atColumn: 0, row: rowIdx, makeIfNecessary: false) as? TaskRowCellView {
-                            cell.refreshVisualState()
-                        }
-                    }
-                }
+            if drag != nil || shouldAnimateGroupToggle {
+                // Keep existing row/header views mounted in place so switching between All and a group
+                // with identical visible rows performs zero rebuilds and zero flicker.
+                refreshVisibleCellsInPlace(isDrag: drag != nil)
             } else {
                 var protectedRows = IndexSet()
                 if let editID = editingTaskID,
@@ -224,9 +254,11 @@ extension MainPanelView: NSTableViewDataSource, NSTableViewDelegate {
                 }
             }
         } else if shouldAnimateDrag {
-            applyAnimatedTableDiff(from: oldIDs, to: newIDs, isDrag: true)
+            applyAnimatedTableDiff(from: oldIDs, to: newIDs, style: .drag)
+        } else if shouldAnimateGroupToggle {
+            applyAnimatedTableDiff(from: oldIDs, to: newIDs, style: .groupToggle)
         } else if shouldAnimateMutation {
-            applyAnimatedTableDiff(from: oldIDs, to: newIDs, isDrag: false)
+            applyAnimatedTableDiff(from: oldIDs, to: newIDs, style: .mutation)
         } else {
             taskTableView.reloadData()
         }
@@ -238,8 +270,79 @@ extension MainPanelView: NSTableViewDataSource, NSTableViewDelegate {
         updateGuardRowFrames()
     }
 
-    /// Smoothly animates row/group push-away displacement during drag reorder AND smooth fade-out / slide-up on deletion/insertion.
-    private func applyAnimatedTableDiff(from oldIDs: [String], to newIDs: [String], isDrag: Bool) {
+    private enum TableDiffStyle {
+        case drag
+        case mutation
+        case groupToggle
+    }
+
+    /// Returns `true` when switching between "All" and a specific group can animate via live
+    /// `NSTableView` row diffs (keeping every shared group header & task mounted at full 1.0 opacity
+    /// with zero bitmap swap and zero Porter-Duff opacity dip).
+    func canUseLiveGroupDiff(from: String?, to: String?) -> Bool {
+        guard from != to, (from == nil) != (to == nil) else { return false }
+        guard !DotistMotion.shouldReduceMotion,
+              window?.isVisible == true,
+              drag == nil, model.dragId == nil,
+              editingTaskID == nil, draftAfterTaskID == nil, addingToGroup == nil,
+              !isFinalizingGroupCollapse,
+              !groupCollapseMotions.values.contains(where: { $0.fraction > 0.001 && $0.fraction < 0.999 }),
+              !presentedEntries.isEmpty,
+              taskTableView.numberOfRows == presentedEntries.count else { return false }
+        let sharedGroupID = to ?? from!
+        let visible = taskTableView.rows(in: taskTableView.visibleRect)
+        guard visible.length > 0 else { return false }
+        var hasVisibleShared = false
+        for rowIdx in visible.location..<(visible.location + visible.length) where presentedEntries.indices.contains(rowIdx) {
+            let entry = presentedEntries[rowIdx]
+            if entry.row?.task.category == sharedGroupID || entry.group?.id == sharedGroupID {
+                hasVisibleShared = true
+                break
+            }
+        }
+        guard hasVisibleShared else { return false }
+        if let targetGroup = to {
+            let hasRenderedTask = presentedEntries.contains { $0.row?.task.category == targetGroup }
+            if !hasRenderedTask {
+                let filtered = model.filteredTasks(
+                    scope: state.scope,
+                    groupID: targetGroup,
+                    tag: state.activeTag,
+                    customRange: customDateRange
+                )
+                if filtered.matches.isEmpty { return false }
+            }
+        }
+        return true
+    }
+
+    private func refreshVisibleCellsInPlace(isDrag: Bool) {
+        let visible = taskTableView.rows(in: taskTableView.visibleRect)
+        guard visible.length > 0 else { return }
+        var headerIndexes = IndexSet()
+        for rowIdx in visible.location..<(visible.location + visible.length) {
+            if let cell = taskTableView.view(atColumn: 0, row: rowIdx, makeIfNecessary: false) as? TaskRowCellView {
+                if !isDrag, presentedEntries.indices.contains(rowIdx), let info = presentedEntries[rowIdx].row {
+                    cell.configure(panel: self, row: info)
+                } else {
+                    cell.refreshVisualState()
+                }
+            } else if !isDrag,
+                      let header = taskTableView.view(atColumn: 0, row: rowIdx, makeIfNecessary: false) as? GroupHeaderCellView,
+                      presentedEntries.indices.contains(rowIdx),
+                      case .groupHeader(let group, let region, _, let empty, let afterTaskID, let inset, let visibleHeader) = presentedEntries[rowIdx].kind {
+                header.configure(panel: self, group: group, region: region, empty: empty, afterTaskID: afterTaskID, topInset: inset, visible: visibleHeader)
+                headerIndexes.insert(rowIdx)
+            }
+        }
+        if !headerIndexes.isEmpty {
+            taskTableView.noteHeightOfRows(withIndexesChanged: headerIndexes)
+        }
+    }
+
+    /// Smoothly animates row/group push-away displacement during drag reorder, smooth fade/collapse on
+    /// `All <-> Group` switches (keeping shared rows live at 1.0 opacity), and deletion/insertion mutations.
+    private func applyAnimatedTableDiff(from oldIDs: [String], to newIDs: [String], style: TableDiffStyle) {
         let newSet = Set(newIDs)
         let oldSet = Set(oldIDs)
         var working = oldIDs
@@ -254,11 +357,28 @@ extension MainPanelView: NSTableViewDataSource, NSTableViewDelegate {
         }
 
         let targetCommonOrder = newIDs.filter { oldSet.contains($0) }
-        let removeAnim: NSTableView.AnimationOptions = isDrag ? .effectFade : [.effectFade, .slideUp]
-        let insertAnim: NSTableView.AnimationOptions = isDrag ? .effectFade : [.effectFade, .slideDown]
+        let removeAnim: NSTableView.AnimationOptions
+        let insertAnim: NSTableView.AnimationOptions
+        let duration: TimeInterval
+        switch style {
+        case .drag:
+            removeAnim = .effectFade
+            insertAnim = .effectFade
+            duration = 0.16
+        case .groupToggle:
+            // Pure fade + height collapse keeps surviving group headers and tasks rock-solid at 1.0 opacity
+            // and lets groups below glide smoothly into place without overlapping neighbors.
+            removeAnim = .effectFade
+            insertAnim = .effectFade
+            duration = 0.22
+        case .mutation:
+            removeAnim = [.effectFade, .slideUp]
+            insertAnim = [.effectFade, .slideDown]
+            duration = 0.22
+        }
 
         NSAnimationContext.runAnimationGroup { ctx in
-            ctx.duration = isDrag ? 0.16 : 0.22
+            ctx.duration = duration
             ctx.timingFunction = DotistMotion.snappyEaseOut
             taskTableView.beginUpdates()
             if !removed.isEmpty {
@@ -278,23 +398,7 @@ extension MainPanelView: NSTableViewDataSource, NSTableViewDelegate {
                 taskTableView.insertRows(at: inserted, withAnimation: insertAnim)
             }
             taskTableView.endUpdates()
-        }
-        let visible = taskTableView.rows(in: taskTableView.visibleRect)
-        if visible.length > 0 {
-            for rowIdx in visible.location..<(visible.location + visible.length) {
-                if let cell = taskTableView.view(atColumn: 0, row: rowIdx, makeIfNecessary: false) as? TaskRowCellView {
-                    if !isDrag, presentedEntries.indices.contains(rowIdx), let info = presentedEntries[rowIdx].row {
-                        cell.configure(panel: self, row: info)
-                    } else {
-                        cell.refreshVisualState()
-                    }
-                } else if !isDrag,
-                          let header = taskTableView.view(atColumn: 0, row: rowIdx, makeIfNecessary: false) as? GroupHeaderCellView,
-                          presentedEntries.indices.contains(rowIdx),
-                          case .groupHeader(let group, let region, _, let empty, let afterTaskID, let inset, let visibleHeader) = presentedEntries[rowIdx].kind {
-                    header.configure(panel: self, group: group, region: region, empty: empty, afterTaskID: afterTaskID, topInset: inset, visible: visibleHeader)
-                }
-            }
+            refreshVisibleCellsInPlace(isDrag: style == .drag)
         }
     }
 

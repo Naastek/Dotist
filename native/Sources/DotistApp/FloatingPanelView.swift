@@ -245,7 +245,6 @@ final class FloatingPanelHostView: FlippedView {
         motion.refreshBaseWidth()
         motion.refreshShadow()
         refreshBubbleDetails()
-        syncSurfaceColor()
         updateSurfaceAndMaskGeometry()
     }
 
@@ -285,7 +284,6 @@ final class FloatingPanelHostView: FlippedView {
         let animating = motion.animationInProgress
 
         refreshBubbleDetails()
-        syncSurfaceColor()
         updateLayoutGeometry()
 
         let targetExpandedAlpha: CGFloat = isBubble ? 0 : 1
@@ -357,7 +355,9 @@ final class FloatingPanelHostView: FlippedView {
             onRight: motion.bubbleOnRight,
             reveal: hoverReveal,
             baseWidth: 48 + extra,
-            frameInsets: motion.surface.value
+            frameInsets: motion.surface.value,
+            material: model.settings.resolvedPanelMaterial,
+            groupColor: model.themeColor(forGroup: colorState.groupID)
         )
 
         let shape = FloatingPanelShape(

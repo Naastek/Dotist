@@ -786,4 +786,156 @@ final class TaskContentPresentationTests: XCTestCase {
         try await clock.advance(by: 0.22)
         XCTAssertEqual(opacity.offsetY, 0, accuracy: 0.001)
     }
+
+    func testAllAndGroupSwitchUsesPureCrossfadeWithoutVerticalSlideWhileSiblingGroupsStillSlide() async throws {
+        let clock = TaskContentTestClock()
+        defer { clock.restore() }
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("dotist-all-work-slide-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = try TaskStore(databasePath: directory.appendingPathComponent("tasks.sqlite").path)
+        _ = try store.updateGroup("work", name: "Work")
+        _ = try store.updateGroup("life", name: "Life")
+        _ = try store.addTask(title: "Work item A", category: "work")
+        _ = try store.addTask(title: "Life item B", category: "life")
+        let model = try AppModel(store: store)
+        let defaults = try makeTestDefaults(prefix: "all-work-slide")
+        let state = TaskPanelState(groupID: nil, scope: "all", collapseStore: TaskGroupCollapseStore(defaults: defaults))
+        let panel = MainPanelView(
+            model: model,
+            state: state,
+            showViews: {},
+            showSearch: {},
+            showSettings: {},
+            showGroupPanel: { _ in },
+            collapse: {},
+            primary: false
+        )
+        let fixture = OffscreenFixture(panel, size: CGSize(width: 364, height: 480), opaqueWhite: true)
+        defer { fixture.close() }
+        _ = try await fixture.capture(scale: 2)
+
+        // 1) All (nil) -> Work: must NOT slide vertically (would split identical Work header & tasks into double-vision ghosts).
+        state.groupID = "work"
+        _ = try await fixture.capture(scale: 2)
+        XCTAssertEqual(panel.contentTransitionOpacity.offsetY, 0, accuracy: 0.001, "All -> Work must start with zero vertical slide")
+        try await clock.advance(by: 0.08)
+        XCTAssertGreaterThan(panel.contentTransitionView.outgoingOpacity, 0.2)
+        XCTAssertLessThan(panel.contentTransitionView.outgoingOpacity, 0.8)
+        XCTAssertEqual(panel.contentTransitionOpacity.offsetY, 0, accuracy: 0.001, "All -> Work must stay at zero vertical offset mid-transition")
+        XCTAssertEqual(panel.taskScrollView.layer?.transform.m42 ?? 0, 0, accuracy: 0.001)
+        XCTAssertEqual(panel.contentTransitionView.layer?.transform.m42 ?? 0, 0, accuracy: 0.001)
+        try await clock.advance(by: 0.14)
+        XCTAssertEqual(panel.contentTransitionView.outgoingOpacity, 0)
+
+        // 2) Work -> All (nil): must NOT slide vertically either.
+        state.groupID = nil
+        _ = try await fixture.capture(scale: 2)
+        XCTAssertEqual(panel.contentTransitionOpacity.offsetY, 0, accuracy: 0.001, "Work -> All must start with zero vertical slide")
+        try await clock.advance(by: 0.08)
+        XCTAssertGreaterThan(panel.contentTransitionView.outgoingOpacity, 0.2)
+        XCTAssertEqual(panel.contentTransitionOpacity.offsetY, 0, accuracy: 0.001, "Work -> All must stay at zero vertical offset mid-transition")
+        try await clock.advance(by: 0.14)
+        XCTAssertEqual(panel.contentTransitionView.outgoingOpacity, 0)
+
+        // 3) Paired positive case: sibling groups Work -> Life -> Work still slide directionally.
+        state.groupID = "work"
+        _ = try await fixture.capture(scale: 2)
+        try await clock.advance(by: 0.22)
+
+        state.groupID = "life"
+        _ = try await fixture.capture(scale: 2)
+        try await clock.advance(by: 0.08)
+        XCTAssertGreaterThan(panel.contentTransitionOpacity.offsetY, 1.0, "Sibling switch Work -> Life must still slide upward from +offsetY")
+        try await clock.advance(by: 0.14)
+
+        state.groupID = "work"
+        _ = try await fixture.capture(scale: 2)
+        try await clock.advance(by: 0.08)
+        XCTAssertLessThan(panel.contentTransitionOpacity.offsetY, -1.0, "Sibling switch Life -> Work must still slide downward from -offsetY")
+        try await clock.advance(by: 0.14)
+        XCTAssertEqual(panel.contentTransitionOpacity.offsetY, 0, accuracy: 0.001)
+    }
+
+    func testLiveVisibleAllAndGroupSwitchUsesLiveTableDiffWithoutSnapshotOrAlphaDip() async throws {
+        _ = NSApplication.shared
+        guard NSScreen.main != nil else {
+            throw XCTSkip("Live visible window check requires a WindowServer display")
+        }
+        let clock = TaskContentTestClock()
+        defer { clock.restore() }
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("dotist-live-diff-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = try TaskStore(databasePath: directory.appendingPathComponent("tasks.sqlite").path)
+        _ = try store.updateGroup("work", name: "Work")
+        _ = try store.updateGroup("life", name: "Life")
+        let emptyGroup = try store.addGroup(name: "Empty")
+        _ = try store.addTask(title: "Work task 1", category: "work")
+        _ = try store.addTask(title: "Life task 1", category: "life")
+        let model = try AppModel(store: store)
+        let defaults = try makeTestDefaults(prefix: "live-diff")
+        let state = TaskPanelState(groupID: nil, scope: "all", collapseStore: TaskGroupCollapseStore(defaults: defaults))
+        let panel = MainPanelView(
+            model: model,
+            state: state,
+            showViews: {},
+            showSearch: {},
+            showSettings: {},
+            showGroupPanel: { _ in },
+            collapse: {},
+            primary: false
+        )
+        let window = NSWindow(
+            contentRect: CGRect(x: -4000, y: -4000, width: 364, height: 480),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        window.contentView = panel
+        panel.frame = CGRect(x: 0, y: 0, width: 364, height: 480)
+        window.orderFront(nil)
+        defer { window.close() }
+        panel.layoutSubtreeIfNeeded()
+        panel.displayIfNeeded()
+
+        XCTAssertTrue(panel.canUseLiveGroupDiff(from: nil, to: "work"), "Visible All -> Work must use live table diff")
+        XCTAssertTrue(panel.canUseLiveGroupDiff(from: nil, to: "life"), "Visible All -> Life must use live table diff")
+        XCTAssertFalse(panel.canUseLiveGroupDiff(from: "work", to: "life"), "Disjoint Work -> Life must use snapshot transition")
+        XCTAssertFalse(panel.canUseLiveGroupDiff(from: nil, to: emptyGroup.id), "All -> Empty group must fall back to empty-state transition")
+
+        let workHeaderBefore = try XCTUnwrap(panel.taskTableView.view(atColumn: 0, row: 0, makeIfNecessary: false))
+        let workTaskBefore = try XCTUnwrap(panel.taskTableView.view(atColumn: 0, row: 1, makeIfNecessary: false))
+
+        // Switch All -> Work: must NOT snapshot, must keep taskScrollView at alpha 1.0, and keep Work cells mounted.
+        state.groupID = "work"
+        XCTAssertFalse(panel.contentTransitionView.isTransitioning, "All -> Work must bypass full-viewport snapshot completely")
+        XCTAssertEqual(panel.taskScrollView.alphaValue, 1.0, accuracy: 0.001, "Live table must stay at 1.0 opacity with zero Porter-Duff dip")
+        await withCheckedContinuation { cont in DispatchQueue.main.async { cont.resume() } }
+        panel.layoutSubtreeIfNeeded()
+        XCTAssertFalse(panel.contentTransitionView.isTransitioning)
+        XCTAssertEqual(panel.taskScrollView.alphaValue, 1.0, accuracy: 0.001)
+        let workHeaderAfter = try XCTUnwrap(panel.taskTableView.view(atColumn: 0, row: 0, makeIfNecessary: false))
+        let workTaskAfter = try XCTUnwrap(panel.taskTableView.view(atColumn: 0, row: 1, makeIfNecessary: false))
+        XCTAssertTrue(workHeaderBefore === workHeaderAfter, "Work group header view must stay mounted without rebuild flash")
+        XCTAssertTrue(workTaskBefore === workTaskAfter, "Work task row view must stay mounted without rebuild flash")
+
+        // Switch Work -> All: still live diff, zero snapshot, Work views stay mounted.
+        state.groupID = nil
+        XCTAssertFalse(panel.contentTransitionView.isTransitioning)
+        XCTAssertEqual(panel.taskScrollView.alphaValue, 1.0, accuracy: 0.001)
+        await withCheckedContinuation { cont in DispatchQueue.main.async { cont.resume() } }
+        panel.layoutSubtreeIfNeeded()
+        XCTAssertFalse(panel.contentTransitionView.isTransitioning)
+        XCTAssertEqual(panel.taskScrollView.alphaValue, 1.0, accuracy: 0.001)
+        XCTAssertTrue(panel.taskTableView.view(atColumn: 0, row: 0, makeIfNecessary: false) === workHeaderAfter)
+        XCTAssertTrue(panel.taskTableView.view(atColumn: 0, row: 1, makeIfNecessary: false) === workTaskAfter)
+
+        // Paired positive case: Disjoint Work -> Life still captures snapshot AND hides live table atomically (no 1-frame double-stack).
+        state.groupID = "work"
+        await withCheckedContinuation { cont in DispatchQueue.main.async { cont.resume() } }
+        state.groupID = "life"
+        XCTAssertTrue(panel.contentTransitionView.isTransitioning, "Disjoint Work -> Life should still use viewport transition")
+        XCTAssertLessThanOrEqual(panel.taskScrollView.alphaValue, 0.01, "Live table must hide atomically on snapshot capture to prevent 1-frame double-stack")
+        panel.contentTransitionView.stop(publishOpacity: true)
+    }
 }
