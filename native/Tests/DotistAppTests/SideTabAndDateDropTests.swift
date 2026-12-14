@@ -584,4 +584,70 @@ final class SideTabAndDateDropTests: XCTestCase {
         await waitUntil { model.tasks.first(where: { $0.id == overdue1.id })?.dueDate == yesterday }
         XCTAssertEqual(model.tasks.first(where: { $0.id == overdue1.id })?.dueDate, yesterday)
     }
+
+    func testSideTabsLocalMonitorPassesMouseEventsWithoutTouchingKeyCode() throws {
+        _ = NSApplication.shared
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("dotist-sidetab-monitor-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = try TaskStore(databasePath: dir.appendingPathComponent("tasks.sqlite").path)
+        let model = try AppModel(store: store)
+        let defaults = try makeTestDefaults(prefix: "sidetab-monitor")
+        let state = TaskPanelState(collapseStore: TaskGroupCollapseStore(defaults: defaults))
+        let panel = DotistPanel(
+            contentRect: CGRect(x: 400, y: 120, width: 364, height: 620),
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
+        panel.isReleasedWhenClosed = false
+        let motion = PanelMotion(model: model, panel: panel, size: panel.frame.size, title: { "" })
+        let sideTabs = SideTabsController(
+            parent: panel,
+            model: model,
+            state: state,
+            motion: motion,
+            environment: .init(
+                time: { 10 },
+                mouse: { CGPoint(x: 500, y: 300) },
+                mouseButtons: { 0 },
+                visible: { _ in true },
+                visibleMinX: { _ in 0 },
+                reduceMotion: { true },
+                desktopEvents: false,
+                inputMonitors: false
+            )
+        )
+        defer { sideTabs.stop(); motion.stop(); panel.close() }
+
+        let mouseTypes: [NSEvent.EventType] = [.mouseMoved, .leftMouseDown, .leftMouseDragged, .leftMouseUp]
+        for type in mouseTypes {
+            let event = try XCTUnwrap(NSEvent.mouseEvent(
+                with: type,
+                location: NSPoint(x: 100, y: 100),
+                modifierFlags: [],
+                timestamp: 1.0,
+                windowNumber: panel.windowNumber,
+                context: nil,
+                eventNumber: 1,
+                clickCount: 1,
+                pressure: type == .leftMouseUp || type == .mouseMoved ? 0 : 1
+            ))
+            let forwarded = sideTabs.handleLocalMonitorEvent(event)
+            XCTAssertTrue(forwarded === event, "Local monitor must forward \(type) without throwing on NSEvent.keyCode")
+        }
+
+        let esc = try XCTUnwrap(NSEvent.keyEvent(
+            with: .keyDown,
+            location: .zero,
+            modifierFlags: [],
+            timestamp: 2.0,
+            windowNumber: panel.windowNumber,
+            context: nil,
+            characters: "\u{1B}",
+            charactersIgnoringModifiers: "\u{1B}",
+            isARepeat: false,
+            keyCode: 53
+        ))
+        XCTAssertTrue(sideTabs.handleLocalMonitorEvent(esc) === esc, "Escape without active side-tab press must pass through")
+    }
 }

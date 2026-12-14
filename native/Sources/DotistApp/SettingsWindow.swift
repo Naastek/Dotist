@@ -327,8 +327,12 @@ final class SettingsWindowView: FlippedView {
             return
         }
         if isDraggingSlider {
-            pendingSyncAfterSliderDrag = true
-            return
+            if (NSEvent.pressedMouseButtons & 1) == 0 {
+                isDraggingSlider = false
+            } else {
+                pendingSyncAfterSliderDrag = true
+                return
+            }
         }
         guard !pendingSyncScheduled else { return }
         pendingSyncScheduled = true
@@ -344,8 +348,12 @@ final class SettingsWindowView: FlippedView {
                 return
             }
             if self.isDraggingSlider {
-                self.pendingSyncAfterSliderDrag = true
-                return
+                if (NSEvent.pressedMouseButtons & 1) == 0 {
+                    self.isDraggingSlider = false
+                } else {
+                    self.pendingSyncAfterSliderDrag = true
+                    return
+                }
             }
             self.needsSyncWhenVisible = false
             self.syncAll()

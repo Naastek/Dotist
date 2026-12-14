@@ -1211,22 +1211,12 @@ final class SideTabsController: NSObject {
         if environment.desktopEvents && environment.inputMonitors {
             localMonitor = NSEvent.addLocalMonitorForEvents(matching: [.mouseMoved, .leftMouseDragged, .leftMouseDown, .leftMouseUp, .keyDown]) { [weak self] event in
                 let eventType = event.type
-                let keyCode = event.keyCode
+                let keyCode: UInt16? = eventType == .keyDown ? event.keyCode : nil
                 let location = event.locationInWindow
                 let eventWindow = event.window
                 let consume = MainActor.assumeIsolated { () -> Bool in
                     guard let self else { return false }
-                    if eventType == .keyDown, keyCode == 53, self.press != nil {
-                        self.cancelDrag(); self.synchronize(); return true
-                    }
-                    guard eventType != .keyDown else { return false }
-                    // Avoid redundant synchronize() when SideTabItemView handles clicks/drags on our own panel.
-                    if eventWindow === self.window && eventType != .mouseMoved {
-                        return false
-                    }
-                    let point = eventWindow?.convertPoint(toScreen: location) ?? NSEvent.mouseLocation
-                    self.handlePointerEvent(at: point)
-                    return false
+                    return self.shouldConsumeLocalEvent(type: eventType, keyCode: keyCode, locationInWindow: location, eventWindow: eventWindow)
                 }
                 return consume ? nil : event
             }
@@ -1237,6 +1227,40 @@ final class SideTabsController: NSObject {
             }
         }
         synchronize()
+    }
+
+    /// Testable entry point mirroring the local NSEvent monitor without invoking `NSEvent.keyCode` on mouse events.
+    func handleLocalMonitorEvent(_ event: NSEvent) -> NSEvent? {
+        let eventType = event.type
+        let keyCode: UInt16? = eventType == .keyDown ? event.keyCode : nil
+        let consume = shouldConsumeLocalEvent(
+            type: eventType,
+            keyCode: keyCode,
+            locationInWindow: event.locationInWindow,
+            eventWindow: event.window
+        )
+        return consume ? nil : event
+    }
+
+    private func shouldConsumeLocalEvent(
+        type eventType: NSEvent.EventType,
+        keyCode: UInt16?,
+        locationInWindow location: CGPoint,
+        eventWindow: NSWindow?
+    ) -> Bool {
+        if eventType == .keyDown, keyCode == 53, press != nil {
+            cancelDrag()
+            synchronize()
+            return true
+        }
+        guard eventType != .keyDown else { return false }
+        // Avoid redundant synchronize() when SideTabItemView handles clicks/drags on our own panel.
+        if eventWindow === window && eventType != .mouseMoved {
+            return false
+        }
+        let point = eventWindow?.convertPoint(toScreen: location) ?? NSEvent.mouseLocation
+        handlePointerEvent(at: point)
+        return false
     }
 
     isolated deinit { stop() }
