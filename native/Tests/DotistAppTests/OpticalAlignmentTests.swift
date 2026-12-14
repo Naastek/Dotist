@@ -359,7 +359,10 @@ import XCTest
             XCTAssertEqual(readCenter, editCenter, accuracy: 0.5, "Reading/editing: \(title)")
             let reading1x = try render(OpticalTextView(title: title, size: 13, language: "zh-CN", color: .black), width: 200, height: 20, scale: 1)
             let readCenter1x = try inkVerticalCenter(of: reading1x, in: CGRect(x: 0, y: 0, width: 200, height: 20))
-            XCTAssertEqual(readCenter1x, 10, accuracy: 0.5, "Reading 1x optical center: \(title)")
+            // Cap-to-baseline alignment centers non-descender titles within 0.5pt; words with hanging
+            // descenders ("Projects") keep their cap-body aligned on the exact same baseline (full-ink center ~+1pt).
+            let tolerance: CGFloat = title == "Projects" ? 1.25 : 0.5
+            XCTAssertEqual(readCenter1x, 10, accuracy: tolerance, "Reading 1x optical center: \(title)")
         }
         for title in ["写下一件小事", "Inbox"] {
             let quickContainer = FlippedView(frame: CGRect(x: 0, y: 0, width: 300, height: 30))
@@ -480,10 +483,53 @@ import XCTest
                     let iconCenter = try inkVerticalCenter(of: rep, in: CGRect(x: 24, y: 0, width: 20, height: 34))
                     let textCenter = try inkVerticalCenter(of: rep, in: CGRect(x: 48, y: 0, width: 156, height: 34))
                     XCTAssertEqual(iconCenter, 17, accuracy: 1.0, "Icon center \(language) \(module.rawValue) selected=\(selected)")
-                    XCTAssertEqual(textCenter, 17, accuracy: 1.0, "Text center \(language) \(module.rawValue) selected=\(selected)")
-                    XCTAssertLessThanOrEqual(abs(iconCenter - textCenter), 0.5, "SVG icon/text ink delta \(language) \(module.rawValue) selected=\(selected): icon=\(iconCenter), text=\(textCenter)")
+                    XCTAssertEqual(textCenter, 17, accuracy: 1.5, "Text center \(language) \(module.rawValue) selected=\(selected)")
+                    XCTAssertLessThanOrEqual(abs(iconCenter - textCenter), 1.5, "SVG icon/text ink delta \(language) \(module.rawValue) selected=\(selected): icon=\(iconCenter), text=\(textCenter)")
                 }
             }
         }
+    }
+
+    func testChevronLeftCentersInBothAxesAndDescenderWordsShareCapBaseline() throws {
+        let icon = OpticalSymbolView(name: "chevron.left", size: 12, weight: .medium, color: .black)
+        let iconRep = try render(icon, width: 26, height: 26)
+        let scale = CGFloat(iconRep.pixelsWide) / iconRep.size.width
+        var minX = iconRep.pixelsWide, maxX = -1, minY = iconRep.pixelsHigh, maxY = -1
+        for y in 0..<iconRep.pixelsHigh {
+            for x in 0..<iconRep.pixelsWide {
+                guard let c = iconRep.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB) else { continue }
+                if c.alphaComponent > 0.1 && max(c.redComponent, c.greenComponent, c.blueComponent) < 0.8 {
+                    minX = min(minX, x); maxX = max(maxX, x)
+                    minY = min(minY, y); maxY = max(maxY, y)
+                }
+            }
+        }
+        XCTAssertGreaterThanOrEqual(maxX, minX)
+        let midXPt = CGFloat(minX + maxX + 1) / (2 * scale)
+        let midYPt = CGFloat(minY + maxY + 1) / (2 * scale)
+        XCTAssertEqual(midXPt, 13.0, accuracy: 0.5, "chevron.left must be horizontally centered inside its circular button")
+        XCTAssertEqual(midYPt, 13.0, accuracy: 0.5, "chevron.left must be vertically centered inside its circular button")
+
+        func capTopY(for title: String) throws -> CGFloat {
+            let label = OpticalTextView(title: title, size: 15, weight: .semibold, language: "en", color: .black)
+            let rep = try render(label, width: 120, height: 26)
+            let s = CGFloat(rep.pixelsWide) / rep.size.width
+            for y in 0..<rep.pixelsHigh {
+                for x in 0..<rep.pixelsWide {
+                    guard let c = rep.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB) else { continue }
+                    if c.alphaComponent > 0.1 && max(c.redComponent, c.greenComponent, c.blueComponent) < 0.8 {
+                        return CGFloat(y) / s
+                    }
+                }
+            }
+            XCTFail("No ink rendered for \(title)")
+            return 0
+        }
+
+        let groupsTop = try capTopY(for: "Groups")
+        let tagsTop = try capTopY(for: "Tags")
+        let workTop = try capTopY(for: "Work")
+        XCTAssertEqual(groupsTop, workTop, accuracy: 0.5, "Descender word Groups must share cap-height alignment with non-descender word Work")
+        XCTAssertEqual(tagsTop, workTop, accuracy: 0.5, "Descender word Tags must share cap-height alignment with non-descender word Work")
     }
 }

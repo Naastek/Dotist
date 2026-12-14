@@ -2,38 +2,82 @@ import AppKit
 import CoreGraphics
 import QuartzCore
 
-/// Per-screen HDR / SDR detection so Liquid Glass adapts automatically when a window sits on
-/// or moves onto a non-HDR (SDR) display where highlights above 1.0 luminance clip to flat white.
+/// Continuous optical profile of the active display, distinguishing physical panel capability
+/// (e.g. XDR Mini-LED wide-gamut HDR vs IPS SDR) from live EDR headroom (which shrinks dynamically
+/// even on XDR displays when system brightness is raised in bright rooms).
+struct DisplayOpticsProfile: Equatable {
+    /// Continuous live EDR headroom in `[0, 1]` (`0` = 1.0x SDR ceiling, `1` = >=2.0x full HDR headroom).
+    let headroom: CGFloat
+    /// True when the display hardware supports HDR / high-contrast wide gamut (`potential > 1.05`).
+    let isHDRCapable: Bool
+
+    static let standardHDR = DisplayOpticsProfile(headroom: 1.0, isHDRCapable: true)
+    static let standardSDR = DisplayOpticsProfile(headroom: 0.0, isHDRCapable: false)
+
+    /// Quantized cache bucket (`0...4`, 0.25 steps) to keep cached rim plates memory-bounded.
+    var headroomBucket: Int { Int((min(1, max(0, headroom)) * 4).rounded()) }
+    /// Convenience predicate when live EDR headroom is near the SDR 1.0 ceiling.
+    var isSDR: Bool { headroom < 0.15 }
+}
+
+/// Per-screen continuous HDR / SDR optics calibration so Liquid Glass maintains crystal sheen,
+/// balanced brightness, and legible edges across XDR HDR, high-brightness XDR, and IPS SDR monitors.
 @MainActor
 enum DotistDisplayOptics {
     #if DEBUG
+    static var profileOverride: DisplayOpticsProfile? = nil
     static var sdrOverride: Bool? = nil
     #endif
 
-    /// Returns true when the active display has no meaningful EDR headroom above SDR white (<= 1.05x).
-    static func isSDR(for window: NSWindow?) -> Bool {
+    /// Computes the live optical profile for `window`'s current screen.
+    static func profile(for window: NSWindow?) -> DisplayOpticsProfile {
         #if DEBUG
-        if let override = sdrOverride { return override }
+        if let override = profileOverride { return override }
+        if let sdr = sdrOverride { return sdr ? .standardSDR : .standardHDR }
         #endif
         let screen = window?.screen ?? NSScreen.main
-        guard let screen else { return false }
-        return screen.maximumExtendedDynamicRangeColorComponentValue <= 1.05
+        guard let screen else { return .standardHDR }
+        let edr = screen.maximumExtendedDynamicRangeColorComponentValue
+        let potential = screen.maximumPotentialExtendedDynamicRangeColorComponentValue
+        let headroom = min(1.0, max(0.0, (edr - 1.0) / 1.0))
+        return DisplayOpticsProfile(headroom: headroom, isHDRCapable: potential > 1.05)
     }
 
-    /// Subtle cool-silver body tint for uncolored Liquid Glass on SDR Light screens, restoring
-    /// luminance headroom below `#FFFFFF` so white specular rims visibly gleam instead of clipping.
+    /// Returns true when the active display has near-zero live EDR headroom above SDR white.
+    static func isSDR(for window: NSWindow?) -> Bool {
+        profile(for: window).isSDR
+    }
+
+    /// Neutral glass body tint calibrated continuously across HDR and SDR for both Light and Dark:
+    /// - Light SDR: cool-silver headroom tint carves ~7–8% luminance below #FFFFFF so white crystal glints shine.
+    /// - Light HDR: ultra-light cool whisper prevents large white panels from blinding at 500+ nits while staying crystalline.
+    /// - Dark SDR (IPS): deep cool obsidian suppresses IPS backlight grey-wash so facet highlights pop.
+    /// - Dark HDR (Mini-LED): clear (`nil`) so native Mini-LED deep contrast shines directly through glass.
+    static func neutralGlassTint(isDark: Bool, profile: DisplayOpticsProfile, isSatellite: Bool = false) -> NSColor? {
+        let h = min(1, max(0, profile.headroom))
+        if isDark {
+            guard !profile.isHDRCapable || h < 0.15 else { return nil }
+            let strength: CGFloat = (1 - h) * (profile.isHDRCapable ? 0.08 : (isSatellite ? 0.24 : 0.20))
+            guard strength > 0.01 else { return nil }
+            return NSColor(srgbRed: 0.055, green: 0.075, blue: 0.115, alpha: strength)
+        }
+        let sdrAlpha: CGFloat = isSatellite ? 0.24 : 0.21
+        let hdrAlpha: CGFloat = isSatellite ? 0.035 : 0.045
+        let alpha = sdrAlpha + (hdrAlpha - sdrAlpha) * h
+        return NSColor(srgbRed: 0.82, green: 0.865, blue: 0.935, alpha: alpha)
+    }
+
+    /// Backward-compatible helper for SDR elevated glass tint.
     static func neutralSDRElevatedTint(isDark: Bool) -> NSColor? {
-        guard !isDark else { return nil }
-        return NSColor(srgbRed: 0.85, green: 0.885, blue: 0.94, alpha: 0.14)
+        neutralGlassTint(isDark: isDark, profile: .standardSDR, isSatellite: false)
     }
 
-    /// Balanced frosted cool tint for nested glass pills (filter strip, composer dock) on Light screens,
-    /// eliminating SDR top/bottom specular blowout that otherwise leaves disconnected grey side arcs.
+    /// Balanced frosted cool tint for nested glass pills (legacy helper kept for tests/fallback).
     static func nestedGlassTint(isDark: Bool, isSDR: Bool) -> NSColor {
         if isDark {
-            return NSColor(srgbRed: 1, green: 1, blue: 1, alpha: isSDR ? 0.06 : 0.03)
+            return NSColor(srgbRed: 1, green: 1, blue: 1, alpha: isSDR ? 0.07 : 0.035)
         }
-        return NSColor(srgbRed: 0.86, green: 0.895, blue: 0.95, alpha: isSDR ? 0.22 : 0.10)
+        return NSColor(srgbRed: 0.84, green: 0.885, blue: 0.945, alpha: isSDR ? 0.24 : 0.11)
     }
 }
 
@@ -271,12 +315,37 @@ enum LiquidGlassOpticsRenderer {
     }
 
     /// Cached physical optical rim image (premultiplied sRGB RGBA, 0 interior alpha).
+    /// Convenience overload bridging binary `sdr` callers to continuous `DisplayOpticsProfile`.
     static func rimImage(size: CGSize, cornerRadius: CGFloat, form: FormKind, dark: Bool, scale: CGFloat, sdr: Bool = false) -> CGImage? {
+        rimImage(
+            size: size,
+            cornerRadius: cornerRadius,
+            form: form,
+            dark: dark,
+            scale: scale,
+            profile: sdr ? .standardSDR : .standardHDR
+        )
+    }
+
+    /// Cached crystal-gloss optical rim plate calibrated continuously to the display's live EDR headroom
+    /// and physical HDR capability (preventing double-white blowout on XDR while preserving luminous
+    /// crystal thickness and bevel glare on SDR Light & SDR IPS Dark screens).
+    static func rimImage(
+        size: CGSize,
+        cornerRadius: CGFloat,
+        form: FormKind,
+        dark: Bool,
+        scale: CGFloat,
+        profile: DisplayOpticsProfile
+    ) -> CGImage? {
         let wPt = max(1, (size.width * 2).rounded() / 2)
         let hPt = max(1, (size.height * 2).rounded() / 2)
         let rPt = max(0, (cornerRadius * 2).rounded() / 2)
         let s = effectiveScale(for: scale)
-        let key = "rim|\(wPt)|\(hPt)|\(rPt)|\(form.rawValue)|\(dark ? 1 : 0)|\(sdr ? 1 : 0)|\(s)" as NSString
+        let hBucket = profile.headroomBucket
+        let h = Double(hBucket) / 4.0 // quantized continuous headroom in [0, 1]
+        let sdrBlend = 1.0 - h
+        let key = "rim|\(wPt)|\(hPt)|\(rPt)|\(form.rawValue)|\(dark ? 1 : 0)|\(hBucket)|\(profile.isHDRCapable ? 1 : 0)|\(s)" as NSString
         if let cached = rimCache.object(forKey: key) { return cached }
 
         let pxW = max(1, Int((wPt * s).rounded()))
@@ -289,7 +358,12 @@ enum LiquidGlassOpticsRenderer {
         let hy = sdf.hy
         let r = sdf.r
 
-        // Optical parameters tuned per form from the-best-liquid-glass / LiquidGlassKit / lq
+        // Crystal-gloss optical parameters smoothly interpolated between SDR (h = 0) and HDR (h = 1):
+        // - HDR XDR: refined specular energy lets native NSGlassEffectView lead without chalky double-white blowout,
+        //   while keeping crisp micro-chromatic crystal sparkle.
+        // - SDR Light: stronger directional glass-thickness meniscus + high-clarity inner glare above cool-silver body.
+        // - SDR Dark (IPS): crisp grazing crystal highlight lifts facets out of IPS backlight floor.
+        let ipsDarkLift: Double = (dark && !profile.isHDRCapable) ? 1.18 : 1.0
         let bezelW: Double
         let glareR: Double
         let rimW: Double
@@ -298,35 +372,39 @@ enum LiquidGlassOpticsRenderer {
         let oppositeBias: Double
         let dispersionStrength: Double
         let meniscusStrength: Double
+        let rimGain: Double
 
         switch form {
         case .bubble:
             bezelW = 7.5
             glareR = 3.2
             rimW = 1.35
-            fresnelStrength = dark ? 0.24 : 0.34
-            glareStrength = dark ? 0.54 : 0.86
-            oppositeBias = dark ? 0.44 : 0.52
-            dispersionStrength = dark ? 0.11 : 0.13
-            meniscusStrength = dark ? 0.30 : (sdr ? 0.20 : 0.11)
+            fresnelStrength = dark ? (0.21 + 0.04 * sdrBlend) * ipsDarkLift : (0.31 + 0.06 * sdrBlend)
+            glareStrength = dark ? (0.48 + 0.09 * sdrBlend) * ipsDarkLift : (0.76 + 0.14 * sdrBlend)
+            oppositeBias = dark ? 0.44 : 0.50
+            dispersionStrength = dark ? 0.11 : 0.14
+            meniscusStrength = dark ? 0.28 : (0.11 + 0.12 * sdrBlend)
+            rimGain = dark ? (0.50 + 0.10 * sdrBlend) * ipsDarkLift : (0.80 + 0.12 * sdrBlend)
         case .strip:
             bezelW = 6.0
             glareR = 2.6
             rimW = 1.25
-            fresnelStrength = dark ? 0.20 : 0.30
-            glareStrength = dark ? 0.48 : 0.78
+            fresnelStrength = dark ? (0.18 + 0.04 * sdrBlend) * ipsDarkLift : (0.29 + 0.06 * sdrBlend)
+            glareStrength = dark ? (0.44 + 0.08 * sdrBlend) * ipsDarkLift : (0.74 + 0.12 * sdrBlend)
             oppositeBias = dark ? 0.40 : 0.46
-            dispersionStrength = dark ? 0.09 : 0.11
-            meniscusStrength = dark ? 0.28 : (sdr ? 0.19 : 0.10)
+            dispersionStrength = dark ? 0.095 : 0.12
+            meniscusStrength = dark ? 0.26 : (0.10 + 0.12 * sdrBlend)
+            rimGain = dark ? (0.48 + 0.10 * sdrBlend) * ipsDarkLift : (0.78 + 0.12 * sdrBlend)
         case .expanded:
             bezelW = 6.5
             glareR = 2.6
             rimW = 1.15
-            fresnelStrength = dark ? 0.16 : 0.24
-            glareStrength = dark ? 0.44 : 0.72
-            oppositeBias = dark ? 0.36 : 0.40
-            dispersionStrength = dark ? 0.07 : 0.09
-            meniscusStrength = dark ? 0.10 : (sdr ? 0.14 : 0.035)
+            fresnelStrength = dark ? (0.15 + 0.04 * sdrBlend) * ipsDarkLift : (0.24 + 0.06 * sdrBlend)
+            glareStrength = dark ? (0.40 + 0.10 * sdrBlend) * ipsDarkLift : (0.70 + 0.14 * sdrBlend)
+            oppositeBias = dark ? 0.38 : 0.46
+            dispersionStrength = dark ? 0.085 : 0.115
+            meniscusStrength = dark ? 0.10 : (0.045 + 0.125 * sdrBlend)
+            rimGain = dark ? (0.48 + 0.12 * sdrBlend) * ipsDarkLift : (0.81 + 0.10 * sdrBlend)
         }
 
         let maxActiveDepth = max(bezelW, glareR * 3.2) + 1.5
@@ -395,7 +473,7 @@ enum LiquidGlassOpticsRenderer {
                 let rimMask = 1.0 - smoothstep(rimW * 0.25, rimW, dIn)
                 let flankQuiet = 0.14 + 0.86 * pow(abs(nl), 1.85)
                 let directionalWeight = nl >= 0.0 ? 1.0 : (0.55 + 0.35 * oppositeBias)
-                let rim = rimMask * flankQuiet * directionalWeight * (dark ? 0.58 : 0.88)
+                let rim = rimMask * flankQuiet * directionalWeight * rimGain
 
                 // Combine white specular energy
                 let specWhite = min(1.0, fresnel * fresnelStrength + glare * 0.58 + rim * 0.78)
@@ -407,17 +485,19 @@ enum LiquidGlassOpticsRenderer {
                 let warmShift = prismZone * outerBand * dispersionStrength
                 let coolShift = prismZone * innerBand * dispersionStrength
 
-                // 5. Whisper-thin contact meniscus hairline (keeps silhouette crisp on pure white;
-                // on SDR Light displays, extends a balanced 360° cool refractive contour so top/bottom edges never vanish)
-                let meniscusMask = exp(-dIn / (sdr && !dark ? 0.85 : 0.65)) * (1.0 - smoothstep(0.8, 1.7, dIn))
-                // Slightly firmer on the shadow/bottom-trailing side, softer under direct top-left light
-                let meniscusDir = (sdr && !dark) ? (0.82 + 0.18 * max(-nl, 0.0)) : (0.65 + 0.35 * max(-nl, 0.0))
+                // 5. Directional glass-thickness meniscus:
+                // Smoothly strengthens as EDR headroom approaches 0 on Light screens so the outermost
+                // 0..0.75pt cut edge carries crisp refractive definition (firmer on the bottom-trailing
+                // shadow lip, razor-delicate on the top-leading light edge) while inner specular gleams just inside.
+                let meniscusDecay = !dark ? (0.65 + 0.25 * sdrBlend) : 0.65
+                let meniscusMask = exp(-dIn / meniscusDecay) * (1.0 - smoothstep(0.8, 1.75, dIn))
+                let meniscusDir = !dark
+                    ? ((0.65 + 0.15 * sdrBlend) + (0.35 - 0.10 * sdrBlend) * max(-nl, 0.0))
+                    : (0.65 + 0.35 * max(-nl, 0.0))
                 let meniscusAlpha = meniscusMask * meniscusDir * meniscusStrength
 
-                // Composite meniscus (dark cool slate) under specular + prismatic light (additive)
-                // On SDR Light, let the outermost 0..0.75pt lip carry a crisp cool meniscus while
-                // white Fresnel specular glare ramps cleanly just inside so the top edge gleams over #FFFFFF.
-                let specEffective = (sdr && !dark) ? specWhite * smoothstep(0.45, 1.15, dIn) : specWhite
+                let lipRamp = !dark ? (1.0 - sdrBlend * (1.0 - smoothstep(0.45, 1.15, dIn))) : 1.0
+                let specEffective = specWhite * lipRamp
                 let outAlpha = min(1.0, (specEffective + meniscusAlpha * (1.0 - specEffective)) * coverage)
                 if outAlpha <= 0.002 { continue }
 
@@ -568,24 +648,41 @@ final class PhysicalLiquidGlassRimView: NSView {
     }
 
     private var isBatchUpdating = false
-    var isSDR: Bool = false { didSet { if !isBatchUpdating && isSDR != oldValue { updateRim() } } }
+    var opticsProfile: DisplayOpticsProfile = .standardHDR {
+        didSet { if !isBatchUpdating && opticsProfile != oldValue { updateRim() } }
+    }
+    var isSDR: Bool {
+        get { opticsProfile.isSDR }
+        set { opticsProfile = newValue ? .standardSDR : .standardHDR }
+    }
 
-    func configure(cornerRadius: CGFloat, compact: Bool, isDark: Bool, transitioning: Bool, isSDR: Bool = false) {
+    func configure(cornerRadius: CGFloat, compact: Bool, isDark: Bool, transitioning: Bool, profile: DisplayOpticsProfile) {
         let changed = self.cornerRadius != cornerRadius
             || self.compact != compact
             || self.isDark != isDark
             || self.transitioning != transitioning
-            || self.isSDR != isSDR
+            || self.opticsProfile.headroomBucket != profile.headroomBucket
+            || self.opticsProfile.isHDRCapable != profile.isHDRCapable
         isBatchUpdating = true
         self.cornerRadius = cornerRadius
         self.compact = compact
         self.isDark = isDark
         self.transitioning = transitioning
-        self.isSDR = isSDR
+        self.opticsProfile = profile
         isBatchUpdating = false
         if changed || imageLayer.contents == nil {
             updateRim()
         }
+    }
+
+    func configure(cornerRadius: CGFloat, compact: Bool, isDark: Bool, transitioning: Bool, isSDR: Bool = false) {
+        configure(
+            cornerRadius: cornerRadius,
+            compact: compact,
+            isDark: isDark,
+            transitioning: transitioning,
+            profile: isSDR ? .standardSDR : .standardHDR
+        )
     }
 
     func updateRim() {
@@ -631,7 +728,7 @@ final class PhysicalLiquidGlassRimView: NSView {
                     form: form,
                     dark: isDark,
                     scale: scale,
-                    sdr: isSDR
+                    profile: opticsProfile
                 )
             }
         }

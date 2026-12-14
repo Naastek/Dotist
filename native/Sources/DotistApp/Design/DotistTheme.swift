@@ -1,10 +1,20 @@
 import AppKit
 import DotistCore
 
-/// Luminous chromatic pigments tuned for native macOS 26/27 `NSGlassEffectView.tintColor`.
-/// High-clarity chromatic values refract cleanly through Apple's Liquid Glass shader without turning muddy/gray.
+/// Luminous Display P3 chromatic pigments tuned for native macOS 26/27 `NSGlassEffectView.tintColor`.
+/// Adapts density smoothly across HDR XDR and SDR IPS displays so large panels stay luminous
+/// without blinding on XDR while preserving crisp chromatic identity on SDR.
 enum DotistTheme {
     static func tint(_ color: DotistGroupColor, _ scheme: DotistColorScheme) -> NSColor {
+        tint(color, scheme, profile: .standardHDR, largeSurface: false)
+    }
+
+    static func tint(
+        _ color: DotistGroupColor,
+        _ scheme: DotistColorScheme,
+        profile: DisplayOpticsProfile,
+        largeSurface: Bool = false
+    ) -> NSColor {
         guard color != .none else { return .clear }
         let light: UInt32
         let dark: UInt32
@@ -19,7 +29,20 @@ enum DotistTheme {
         case .purple: (light, dark) = (0x966ceb, 0x845cd6)
         case .pink: (light, dark) = (0xea6aa6, 0xd15892)
         }
-        return rgb(scheme == .dark ? dark : light).withAlphaComponent(scheme == .dark ? 0.24 : 0.22)
+        let h = min(1, max(0, profile.headroom))
+        let alpha: CGFloat
+        if scheme == .dark {
+            // SDR IPS benefits from slightly firmer chroma to counter backlight wash; HDR Mini-LED stays crystalline.
+            let hdrA: CGFloat = largeSurface ? 0.19 : 0.24
+            let sdrA: CGFloat = largeSurface ? 0.25 : 0.28
+            alpha = sdrA + (hdrA - sdrA) * h
+        } else {
+            // Large Light panels on bright HDR XDR stay airy; SDR gains subtle density so tints resist white clip.
+            let hdrA: CGFloat = largeSurface ? 0.18 : 0.22
+            let sdrA: CGFloat = largeSurface ? 0.25 : 0.27
+            alpha = sdrA + (hdrA - sdrA) * h
+        }
+        return p3(scheme == .dark ? dark : light).withAlphaComponent(alpha)
     }
 
     static func tint(_ color: DotistGroupColor, scheme: DotistColorScheme) -> NSColor {
@@ -52,6 +75,15 @@ enum DotistTheme {
             green: a.greenComponent + (b.greenComponent - a.greenComponent) * f,
             blue: a.blueComponent + (b.blueComponent - a.blueComponent) * f,
             alpha: a.alphaComponent + (b.alphaComponent - a.alphaComponent) * f
+        )
+    }
+
+    private static func p3(_ value: UInt32) -> NSColor {
+        NSColor(
+            displayP3Red: CGFloat((value >> 16) & 0xff) / 255,
+            green: CGFloat((value >> 8) & 0xff) / 255,
+            blue: CGFloat(value & 0xff) / 255,
+            alpha: 1
         )
     }
 

@@ -100,7 +100,22 @@ final class LiquidGlassOpticsTests: XCTestCase {
         let hdrTopOverWhite = try minWhiteCompositeLum(hdrRep)
         let sdrTopOverWhite = try minWhiteCompositeLum(sdrRep)
         XCTAssertLessThan(sdrTopOverWhite, hdrTopOverWhite, "SDR Light rim must preserve visible outer meniscus contrast over pure white")
-        XCTAssertNotNil(DotistDisplayOptics.neutralSDRElevatedTint(isDark: false))
-        XCTAssertNil(DotistDisplayOptics.neutralSDRElevatedTint(isDark: true))
+        XCTAssertNotNil(DotistDisplayOptics.neutralGlassTint(isDark: false, profile: .standardSDR))
+        XCTAssertNotNil(DotistDisplayOptics.neutralGlassTint(isDark: true, profile: .standardSDR), "SDR IPS Dark should receive subtle obsidian anti-wash tint")
+        XCTAssertNil(DotistDisplayOptics.neutralGlassTint(isDark: true, profile: .standardHDR), "HDR Mini-LED Dark should stay clear")
+    }
+
+    func testContinuousHeadroomProfileAndNestedOpticalLensOptionA() throws {
+        let sdrTint = try XCTUnwrap(DotistDisplayOptics.neutralGlassTint(isDark: false, profile: .standardSDR))
+        let midXDRTint = try XCTUnwrap(DotistDisplayOptics.neutralGlassTint(isDark: false, profile: DisplayOpticsProfile(headroom: 0.25, isHDRCapable: true)))
+        let hdrTint = try XCTUnwrap(DotistDisplayOptics.neutralGlassTint(isDark: false, profile: .standardHDR))
+        XCTAssertGreaterThan(sdrTint.alphaComponent, midXDRTint.alphaComponent)
+        XCTAssertGreaterThan(midXDRTint.alphaComponent, hdrTint.alphaComponent)
+
+        let nested = TransientGlassView(frame: CGRect(x: 0, y: 0, width: 240, height: 34))
+        nested.cornerRadius = 17
+        nested.nestedInGlass = true
+        nested.layoutSubtreeIfNeeded()
+        XCTAssertTrue(nested.debugUsesNestedOpticalLens, "Option A: L3 nested controls must use optical lens layers instead of glass-on-glass")
     }
 }

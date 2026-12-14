@@ -582,16 +582,17 @@ final class GroupManagerView: FlippedView, NSTextFieldDelegate {
     override func layout() {
         super.layout()
         let w = bounds.width
-        headerDrag.frame = CGRect(x: 0, y: 0, width: w, height: 48)
-        backBtn.frame = CGRect(x: 14, y: 11, width: 26, height: 26)
+        headerDrag.frame = CGRect(x: 0, y: 0, width: w, height: 50)
+        // Strictly symmetric 12pt inset from the outer glass top & left edges (glass starts at 2pt).
+        backBtn.frame = CGRect(x: 14, y: 14, width: 26, height: 26)
         let gw = ceil(groupsTitle.intrinsicContentSize.width)
-        groupsTitle.frame = CGRect(x: 50, y: 11, width: gw, height: 26)
+        groupsTitle.frame = CGRect(x: 48, y: 14, width: gw, height: 26)
         let tw = ceil(tagsTabLabel.intrinsicContentSize.width)
-        tagsTabBtn.frame = CGRect(x: 50 + gw + 16, y: 11, width: tw, height: 26)
+        tagsTabBtn.frame = CGRect(x: 48 + gw + 14, y: 14, width: tw, height: 26)
         let cw = ceil(countLabel.intrinsicContentSize.width)
-        countLabel.frame = CGRect(x: w - 16 - cw, y: 11, width: cw, height: 26)
+        countLabel.frame = CGRect(x: w - 16 - cw, y: 14, width: cw, height: 26)
 
-        scrollView.frame = CGRect(x: 0, y: 48, width: w, height: max(0, bounds.height - 48))
+        scrollView.frame = CGRect(x: 0, y: 50, width: w, height: max(0, bounds.height - 50))
         let contentW = max(100, w - 28)
         var y: CGFloat = 2
         if let drag = activeDrag {

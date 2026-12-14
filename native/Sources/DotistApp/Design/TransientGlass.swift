@@ -49,16 +49,21 @@ final class TransientGlassView: NSView {
     }
     #if DEBUG
     var debugParameters: GlassDebugParameters? = nil { didSet { if debugParameters != oldValue { updateAppearance() } } }
+    var debugUsesNestedOpticalLens: Bool { nestedInGlass && glassView.isHidden && !lensGradientLayer.isHidden }
     #endif
 
     private let glassView = NSGlassEffectView()
     private let rimView = PhysicalLiquidGlassRimView()
-    private let sdrContourLayer = CAShapeLayer()
-    private let sdrInnerHighlightLayer = CAShapeLayer()
+    private let lensGradientLayer = CAGradientLayer()
+    private let lensOuterRimGradient = CAGradientLayer()
+    private let lensOuterRimMask = CAShapeLayer()
+    private let lensInnerBevelGradient = CAGradientLayer()
+    private let lensInnerBevelMask = CAShapeLayer()
     private let solidLayer = CALayer()
     private let solidTintLayer = CALayer()
     private var workspaceObserver: NSObjectProtocol?
     private var screenObserver: NSObjectProtocol?
+    private var screenParamsObserver: NSObjectProtocol?
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -70,18 +75,32 @@ final class TransientGlassView: NSView {
         layer?.addSublayer(solidLayer)
         layer?.addSublayer(solidTintLayer)
 
+        lensGradientLayer.cornerCurve = .continuous
+        lensGradientLayer.startPoint = CGPoint(x: 0.5, y: 0.0)
+        lensGradientLayer.endPoint = CGPoint(x: 0.5, y: 1.0)
+        lensGradientLayer.isHidden = true
+        layer?.addSublayer(lensGradientLayer)
+
         addSubview(glassView)
         addSubview(rimView)
 
-        sdrContourLayer.fillColor = NSColor.clear.cgColor
-        sdrContourLayer.lineWidth = 0.5
-        sdrContourLayer.isHidden = true
-        layer?.addSublayer(sdrContourLayer)
+        lensOuterRimMask.fillColor = NSColor.clear.cgColor
+        lensOuterRimMask.strokeColor = NSColor.white.cgColor
+        lensOuterRimMask.lineWidth = 0.65
+        lensOuterRimGradient.startPoint = CGPoint(x: 0.5, y: 0.0)
+        lensOuterRimGradient.endPoint = CGPoint(x: 0.5, y: 1.0)
+        lensOuterRimGradient.mask = lensOuterRimMask
+        lensOuterRimGradient.isHidden = true
+        layer?.addSublayer(lensOuterRimGradient)
 
-        sdrInnerHighlightLayer.fillColor = NSColor.clear.cgColor
-        sdrInnerHighlightLayer.lineWidth = 0.5
-        sdrInnerHighlightLayer.isHidden = true
-        layer?.addSublayer(sdrInnerHighlightLayer)
+        lensInnerBevelMask.fillColor = NSColor.clear.cgColor
+        lensInnerBevelMask.strokeColor = NSColor.white.cgColor
+        lensInnerBevelMask.lineWidth = 0.75
+        lensInnerBevelGradient.startPoint = CGPoint(x: 0.25, y: 0.0)
+        lensInnerBevelGradient.endPoint = CGPoint(x: 0.75, y: 1.0)
+        lensInnerBevelGradient.mask = lensInnerBevelMask
+        lensInnerBevelGradient.isHidden = true
+        layer?.addSublayer(lensInnerBevelGradient)
 
         workspaceObserver = NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification,
@@ -102,6 +121,9 @@ final class TransientGlassView: NSView {
         if let screenObserver {
             NotificationCenter.default.removeObserver(screenObserver)
         }
+        if let screenParamsObserver {
+            NotificationCenter.default.removeObserver(screenParamsObserver)
+        }
     }
 
     override func viewDidMoveToWindow() {
@@ -110,10 +132,21 @@ final class TransientGlassView: NSView {
             NotificationCenter.default.removeObserver(screenObserver)
             self.screenObserver = nil
         }
+        if let screenParamsObserver {
+            NotificationCenter.default.removeObserver(screenParamsObserver)
+            self.screenParamsObserver = nil
+        }
         if let window {
             screenObserver = NotificationCenter.default.addObserver(
                 forName: NSWindow.didChangeScreenNotification,
                 object: window,
+                queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated { self?.updateAppearance() }
+            }
+            screenParamsObserver = NotificationCenter.default.addObserver(
+                forName: NSApplication.didChangeScreenParametersNotification,
+                object: nil,
                 queue: .main
             ) { [weak self] _ in
                 MainActor.assumeIsolated { self?.updateAppearance() }
@@ -134,7 +167,8 @@ final class TransientGlassView: NSView {
             return
         }
         let solid = solidOverride ?? (NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency || DotistDesign.increasedContrast(effectiveAppearance))
-        if solid {
+        let useNativeGlass = !solid && !nestedInGlass
+        if !useNativeGlass {
             if glassView.contentView === content {
                 glassView.contentView = nil
             }
@@ -171,26 +205,37 @@ final class TransientGlassView: NSView {
             solidLayer.cornerRadius = clamped
             solidTintLayer.cornerRadius = clamped
             glassView.cornerRadius = clamped
-            if !sdrContourLayer.isHidden {
-                sdrContourLayer.frame = bounds
-                sdrContourLayer.path = DotistContinuousPath.roundedRect(
-                    in: bounds.insetBy(dx: 0.25, dy: 0.25),
-                    cornerRadius: max(0, clamped - 0.25)
-                )
+            if !lensGradientLayer.isHidden {
+                lensGradientLayer.frame = bounds
+                lensGradientLayer.cornerRadius = clamped
             }
-            if !sdrInnerHighlightLayer.isHidden {
-                sdrInnerHighlightLayer.frame = bounds
-                sdrInnerHighlightLayer.path = DotistContinuousPath.roundedRect(
-                    in: bounds.insetBy(dx: 0.75, dy: 0.75),
-                    cornerRadius: max(0, clamped - 0.75)
-                )
-            }
+            updateOpticalBevelPaths(clamped: clamped)
             if let content = embeddedContentView {
                 content.frame = glassView.isHidden ? bounds : glassView.bounds
             }
         }
         if !rimView.isHidden {
             rimView.cornerRadius = clamped
+        }
+    }
+
+    private func updateOpticalBevelPaths(clamped: CGFloat) {
+        guard !bounds.isEmpty else { return }
+        if !lensOuterRimGradient.isHidden {
+            lensOuterRimGradient.frame = bounds
+            lensOuterRimMask.frame = bounds
+            lensOuterRimMask.path = DotistContinuousPath.roundedRect(
+                in: bounds.insetBy(dx: 0.325, dy: 0.325),
+                cornerRadius: max(0, clamped - 0.325)
+            )
+        }
+        if !lensInnerBevelGradient.isHidden {
+            lensInnerBevelGradient.frame = bounds
+            lensInnerBevelMask.frame = bounds
+            lensInnerBevelMask.path = DotistContinuousPath.roundedRect(
+                in: bounds.insetBy(dx: 0.95, dy: 0.95),
+                cornerRadius: max(0, clamped - 0.95)
+            )
         }
     }
 
@@ -204,8 +249,9 @@ final class TransientGlassView: NSView {
             if solid {
                 glassView.isHidden = true
                 rimView.isHidden = true
-                sdrContourLayer.isHidden = true
-                sdrInnerHighlightLayer.isHidden = true
+                lensGradientLayer.isHidden = true
+                lensOuterRimGradient.isHidden = true
+                lensInnerBevelGradient.isHidden = true
                 solidLayer.isHidden = false
                 solidTintLayer.isHidden = false
                 solidLayer.cornerRadius = clamped
@@ -217,10 +263,13 @@ final class TransientGlassView: NSView {
             } else {
                 solidLayer.isHidden = true
                 solidTintLayer.isHidden = true
-                glassView.isHidden = false
-                glassView.cornerRadius = clamped
                 #if DEBUG
                 if let debug = debugParameters {
+                    lensGradientLayer.isHidden = true
+                    lensOuterRimGradient.isHidden = true
+                    lensInnerBevelGradient.isHidden = true
+                    glassView.isHidden = false
+                    glassView.cornerRadius = clamped
                     glassView.style = debug.style == .clear ? .clear : .regular
                     let tint = groupColor == .none || debug.tint == .none
                         ? nil
@@ -230,33 +279,117 @@ final class TransientGlassView: NSView {
                     glassView.tintColor = tint
                     rimView.isHidden = !compact
                 } else {
-                    applyProductionGlass(scheme: scheme, clamped: clamped)
+                    applyProductionGlass(scheme: scheme, appearance: appearance, clamped: clamped)
                 }
                 #else
-                applyProductionGlass(scheme: scheme, clamped: clamped)
+                applyProductionGlass(scheme: scheme, appearance: appearance, clamped: clamped)
                 #endif
             }
             attachEmbeddedContent()
         }
     }
 
-    private func applyProductionGlass(scheme: DotistColorScheme, clamped: CGFloat) {
+    private func applyProductionGlass(scheme: DotistColorScheme, appearance: NSAppearance, clamped: CGFloat) {
         let isDark = scheme == .dark
-        let isSDR = DotistDisplayOptics.isSDR(for: window)
+        let profile = DotistDisplayOptics.profile(for: window)
+        let h = min(1, max(0, profile.headroom))
+        let sdrBlend = 1 - h
+
+        // Option A for L3 nested controls (filter strip, composer dock, group add input):
+        // Replace glass-on-glass double sampling with a calibrated crystal optical lens layer
+        // so neither HDR nor SDR ever blows out to clipped white or fractured grey side arcs.
+        if nestedInGlass {
+            glassView.isHidden = true
+            rimView.isHidden = true
+            lensGradientLayer.isHidden = false
+            lensGradientLayer.frame = bounds
+            lensGradientLayer.cornerRadius = clamped
+            lensOuterRimGradient.isHidden = false
+            lensInnerBevelGradient.isHidden = false
+
+            appearance.performAsCurrentDrawingAppearance {
+                let accent = DotistDesign.accent
+                let tintBase: NSColor? = groupColor == .none
+                    ? (activeGlow ? accent : nil)
+                    : DotistTheme.swatch(groupColor)
+
+                if isDark {
+                    let ipsBoost: CGFloat = profile.isHDRCapable ? 0 : 0.025
+                    let topA: CGFloat = (activeGlow ? 0.13 : 0.075) + 0.02 * sdrBlend + ipsBoost
+                    let botA: CGFloat = (activeGlow ? 0.065 : 0.032) + 0.015 * sdrBlend + ipsBoost * 0.6
+                    let topColor = tintBase.map { DotistTheme.mix(.white, with: $0, by: activeGlow ? 0.22 : 0.12) } ?? .white
+                    let botColor = tintBase.map { DotistTheme.mix(.white, with: $0, by: activeGlow ? 0.14 : 0.08) } ?? NSColor(srgbRed: 0.88, green: 0.92, blue: 1.0, alpha: 1)
+                    lensGradientLayer.colors = [
+                        topColor.withAlphaComponent(topA).cgColor,
+                        botColor.withAlphaComponent(botA).cgColor
+                    ]
+                    lensOuterRimGradient.colors = [
+                        NSColor.white.withAlphaComponent(0.18 + 0.08 * sdrBlend + ipsBoost).cgColor,
+                        NSColor.white.withAlphaComponent(0.06 + 0.04 * sdrBlend).cgColor,
+                        NSColor.black.withAlphaComponent(0.32).cgColor
+                    ]
+                    lensInnerBevelGradient.colors = [
+                        NSColor.white.withAlphaComponent((activeGlow ? 0.30 : 0.20) + 0.08 * sdrBlend).cgColor,
+                        NSColor.white.withAlphaComponent(0.04).cgColor,
+                        NSColor.white.withAlphaComponent(0.09 + 0.04 * sdrBlend).cgColor
+                    ]
+                } else {
+                    // Light mode: translucent recessed crystal pocket on resting, luminous frosted lens on focus.
+                    let coolTop = NSColor(srgbRed: 0.84, green: 0.875, blue: 0.93, alpha: 1)
+                    let coolBot = NSColor(srgbRed: 0.91, green: 0.94, blue: 0.975, alpha: 1)
+                    let focusTop = NSColor.white
+                    let focusBot = NSColor(srgbRed: 0.935, green: 0.955, blue: 0.985, alpha: 1)
+                    var topColor = activeGlow ? focusTop : coolTop
+                    var botColor = activeGlow ? focusBot : coolBot
+                    if let tintBase {
+                        topColor = DotistTheme.mix(topColor, with: tintBase, by: activeGlow ? 0.09 : 0.06)
+                        botColor = DotistTheme.mix(botColor, with: tintBase, by: activeGlow ? 0.06 : 0.04)
+                    }
+                    let topA: CGFloat = activeGlow ? (0.64 + 0.14 * sdrBlend) : (0.24 + 0.18 * sdrBlend)
+                    let botA: CGFloat = activeGlow ? (0.46 + 0.16 * sdrBlend) : (0.34 + 0.20 * sdrBlend)
+                    lensGradientLayer.colors = [
+                        topColor.withAlphaComponent(topA).cgColor,
+                        botColor.withAlphaComponent(botA).cgColor
+                    ]
+                    // Directional 360° glass cut contour (softer at lit top, crisper at bottom lip)
+                    let slate = NSColor(srgbRed: 0.07, green: 0.105, blue: 0.165, alpha: 1)
+                    let topEdgeA: CGFloat = activeGlow ? (0.07 + 0.03 * sdrBlend) : (0.065 + 0.035 * sdrBlend)
+                    let midEdgeA: CGFloat = 0.075 + 0.035 * sdrBlend
+                    let botEdgeA: CGFloat = activeGlow ? (0.11 + 0.04 * sdrBlend) : (0.095 + 0.045 * sdrBlend)
+                    lensOuterRimGradient.colors = [
+                        slate.withAlphaComponent(topEdgeA).cgColor,
+                        slate.withAlphaComponent(midEdgeA).cgColor,
+                        slate.withAlphaComponent(botEdgeA).cgColor
+                    ]
+                    // Inner crystal specular highlight (overhead light catching the top-leading glass lip)
+                    let specTop: CGFloat = (activeGlow ? 0.88 : 0.68) + 0.12 * sdrBlend
+                    let specMid: CGFloat = 0.14 + 0.06 * sdrBlend
+                    let specBot: CGFloat = (activeGlow ? 0.42 : 0.28) + 0.10 * sdrBlend
+                    lensInnerBevelGradient.colors = [
+                        NSColor.white.withAlphaComponent(min(0.96, specTop)).cgColor,
+                        NSColor.white.withAlphaComponent(specMid).cgColor,
+                        NSColor.white.withAlphaComponent(specBot).cgColor
+                    ]
+                }
+            }
+            updateOpticalBevelPaths(clamped: clamped)
+            return
+        }
+
+        // L2 satellite floating glass (popovers, command palette, lifted drag blocks, toast, mode tabs).
+        lensGradientLayer.isHidden = true
+        glassView.isHidden = false
+        glassView.cornerRadius = clamped
         glassView.style = (compact || clearStyle) ? .clear : .regular
         if groupColor == .none {
             if activeGlow {
-                glassView.tintColor = DotistDesign.accent.withAlphaComponent(isDark ? 0.08 : (isSDR ? 0.08 : 0.045))
-            } else if nestedInGlass {
-                glassView.tintColor = DotistDisplayOptics.nestedGlassTint(isDark: isDark, isSDR: isSDR)
-            } else if isSDR {
-                glassView.tintColor = DotistDisplayOptics.neutralSDRElevatedTint(isDark: isDark)
+                glassView.tintColor = DotistDesign.accent.withAlphaComponent(isDark ? (0.08 + 0.04 * sdrBlend) : (0.055 + 0.04 * sdrBlend))
             } else {
-                glassView.tintColor = nil
+                glassView.tintColor = DotistDisplayOptics.neutralGlassTint(isDark: isDark, profile: profile, isSatellite: true)
             }
         } else {
-            let base = DotistTheme.tint(groupColor, scheme)
-            let alphaScale: CGFloat = compact ? GlassTintMaterial.compactTintScale : (activeGlow ? 1.15 : (nestedInGlass && isSDR ? 1.15 : 1.0))
+            let base = DotistTheme.tint(groupColor, scheme, profile: profile, largeSurface: false)
+            let alphaScale: CGFloat = compact ? GlassTintMaterial.compactTintScale : (activeGlow ? 1.12 : 1.0)
             glassView.tintColor = base.withAlphaComponent(min(0.36, base.alphaComponent * alphaScale))
         }
         if #available(macOS 27.0, *) {
@@ -271,35 +404,42 @@ final class TransientGlassView: NSView {
                 compact: compact,
                 isDark: isDark,
                 transitioning: false,
-                isSDR: isSDR
+                profile: profile
             )
         }
 
-        // Continuous 360° balanced glass contour for nested pills & SDR light surfaces so top/bottom
-        // edges stay cohesive instead of clipping to invisible white while leaving grey side arcs.
-        let showContour = nestedInGlass || (isSDR && !isDark && !showRim)
-        sdrContourLayer.isHidden = !showContour
-        sdrInnerHighlightLayer.isHidden = !(nestedInGlass && !isDark)
-        if showContour && !bounds.isEmpty {
-            sdrContourLayer.frame = bounds
-            sdrContourLayer.path = DotistContinuousPath.roundedRect(
-                in: bounds.insetBy(dx: 0.25, dy: 0.25),
-                cornerRadius: max(0, clamped - 0.25)
-            )
-            if isDark {
-                sdrContourLayer.strokeColor = NSColor.white.withAlphaComponent(isSDR ? 0.16 : 0.11).cgColor
-            } else {
-                let strokeAlpha: CGFloat = nestedInGlass ? (isSDR ? 0.095 : 0.06) : 0.085
-                sdrContourLayer.strokeColor = NSColor(srgbRed: 0.08, green: 0.11, blue: 0.16, alpha: strokeAlpha).cgColor
+        // For non-rim L2 floating glass on SDR / low-headroom screens, apply directional crystal thickness edge.
+        let showDirectionalBevel = !showRim && sdrBlend > 0.25
+        lensOuterRimGradient.isHidden = !showDirectionalBevel
+        lensInnerBevelGradient.isHidden = !showDirectionalBevel
+        if showDirectionalBevel {
+            appearance.performAsCurrentDrawingAppearance {
+                if isDark {
+                    lensOuterRimGradient.colors = [
+                        NSColor.white.withAlphaComponent(0.24 * sdrBlend).cgColor,
+                        NSColor.white.withAlphaComponent(0.08 * sdrBlend).cgColor,
+                        NSColor.black.withAlphaComponent(0.24 * sdrBlend).cgColor
+                    ]
+                    lensInnerBevelGradient.colors = [
+                        NSColor.white.withAlphaComponent(0.18 * sdrBlend).cgColor,
+                        NSColor.white.withAlphaComponent(0.03 * sdrBlend).cgColor,
+                        NSColor.white.withAlphaComponent(0.09 * sdrBlend).cgColor
+                    ]
+                } else {
+                    let slate = NSColor(srgbRed: 0.07, green: 0.105, blue: 0.165, alpha: 1)
+                    lensOuterRimGradient.colors = [
+                        slate.withAlphaComponent(0.075 * sdrBlend).cgColor,
+                        slate.withAlphaComponent(0.095 * sdrBlend).cgColor,
+                        slate.withAlphaComponent(0.125 * sdrBlend).cgColor
+                    ]
+                    lensInnerBevelGradient.colors = [
+                        NSColor.white.withAlphaComponent(0.76 * sdrBlend).cgColor,
+                        NSColor.white.withAlphaComponent(0.16 * sdrBlend).cgColor,
+                        NSColor.white.withAlphaComponent(0.38 * sdrBlend).cgColor
+                    ]
+                }
             }
-        }
-        if nestedInGlass && !isDark && !bounds.isEmpty {
-            sdrInnerHighlightLayer.frame = bounds
-            sdrInnerHighlightLayer.path = DotistContinuousPath.roundedRect(
-                in: bounds.insetBy(dx: 0.75, dy: 0.75),
-                cornerRadius: max(0, clamped - 0.75)
-            )
-            sdrInnerHighlightLayer.strokeColor = NSColor.white.withAlphaComponent(isSDR ? 0.62 : 0.44).cgColor
+            updateOpticalBevelPaths(clamped: clamped)
         }
     }
 }

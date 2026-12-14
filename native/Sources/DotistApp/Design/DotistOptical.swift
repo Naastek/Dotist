@@ -24,12 +24,18 @@ import QuartzCore
     }
 
     struct Measurement {
+        let inkOffsetX: CGFloat
         let inkOffset: CGFloat
+        init(inkOffset: CGFloat, inkOffsetX: CGFloat = 0) {
+            self.inkOffsetX = inkOffsetX
+            self.inkOffset = inkOffset
+        }
+        var correctionX: CGFloat { -inkOffsetX }
         var correction: CGFloat { -inkOffset }
     }
 
-    private static let table: NSCache<NSString, NSNumber> = {
-        let cache = NSCache<NSString, NSNumber>()
+    private static let table: NSCache<NSString, NSValue> = {
+        let cache = NSCache<NSString, NSValue>()
         cache.countLimit = 512
         return cache
     }()
@@ -65,7 +71,8 @@ import QuartzCore
     ) -> Measurement {
         let nsKey = key as NSString
         if let cached = table.object(forKey: nsKey) {
-            return Measurement(inkOffset: CGFloat(cached.doubleValue))
+            let pt = cached.pointValue
+            return Measurement(inkOffset: pt.y, inkOffsetX: pt.x)
         }
         let pxW = max(1, Int(ceil(width * scale)))
         let pxH = max(1, Int(ceil(height * scale)))
@@ -93,26 +100,34 @@ import QuartzCore
         graphics.flushGraphics()
         NSGraphicsContext.restoreGraphicsState()
 
-        var offset: CGFloat = 0
+        var offsetX: CGFloat = 0
+        var offsetY: CGFloat = 0
         if let data = bitmap.bitmapData {
             let bpr = bitmap.bytesPerRow
+            var left = pxW
+            var right = -1
             var top = pxH
             var bottom = -1
             for y in 0..<pxH {
                 let row = y * bpr
                 for x in 0..<pxW where data[row + x * 4 + 3] > 24 {
+                    if x < left { left = x }
+                    if x > right { right = x }
                     if y < top { top = y }
                     if y > bottom { bottom = y }
-                    break
                 }
+            }
+            if right >= left {
+                let midX = CGFloat(left + right + 1) * 0.5
+                offsetX = midX / scale - width / 2
             }
             if bottom >= top {
                 let midY = CGFloat(top + bottom + 1) * 0.5
-                offset = midY / scale - height / 2
+                offsetY = midY / scale - height / 2
             }
         }
-        let result = Measurement(inkOffset: offset)
-        table.setObject(NSNumber(value: Double(offset)), forKey: nsKey)
+        let result = Measurement(inkOffset: offsetY, inkOffsetX: offsetX)
+        table.setObject(NSValue(point: NSPoint(x: offsetX, y: offsetY)), forKey: nsKey)
         return result
     }
 
@@ -289,7 +304,10 @@ final class OpticalTextView: NSView {
         let attr = NSAttributedString(string: title, attributes: attributes)
         if lineLimit == 1 {
             let measured = attr.size()
-            let correction = OpticalMetrics.text(font, sample: title).correction
+            // Align by script cap-to-baseline body (e.g. "Inbox" for Latin) rather than per-word
+            // descender tails ("p", "g", "y") so sibling labels share one exact baseline and align
+            // optically with adjacent icons and badges.
+            let correction = OpticalMetrics.text(font, script: OpticalMetrics.Script.forText(title)).correction
             let scale = window?.backingScaleFactor ?? 2
             let y = (((bounds.height - measured.height) / 2 + correction) * scale).rounded() / scale
             let drawRect = CGRect(x: 0, y: y, width: bounds.width, height: measured.height + 2)
@@ -347,10 +365,11 @@ final class OpticalSymbolView: NSView {
 
     override func draw(_ dirtyRect: NSRect) {
         guard let image = configuredImage else { return }
-        let correction = OpticalMetrics.symbol(symbolName, size: pointSize, weight: weight).correction
+        let metrics = OpticalMetrics.symbol(symbolName, size: pointSize, weight: weight)
+        let opticalNudgeX: CGFloat = symbolName == "play.fill" ? 0.5 : 0
         let scale = window?.backingScaleFactor ?? 2
-        let x = (((bounds.width - image.size.width) / 2) * scale).rounded() / scale
-        let y = (((bounds.height - image.size.height) / 2 + correction) * scale).rounded() / scale
+        let x = (((bounds.width - image.size.width) / 2 + metrics.correctionX + opticalNudgeX) * scale).rounded() / scale
+        let y = (((bounds.height - image.size.height) / 2 + metrics.correction) * scale).rounded() / scale
         let rect = CGRect(origin: CGPoint(x: x, y: y), size: image.size)
         guard let context = NSGraphicsContext.current?.cgContext else { return }
         context.saveGState()
@@ -671,7 +690,8 @@ struct TextLineGeometry {
     let inkBounds: CGRect
 
     init(font: NSFont, in rect: CGRect, sample: String = "中文任务") {
-        let line = CTLineCreateWithAttributedString(NSAttributedString(string: sample, attributes: [.font: font]))
+        let reference = sample.isEmpty ? "中文任务" : OpticalMetrics.Script.forText(sample).sample
+        let line = CTLineCreateWithAttributedString(NSAttributedString(string: reference, attributes: [.font: font]))
         let measured = CTLineGetImageBounds(line, nil)
         let ink = measured.isNull || measured.isEmpty ? CGRect(x: 0, y: font.descender, width: 0, height: font.ascender - font.descender) : measured
         let height = NSLayoutManager().defaultLineHeight(for: font)

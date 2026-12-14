@@ -274,18 +274,18 @@ final class NativeFloatingGlassHostView: NSView {
 
     func updateAppearance() {
         let scheme: DotistColorScheme = isDark ? .dark : .light
-        let isSDR = DotistDisplayOptics.isSDR(for: window)
+        let profile = DotistDisplayOptics.profile(for: window)
         let targetStyle: NSGlassEffectView.Style = material == .clear ? .clear : .regular
         let materialTint: NSColor? = groupColor == .none
-            ? (isSDR ? DotistDisplayOptics.neutralSDRElevatedTint(isDark: isDark) : nil)
-            : DotistTheme.tint(groupColor, scheme)
+            ? DotistDisplayOptics.neutralGlassTint(isDark: isDark, profile: profile, isSatellite: compact)
+            : DotistTheme.tint(groupColor, scheme, profile: profile, largeSurface: !compact)
 
         DotistMotion.disableActions {
             syncCornerContainment()
             if glassView.style != targetStyle { glassView.style = targetStyle }
             if glassView.tintColor != materialTint { glassView.tintColor = materialTint }
 
-            let profile = ExpandedGlassProfile.resolve(
+            let expandedProfile = ExpandedGlassProfile.resolve(
                 material: material,
                 dark: isDark,
                 hasGroupColor: groupColor != .none
@@ -293,13 +293,13 @@ final class NativeFloatingGlassHostView: NSView {
             glassView.alphaValue = 1.0
             pigmentView.washLayer.backgroundColor = NSColor.clear.cgColor
             pigmentView.washLayer.isHidden = true
-            if profile.tintAlpha > 0 {
+            if expandedProfile.tintAlpha > 0 {
                 if !transitioning {
-                    let featherPt: CGFloat = compact ? min(profile.maskFeatherPt, 6.0) : profile.maskFeatherPt
-                    updateInteriorMask(insetPt: profile.maskInsetPt, featherPt: featherPt)
+                    let featherPt: CGFloat = compact ? min(expandedProfile.maskFeatherPt, 6.0) : expandedProfile.maskFeatherPt
+                    updateInteriorMask(insetPt: expandedProfile.maskInsetPt, featherPt: featherPt)
                 }
                 pigmentView.tintLayer.backgroundColor = DotistTheme.swatch(groupColor)
-                    .withAlphaComponent(profile.tintAlpha).cgColor
+                    .withAlphaComponent(expandedProfile.tintAlpha).cgColor
             } else {
                 pigmentView.tintLayer.backgroundColor = NSColor.clear.cgColor
             }
@@ -310,7 +310,7 @@ final class NativeFloatingGlassHostView: NSView {
             compact: compact,
             isDark: isDark,
             transitioning: transitioning,
-            isSDR: isSDR
+            profile: profile
         )
     }
 }

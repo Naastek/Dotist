@@ -718,7 +718,10 @@ final class SideTabsCanvasView: FlippedView {
 
     private let railGlassView = NSGlassEffectView()
     private let railFallbackLayer = CAShapeLayer()
-    private let railSDRContourLayer = CAShapeLayer()
+    private let railOuterBevelGradient = CAGradientLayer()
+    private let railOuterBevelMask = CAShapeLayer()
+    private let railInnerSpecularGradient = CAGradientLayer()
+    private let railInnerSpecularMask = CAShapeLayer()
     private let railContentHost = FlippedView()
     private let trackLayer = CALayer()
     private let selectionSliderLayer = CAGradientLayer()
@@ -743,10 +746,23 @@ final class SideTabsCanvasView: FlippedView {
         }
         addSubview(railGlassView)
 
-        railSDRContourLayer.fillColor = NSColor.clear.cgColor
-        railSDRContourLayer.lineWidth = 0.5
-        railSDRContourLayer.isHidden = true
-        layer?.addSublayer(railSDRContourLayer)
+        railOuterBevelMask.fillColor = NSColor.clear.cgColor
+        railOuterBevelMask.strokeColor = NSColor.white.cgColor
+        railOuterBevelMask.lineWidth = 0.6
+        railOuterBevelGradient.startPoint = CGPoint(x: 0.5, y: 0.0)
+        railOuterBevelGradient.endPoint = CGPoint(x: 0.5, y: 1.0)
+        railOuterBevelGradient.mask = railOuterBevelMask
+        railOuterBevelGradient.isHidden = true
+        layer?.addSublayer(railOuterBevelGradient)
+
+        railInnerSpecularMask.fillColor = NSColor.clear.cgColor
+        railInnerSpecularMask.strokeColor = NSColor.white.cgColor
+        railInnerSpecularMask.lineWidth = 0.75
+        railInnerSpecularGradient.startPoint = CGPoint(x: 0.25, y: 0.0)
+        railInnerSpecularGradient.endPoint = CGPoint(x: 0.75, y: 1.0)
+        railInnerSpecularGradient.mask = railInnerSpecularMask
+        railInnerSpecularGradient.isHidden = true
+        layer?.addSublayer(railInnerSpecularGradient)
 
         railContentHost.wantsLayer = true
         railContentHost.layer?.masksToBounds = false
@@ -808,7 +824,8 @@ final class SideTabsCanvasView: FlippedView {
 
         let resolvedAppearance = appearanceOverride ?? effectiveAppearance
         let isDark = DotistColorScheme.from(resolvedAppearance) == .dark
-        let isSDR = DotistDisplayOptics.isSDR(for: window)
+        let profile = DotistDisplayOptics.profile(for: window)
+        let sdrBlend = 1.0 - min(1.0, max(0.0, profile.headroom))
         let useLiveGlass = !reduceTransparency && contrast != .increased && window != nil
         let progress = CGFloat(min(1, max(0, textOpacity)))
         let alpha: Float = (reduceTransparency || contrast == .increased) ? 1.0 : Float(min(100, opacity)) / 100.0
@@ -859,18 +876,45 @@ final class SideTabsCanvasView: FlippedView {
         var sliderInnerSpecularCG = NSColor.clear.cgColor
         var sliderShadowOpacity: Float = 0
 
+        var outerBevelColors: [CGColor] = []
+        var innerSpecColors: [CGColor] = []
+
         resolvedAppearance.performAsCurrentDrawingAppearance {
             if useLiveGlass {
-                // Match FloatingSurfaceView & TransientGlassView 1:1 using full PopAgent chromatic tint,
-                // plus cool-silver SDR headroom tint when neutral on non-HDR light displays.
+                // Continuous HDR/SDR crystal-gloss tinting matching FloatingSurfaceView & TransientGlassView.
                 if selectedColor == .none {
-                    glassTintNS = isSDR ? DotistDisplayOptics.neutralSDRElevatedTint(isDark: isDark) : nil
+                    glassTintNS = DotistDisplayOptics.neutralGlassTint(isDark: isDark, profile: profile, isSatellite: true)
                 } else {
-                    glassTintNS = DotistTheme.tint(selectedColor, isDark ? .dark : .light)
+                    glassTintNS = DotistTheme.tint(selectedColor, isDark ? .dark : .light, profile: profile, largeSurface: false)
                 }
                 trackFillCG = (isDark
-                    ? NSColor.black.withAlphaComponent(0.14)
-                    : NSColor(srgbRed: 0.08, green: 0.11, blue: 0.16, alpha: isSDR ? 0.038 : 0.028)).cgColor
+                    ? NSColor.black.withAlphaComponent(profile.isHDRCapable ? 0.14 : 0.18)
+                    : NSColor(srgbRed: 0.08, green: 0.11, blue: 0.16, alpha: 0.026 + 0.016 * sdrBlend)).cgColor
+                if isDark {
+                    let ipsBoost: CGFloat = profile.isHDRCapable ? 0 : 0.06
+                    outerBevelColors = [
+                        NSColor.white.withAlphaComponent(0.20 + 0.10 * sdrBlend + ipsBoost).cgColor,
+                        NSColor.white.withAlphaComponent(0.06 + 0.04 * sdrBlend).cgColor,
+                        NSColor.black.withAlphaComponent(0.28).cgColor
+                    ]
+                    innerSpecColors = [
+                        NSColor.white.withAlphaComponent(0.22 + 0.08 * sdrBlend + ipsBoost).cgColor,
+                        NSColor.white.withAlphaComponent(0.03).cgColor,
+                        NSColor.white.withAlphaComponent(0.11 + 0.05 * sdrBlend).cgColor
+                    ]
+                } else {
+                    let slate = NSColor(srgbRed: 0.07, green: 0.105, blue: 0.165, alpha: 1)
+                    outerBevelColors = [
+                        slate.withAlphaComponent(0.035 + 0.055 * sdrBlend).cgColor,
+                        slate.withAlphaComponent(0.045 + 0.060 * sdrBlend).cgColor,
+                        slate.withAlphaComponent(0.060 + 0.075 * sdrBlend).cgColor
+                    ]
+                    innerSpecColors = [
+                        NSColor.white.withAlphaComponent(0.56 + 0.28 * sdrBlend).cgColor,
+                        NSColor.white.withAlphaComponent(0.12 + 0.08 * sdrBlend).cgColor,
+                        NSColor.white.withAlphaComponent(0.28 + 0.18 * sdrBlend).cgColor
+                    ]
+                }
             } else {
                 let base = DotistDesign.paper
                 let tinted = selectedColor == .none ? base : DotistTheme.mix(base, with: DotistTheme.swatch(selectedColor), by: isDark ? 0.14 : 0.08)
@@ -878,27 +922,28 @@ final class SideTabsCanvasView: FlippedView {
                 fallbackStrokeCG = DotistDesign.rule.withAlphaComponent(contrast == .increased ? 0.8 : 0.45).cgColor
             }
 
-            // Luminous translucent Liquid Glass lens slider (top specular sheen + translucent body + crisp refractive edge).
+            // Luminous translucent crystal lens slider (top specular sheen + translucent body + crisp refractive edge).
             if isDark {
-                let topA: CGFloat = contrast == .increased ? 0.36 : 0.28
-                let botA: CGFloat = contrast == .increased ? 0.24 : 0.17
+                let ipsLift: CGFloat = profile.isHDRCapable ? 0 : 0.04
+                let topA: CGFloat = contrast == .increased ? 0.38 : (0.27 + 0.04 * sdrBlend + ipsLift)
+                let botA: CGFloat = contrast == .increased ? 0.25 : (0.16 + 0.03 * sdrBlend + ipsLift * 0.6)
                 sliderTopCG = NSColor.white.withAlphaComponent(topA).cgColor
                 sliderBottomCG = NSColor.white.withAlphaComponent(botA).cgColor
-                sliderBorderCG = NSColor.white.withAlphaComponent(0.32).cgColor
-                sliderInnerSpecularCG = NSColor.white.withAlphaComponent(0.14).cgColor
+                sliderBorderCG = NSColor.white.withAlphaComponent(0.30 + 0.08 * sdrBlend + ipsLift).cgColor
+                sliderInnerSpecularCG = NSColor.white.withAlphaComponent(0.15 + 0.06 * sdrBlend).cgColor
                 sliderShadowOpacity = 0.24
             } else {
                 let topBase = selectedColor == .none
                     ? NSColor.white
                     : DotistTheme.mix(.white, with: DotistTheme.swatch(selectedColor), by: 0.05)
                 let botBase = selectedColor == .none
-                    ? NSColor(srgbRed: 0.955, green: 0.97, blue: 0.99, alpha: 1)
-                    : DotistTheme.mix(NSColor(srgbRed: 0.955, green: 0.97, blue: 0.99, alpha: 1), with: DotistTheme.swatch(selectedColor), by: 0.09)
-                sliderTopCG = topBase.withAlphaComponent(isSDR ? 0.94 : 0.90).cgColor
-                sliderBottomCG = botBase.withAlphaComponent(isSDR ? 0.86 : 0.76).cgColor
-                sliderBorderCG = NSColor(srgbRed: 0.08, green: 0.11, blue: 0.16, alpha: isSDR ? 0.105 : 0.065).cgColor
-                sliderInnerSpecularCG = NSColor.white.withAlphaComponent(isSDR ? 0.82 : 0.65).cgColor
-                sliderShadowOpacity = isSDR ? 0.14 : 0.10
+                    ? NSColor(srgbRed: 0.95, green: 0.968, blue: 0.992, alpha: 1)
+                    : DotistTheme.mix(NSColor(srgbRed: 0.95, green: 0.968, blue: 0.992, alpha: 1), with: DotistTheme.swatch(selectedColor), by: 0.09)
+                sliderTopCG = topBase.withAlphaComponent(0.90 + 0.06 * sdrBlend).cgColor
+                sliderBottomCG = botBase.withAlphaComponent(0.76 + 0.12 * sdrBlend).cgColor
+                sliderBorderCG = NSColor(srgbRed: 0.07, green: 0.105, blue: 0.165, alpha: 0.065 + 0.050 * sdrBlend).cgColor
+                sliderInnerSpecularCG = NSColor.white.withAlphaComponent(0.68 + 0.18 * sdrBlend).cgColor
+                sliderShadowOpacity = Float(0.10 + 0.05 * sdrBlend)
             }
         }
 
@@ -922,21 +967,34 @@ final class SideTabsCanvasView: FlippedView {
                 if abs(trackLayer.cornerRadius - outerR) > 0.01 { trackLayer.cornerRadius = outerR }
                 trackLayer.backgroundColor = trackFillCG
 
-                let showSDRContour = isSDR && !isDark && railOpacity > 0
-                if railSDRContourLayer.isHidden != !showSDRContour { railSDRContourLayer.isHidden = !showSDRContour }
-                if showSDRContour {
-                    railSDRContourLayer.frame = railRect
-                    railSDRContourLayer.path = DotistContinuousPath.roundedRect(
-                        in: CGRect(origin: .zero, size: railRect.size).insetBy(dx: 0.25, dy: 0.25),
-                        cornerRadius: max(1, outerR - 0.25)
+                let showCrystalBevel = railOpacity > 0 && !outerBevelColors.isEmpty
+                if railOuterBevelGradient.isHidden != !showCrystalBevel { railOuterBevelGradient.isHidden = !showCrystalBevel }
+                if railInnerSpecularGradient.isHidden != !showCrystalBevel { railInnerSpecularGradient.isHidden = !showCrystalBevel }
+                if showCrystalBevel {
+                    let localRect = CGRect(origin: .zero, size: railRect.size)
+                    railOuterBevelGradient.frame = railRect
+                    railOuterBevelMask.frame = localRect
+                    railOuterBevelMask.path = DotistContinuousPath.roundedRect(
+                        in: localRect.insetBy(dx: 0.3, dy: 0.3),
+                        cornerRadius: max(1, outerR - 0.3)
                     )
-                    railSDRContourLayer.strokeColor = NSColor(srgbRed: 0.08, green: 0.11, blue: 0.16, alpha: 0.09).cgColor
-                    railSDRContourLayer.opacity = railOpacity
+                    railOuterBevelGradient.colors = outerBevelColors
+                    railOuterBevelGradient.opacity = railOpacity
+
+                    railInnerSpecularGradient.frame = railRect
+                    railInnerSpecularMask.frame = localRect
+                    railInnerSpecularMask.path = DotistContinuousPath.roundedRect(
+                        in: localRect.insetBy(dx: 0.95, dy: 0.95),
+                        cornerRadius: max(1, outerR - 0.95)
+                    )
+                    railInnerSpecularGradient.colors = innerSpecColors
+                    railInnerSpecularGradient.opacity = railOpacity
                 }
             } else {
                 if railContentHost.frame != railRect { railContentHost.frame = railRect }
                 if !trackLayer.isHidden { trackLayer.isHidden = true }
-                if !railSDRContourLayer.isHidden { railSDRContourLayer.isHidden = true }
+                if !railOuterBevelGradient.isHidden { railOuterBevelGradient.isHidden = true }
+                if !railInnerSpecularGradient.isHidden { railInnerSpecularGradient.isHidden = true }
             }
 
             let hideFallback = useLiveGlass || railOpacity <= 0
@@ -1330,6 +1388,13 @@ final class SideTabsController: NSObject {
                 }
             })
         }
+        observers.append(NotificationCenter.default.addObserver(
+            forName: NSApplication.didChangeScreenParametersNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.synchronize() }
+        })
         spaceObserver = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
                 self?.hostVisibleCache = nil
