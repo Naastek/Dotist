@@ -57,7 +57,10 @@ final class ToolbarConfigTests: XCTestCase {
 
     func testToolbarCollapseClearanceActiveVisibilityAndPopoverSecondClickGuard() throws {
         _ = NSApplication.shared
-        let store = try TaskStore(databasePath: ":memory:")
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("dotist-toolbar-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let store = try TaskStore(databasePath: tempDir.appendingPathComponent("tasks.sqlite").path)
         var patch = DotistSettingsPatch()
         patch.alwaysOnTop = true
         patch.locked = true

@@ -74,7 +74,10 @@ final class TaskPanelTests: XCTestCase {
     }
 
     func testDateRangeLabelNeverMixesAbsoluteDateAndRelativeWeekday() throws {
-        let store = try TaskStore(databasePath: ":memory:")
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("dotist-range-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let store = try TaskStore(databasePath: tempDir.appendingPathComponent("tasks.sqlite").path)
         var patch = DotistSettingsPatch()
         patch.language = "zh-CN"
         _ = try store.updateSettings(patch)
