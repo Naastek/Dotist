@@ -40,14 +40,14 @@ enum SideTabVerticalLayout {
         guard selected else { return SideTabGeometry.collapsedRowHeight }
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return SideTabGeometry.collapsedRowHeight }
-        let chrome: CGFloat = 7 + dotDiameter + 5 + 7 // top pad + dot + gap + bottom pad
+        let verticalPadding: CGFloat = 15 // 7.5pt top + 7.5pt bottom, text centered cleanly with no dot
         if isCJK(trimmed) {
             let textH = CGFloat(trimmed.count) * cjkCharStep
-            return min(maxCollapsedSelectedHeight, max(minCollapsedSelectedHeight, ceil(chrome + textH)))
+            return min(maxCollapsedSelectedHeight, max(minCollapsedSelectedHeight, ceil(verticalPadding + textH)))
         } else {
             let font = DotistDesign.nativeFont(11.5, weight: .semibold, language: language)
             let width = (trimmed as NSString).size(withAttributes: [.font: font]).width
-            return min(maxCollapsedSelectedHeight, max(minCollapsedSelectedHeight, ceil(chrome + 1 + width)))
+            return min(maxCollapsedSelectedHeight, max(minCollapsedSelectedHeight, ceil(verticalPadding + width)))
         }
     }
 }
@@ -327,9 +327,9 @@ struct SideTabEntrance {
     }
     private var tracks: [String: Track] = [:]
 
-    mutating func update(ids: [String], visible: Bool, at time: TimeInterval, reduceMotion: Bool) {
+    mutating func update(ids: [String], visible: Bool, at time: TimeInterval, reduceMotion: Bool, stagger: Bool = true) {
         let target: CGFloat = visible ? 1 : 0
-        let interval = min(Self.interval, Self.maximumDelay / Double(max(1, ids.count - 1)))
+        let interval = stagger ? min(Self.interval, Self.maximumDelay / Double(max(1, ids.count - 1))) : 0
         let retained = Set(ids)
         tracks = tracks.filter { retained.contains($0.key) }
         for (index, id) in ids.enumerated() {
@@ -518,19 +518,16 @@ final class SideTabItemView: FlippedView {
         let dotH: CGFloat
         let dotCenterX: CGFloat
         let dotCenterY: CGFloat
+        let dotOpacity: Float
 
         if hasVerticalName {
-            // Selected row with full vertical name: compact 6pt color dot sits above the vertical text
-            // while collapsed, gliding smoothly to the left-aligned 8pt expanded dot column.
-            let d = SideTabVerticalLayout.dotDiameter + (8 - SideTabVerticalLayout.dotDiameter) * p
-            dotW = d
-            dotH = d
-            let collapsedCX = size.width / 2
-            let expandedCX: CGFloat = 12
-            dotCenterX = collapsedCX + (expandedCX - collapsedCX) * p
-            let collapsedCY: CGFloat = 7 + SideTabVerticalLayout.dotDiameter / 2
-            let expandedCY: CGFloat = size.height / 2
-            dotCenterY = collapsedCY + (expandedCY - collapsedCY) * p
+            // Collapsed selected item shows ONLY its full vertical name centered in the pill (no dot).
+            // During horizontal expansion, fade in the left-aligned 8pt dot beside the horizontal label.
+            dotW = 8
+            dotH = 8
+            dotCenterX = 12
+            dotCenterY = size.height / 2
+            dotOpacity = Float(max(0, min(1, (p - 0.25) / 0.75)))
         } else {
             dotW = selected ? (6 + 2 * p) : (7.5 + 0.5 * p)
             dotH = selected ? (16 - 8 * p) : (7.5 + 0.5 * p)
@@ -538,6 +535,7 @@ final class SideTabItemView: FlippedView {
             let expandedCX: CGFloat = 12
             dotCenterX = collapsedCX + (expandedCX - collapsedCX) * p
             dotCenterY = size.height / 2
+            dotOpacity = 1
         }
 
         let dotRect = CGRect(
@@ -562,6 +560,7 @@ final class SideTabItemView: FlippedView {
             dotLayer.frame = dotRect
             dotLayer.cornerRadius = min(dotW, dotH) / 2
             dotLayer.backgroundColor = dotCG
+            dotLayer.opacity = dotOpacity
 
             layer?.opacity = Float(row.opacity)
         }
@@ -569,17 +568,16 @@ final class SideTabItemView: FlippedView {
         // Cross-fade collapsed vertical name out during early expansion, and horizontal name in cleanly.
         let verticalAlpha = hasVerticalName ? max(0, 1 - p * 2.5) : 0
         if verticalAlpha > 0.01 {
-            let textTop: CGFloat = 7 + SideTabVerticalLayout.dotDiameter + 5
-            let textBottomPad: CGFloat = 7
+            let vPad: CGFloat = 6
             verticalLabelView.isHidden = false
             verticalLabelView.text = row.name
             verticalLabelView.language = language
             verticalLabelView.textColor = DotistDesign.ink
             verticalLabelView.frame = CGRect(
                 x: 0,
-                y: textTop,
+                y: vPad,
                 width: size.width,
-                height: max(0, size.height - textTop - textBottomPad)
+                height: max(0, size.height - vPad * 2)
             )
             verticalLabelView.alphaValue = verticalAlpha
         } else {
@@ -708,9 +706,11 @@ final class SideTabsCanvasView: FlippedView {
         let activeIDs = Set(visibleRows.map(\.id))
         let railOpacity = Float(visibleRows.map(\.opacity).max() ?? 0)
 
+        // Always size the outer glass capsule from ALL rows (not just rows whose stagger started)
+        // so the capsule height never jumps row-by-row during entrance or dismissal.
         let railRect: CGRect
-        if let first = visibleRows.first {
-            let union = visibleRows.dropFirst().reduce(first.rect) { $0.union($1.rect) }
+        if let first = rows.first {
+            let union = rows.dropFirst().reduce(first.rect) { $0.union($1.rect) }
             let rawTop = size.height - union.maxY - SideTabGeometry.railPadding
             let rawLeft = union.minX - SideTabGeometry.railPadding
             let rawWidth = union.width + SideTabGeometry.railPadding * 2
@@ -789,7 +789,7 @@ final class SideTabsCanvasView: FlippedView {
                 railRimView.frame = railRect
                 railRimView.alphaValue = CGFloat(alpha * railOpacity)
                 railRimView.cornerRadius = outerR
-                railRimView.compact = progress < 0.5
+                railRimView.compact = false
                 railRimView.isDark = isDark
                 railRimView.transitioning = progress > 0.01 && progress < 0.99
             } else {
@@ -1348,7 +1348,7 @@ final class SideTabsController: NSObject {
         let current = SideTabGeometry.snapshot(
             panel: frame,
             fullWidths: widths,
-            progress: expansionProgressBefore,
+            progress: isAllSelected ? 1 : expansionProgressBefore,
             inward: inward,
             visibleMinX: visibleMinX,
             selectedIndex: selectedIndex,
@@ -1411,13 +1411,26 @@ final class SideTabsController: NSObject {
         }
 
         // Default "All" view auto-hides the rail at rest so the main glass panel stays minimal;
-        // hovering near the left edge or dragging a task reveals it immediately expanded.
+        // hovering near the left edge or dragging a task reveals it cleanly as a full-width glass capsule
+        // with a pure fade + slide (no staggered row height jumps and no collapse-width morph while hiding).
         let railShouldBeVisible = baseVisible && (!isAllSelected || expanded || press != nil || overTaskBridge)
-        entrance.update(ids: itemIDs, visible: railShouldBeVisible, at: now, reduceMotion: settleTabs)
+        entrance.update(
+            ids: itemIDs,
+            visible: railShouldBeVisible,
+            at: now,
+            reduceMotion: settleTabs,
+            stagger: !isAllSelected
+        )
         let arrivals = entrance.values(ids: itemIDs, at: now)
 
-        expansion.setExpanded(expanded, at: now, reduceMotion: settleTabs)
-        let expansionProgressAfter = expansion.progress(at: now)
+        if isAllSelected {
+            // Keep full expanded geometry throughout fade-in and fade-out on "All" so the capsule
+            // glides cleanly out/in without warping into a vertical collapsed pill mid-fade.
+            expansion.setExpanded(true, at: now, reduceMotion: true)
+        } else {
+            expansion.setExpanded(expanded, at: now, reduceMotion: settleTabs)
+        }
+        let expansionProgressAfter = isAllSelected ? 1.0 : expansion.progress(at: now)
         let sample = SideTabGeometry.snapshot(
             panel: frame,
             fullWidths: widths,
