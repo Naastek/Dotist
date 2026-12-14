@@ -445,7 +445,8 @@ extension MainPanelView {
     }
 
     func updateActiveFilterLine() {
-        let summary = state.filterSummary(in: model)
+        // The left SideTabs pill permanently displays the active group name, so omit group from the top-right summary.
+        let summary = state.filterSummary(in: model, includeGroup: false)
         let count = state.todayAgenda(in: model)?.openCount
         activeFilterLabel.title = summary ?? ""
         activeFilterLabel.language = model.language

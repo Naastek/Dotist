@@ -3,7 +3,7 @@ import DotistCore
 import QuartzCore
 
 /// Pure AppKit empty-state block centered at 38% of the list viewport height,
-/// with clickable bottom-composer guidance copy and a delicate dashed loopy arrow pointing down to the composer.
+/// with clickable bottom-composer guidance copy and a simple subtle dashed guide pointing down to the composer.
 @MainActor
 final class TaskEmptyStateView: FlippedView {
     private let titleLabel = OpticalTextView(title: "", size: 15, weight: .semibold, language: "en", color: DotistDesign.ink)
@@ -43,14 +43,14 @@ final class TaskEmptyStateView: FlippedView {
         }
 
         trailLayer.fillColor = NSColor.clear.cgColor
-        trailLayer.lineWidth = 1.25
+        trailLayer.lineWidth = 1.15
         trailLayer.lineCap = .round
         trailLayer.lineJoin = .round
-        trailLayer.lineDashPattern = [3.5, 4.5]
+        trailLayer.lineDashPattern = [3.0, 4.5]
         layer?.addSublayer(trailLayer)
 
         arrowHeadLayer.fillColor = NSColor.clear.cgColor
-        arrowHeadLayer.lineWidth = 1.35
+        arrowHeadLayer.lineWidth = 1.25
         arrowHeadLayer.lineCap = .round
         arrowHeadLayer.lineJoin = .round
         layer?.addSublayer(arrowHeadLayer)
@@ -102,7 +102,7 @@ final class TaskEmptyStateView: FlippedView {
         let stroke = CABasicAnimation(keyPath: "strokeEnd")
         stroke.fromValue = 0.0
         stroke.toValue = 1.0
-        stroke.duration = 0.52
+        stroke.duration = 0.36
         stroke.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
         trailLayer.strokeEnd = 1.0
         trailLayer.add(stroke, forKey: "guideStroke")
@@ -110,8 +110,8 @@ final class TaskEmptyStateView: FlippedView {
         let arrow = CABasicAnimation(keyPath: "opacity")
         arrow.fromValue = 0.0
         arrow.toValue = 1.0
-        arrow.beginTime = CACurrentMediaTime() + 0.34
-        arrow.duration = 0.18
+        arrow.beginTime = CACurrentMediaTime() + 0.22
+        arrow.duration = 0.16
         arrow.fillMode = .backwards
         arrow.timingFunction = CAMediaTimingFunction(name: .easeOut)
         arrowHeadLayer.opacity = 1.0
@@ -168,39 +168,26 @@ final class TaskEmptyStateView: FlippedView {
 
         trailVisible = true
         let cx = bounds.midX
-        let amp = min(30, max(18, span * 0.14))
+        let amp = min(14, max(7, span * 0.06))
 
         func pt(_ u: CGFloat, _ v: CGFloat) -> CGPoint {
             CGPoint(x: cx + u * amp, y: startY + v * span)
         }
 
+        // Single clean, minimal gentle dashed curve guiding the eye down to the bottom composer.
         let path = CGMutablePath()
-        if span >= 130 {
-            // Graceful 2-loop cursive dashed path descending to the bottom composer.
-            path.move(to: pt(0.00, 0.00))
-            path.addCurve(to: pt(0.52, 0.30), control1: pt(-0.22, 0.11), control2: pt(0.15, 0.24))
-            path.addCurve(to: pt(0.58, 0.14), control1: pt(0.89, 0.36), control2: pt(0.96, 0.16))
-            path.addCurve(to: pt(-0.60, 0.56), control1: pt(0.20, 0.12), control2: pt(-0.22, 0.38))
-            path.addCurve(to: pt(-0.54, 0.43), control1: pt(-0.98, 0.74), control2: pt(-0.98, 0.44))
-            path.addCurve(to: pt(0.14, 0.78), control1: pt(-0.10, 0.42), control2: pt(0.24, 0.64))
-            path.addCurve(to: pt(0.00, 1.00), control1: pt(0.04, 0.92), control2: pt(0.00, 0.93))
-        } else if span >= 72 {
-            // Compact 1-loop cursive dashed path for shorter windows.
-            path.move(to: pt(0.00, 0.00))
-            path.addCurve(to: pt(0.58, 0.50), control1: pt(-0.18, 0.16), control2: pt(0.22, 0.44))
-            path.addCurve(to: pt(0.52, 0.25), control1: pt(0.94, 0.56), control2: pt(0.92, 0.24))
-            path.addCurve(to: pt(0.00, 1.00), control1: pt(0.12, 0.26), control2: pt(0.00, 0.66))
-        } else {
-            // Minimal S-curve dashed pointer for very tight viewports.
-            path.move(to: pt(0.00, 0.00))
-            path.addCurve(to: pt(0.00, 1.00), control1: pt(0.32, 0.32), control2: pt(-0.24, 0.68))
-        }
+        path.move(to: pt(0.00, 0.00))
+        path.addCurve(
+            to: pt(0.00, 1.00),
+            control1: pt(0.90, 0.34),
+            control2: pt(-0.75, 0.70)
+        )
 
         let head = CGMutablePath()
-        let wing: CGFloat = 5.5
-        head.move(to: CGPoint(x: cx - wing, y: endY - 6))
+        let wing: CGFloat = 4.5
+        head.move(to: CGPoint(x: cx - wing, y: endY - 5))
         head.addLine(to: CGPoint(x: cx, y: endY))
-        head.addLine(to: CGPoint(x: cx + wing, y: endY - 6))
+        head.addLine(to: CGPoint(x: cx + wing, y: endY - 5))
 
         DotistMotion.disableActions {
             trailLayer.frame = bounds
