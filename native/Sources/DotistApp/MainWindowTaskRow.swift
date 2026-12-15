@@ -98,14 +98,15 @@ final class TaskRowCellView: NSTableCellView {
         contentArea.addSubview(metadataContainer)
 
         setupActionButton(addSubtaskBtn, symbol: "plus")
-        setupActionButton(pickDueBtn, symbol: "calendar")
         setupActionButton(deleteBtn, symbol: "xmark")
+        setupActionButton(pickDueBtn, symbol: "calendar")
         actionsContainer.wantsLayer = true
+        actionsContainer.layer?.masksToBounds = false
         actionsContainer.alphaValue = 0
         actionsContainer.isHidden = true
         actionsContainer.addSubview(addSubtaskBtn)
-        actionsContainer.addSubview(pickDueBtn)
         actionsContainer.addSubview(deleteBtn)
+        actionsContainer.addSubview(pickDueBtn)
         contentArea.addSubview(actionsContainer)
     }
 
@@ -583,7 +584,7 @@ final class TaskRowCellView: NSTableCellView {
 
         // Layout hover action buttons aligned to fixed column against metadata
         var ax: CGFloat = 0
-        for btn in [addSubtaskBtn, pickDueBtn, deleteBtn] where !btn.isHidden {
+        for btn in [addSubtaskBtn, deleteBtn, pickDueBtn] where !btn.isHidden {
             btn.frame = CGRect(x: ax, y: 0, width: 22, height: 22)
             ax += 23
         }

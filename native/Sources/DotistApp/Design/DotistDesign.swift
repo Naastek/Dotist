@@ -355,14 +355,14 @@ enum DotistButtonFeedback {
             )
         case .hover:
             let fill = isDark
-                ? NSColor.white.withAlphaComponent(0.10 * intensity)
-                : NSColor.white.withAlphaComponent(0.28 * intensity)
+                ? NSColor.white.withAlphaComponent(0.16 * intensity)
+                : NSColor.white.withAlphaComponent(0.64 * intensity)
             let border = isDark
-                ? NSColor.white.withAlphaComponent(0.14 * intensity)
-                : lightContourSlate.withAlphaComponent(0.07 * intensity)
+                ? NSColor.white.withAlphaComponent(0.22 * intensity)
+                : lightContourSlate.withAlphaComponent(0.10 * intensity)
             let topSheen = isDark
-                ? NSColor.white.withAlphaComponent(0.20 * intensity)
-                : NSColor.white.withAlphaComponent(0.65 * intensity)
+                ? NSColor.white.withAlphaComponent(0.32 * intensity)
+                : NSColor.white.withAlphaComponent(0.84 * intensity)
             return VisualSpec(
                 fill: fill,
                 borderColor: border,
@@ -373,14 +373,14 @@ enum DotistButtonFeedback {
             )
         case .press:
             let fill = isDark
-                ? NSColor.white.withAlphaComponent(0.26 * intensity)
-                : NSColor.white.withAlphaComponent(0.68 * intensity)
+                ? NSColor.white.withAlphaComponent(0.30 * intensity)
+                : NSColor.white.withAlphaComponent(0.86 * intensity)
             let border = isDark
-                ? NSColor.white.withAlphaComponent(0.38 * intensity)
-                : NSColor.white.withAlphaComponent(0.90 * intensity)
-            let topSheen = isDark
                 ? NSColor.white.withAlphaComponent(0.42 * intensity)
-                : NSColor.white.withAlphaComponent(0.95 * intensity)
+                : lightContourSlate.withAlphaComponent(0.15 * intensity)
+            let topSheen = isDark
+                ? NSColor.white.withAlphaComponent(0.48 * intensity)
+                : NSColor.white.withAlphaComponent(0.96 * intensity)
             return VisualSpec(
                 fill: fill,
                 borderColor: border,
@@ -446,7 +446,9 @@ class DotistPlainButton: NSButton {
     private var lastInteractionState: DotistButtonFeedback.InteractionState = .rest
     private var trackingArea: NSTrackingArea?
 
+    private let glassShadowLayer = CALayer()
     let feedbackLayer = CALayer()
+    private let glassBodyGradient = CAGradientLayer()
     let topSheenLayer = CAGradientLayer()
     private let topSheenMask = CAShapeLayer()
     private let pressRadialLayer = CAGradientLayer()
@@ -455,6 +457,7 @@ class DotistPlainButton: NSButton {
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         wantsLayer = true
+        layer?.masksToBounds = false
         title = ""
         alternateTitle = ""
         isBordered = false
@@ -464,13 +467,28 @@ class DotistPlainButton: NSButton {
         target = self
         action = #selector(handleClick)
 
+        glassShadowLayer.zPosition = -2
+        glassShadowLayer.masksToBounds = false
+        glassShadowLayer.backgroundColor = NSColor.clear.cgColor
+        glassShadowLayer.shadowColor = NSColor.black.cgColor
+        glassShadowLayer.shadowOffset = CGSize(width: 0, height: -1)
+        glassShadowLayer.shadowRadius = 4.0
+        glassShadowLayer.shadowOpacity = 0
+        layer?.insertSublayer(glassShadowLayer, at: 0)
+
         feedbackLayer.zPosition = -1
         feedbackLayer.masksToBounds = true
         feedbackLayer.cornerCurve = .continuous
         feedbackLayer.backgroundColor = NSColor.clear.cgColor
         feedbackLayer.borderColor = NSColor.clear.cgColor
         feedbackLayer.borderWidth = 0
-        layer?.insertSublayer(feedbackLayer, at: 0)
+        layer?.insertSublayer(feedbackLayer, above: glassShadowLayer)
+
+        glassBodyGradient.startPoint = CGPoint(x: 0.5, y: 0.0)
+        glassBodyGradient.endPoint = CGPoint(x: 0.5, y: 1.0)
+        glassBodyGradient.locations = [0.0, 0.52, 1.0]
+        glassBodyGradient.opacity = 0
+        feedbackLayer.addSublayer(glassBodyGradient)
 
         pressRadialLayer.type = .radial
         pressRadialLayer.locations = [0.0, 0.50, 1.0]
@@ -481,9 +499,10 @@ class DotistPlainButton: NSButton {
 
         topSheenMask.fillColor = NSColor.clear.cgColor
         topSheenMask.strokeColor = NSColor.white.cgColor
-        topSheenMask.lineWidth = 0.75
-        topSheenLayer.startPoint = CGPoint(x: 0.5, y: 0.0)
-        topSheenLayer.endPoint = CGPoint(x: 0.5, y: 0.45)
+        topSheenMask.lineWidth = 0.95
+        topSheenLayer.startPoint = CGPoint(x: 0.25, y: 0.0)
+        topSheenLayer.endPoint = CGPoint(x: 0.75, y: 1.0)
+        topSheenLayer.locations = [0.0, 0.5, 1.0]
         topSheenLayer.mask = topSheenMask
         topSheenLayer.opacity = 0
         feedbackLayer.addSublayer(topSheenLayer)
@@ -509,15 +528,25 @@ class DotistPlainButton: NSButton {
         super.layout()
         DotistMotion.disableActions {
             let feedbackRect = bounds.insetBy(dx: -feedbackOutset.width, dy: -feedbackOutset.height)
-            if feedbackOutset != .zero {
+            if feedbackOutset != .zero || glassShadowLayer.shadowOpacity > 0 {
                 layer?.masksToBounds = false
             }
             let clampedRadius = feedbackRect.width > 0 && feedbackRect.height > 0
                 ? min(pressedCornerRadius, min(feedbackRect.width, feedbackRect.height) * 0.5)
                 : pressedCornerRadius
             let innerBounds = CGRect(origin: .zero, size: feedbackRect.size)
+            glassShadowLayer.frame = feedbackRect
+            if feedbackRect.width > 0.5 && feedbackRect.height > 0.5 {
+                glassShadowLayer.shadowPath = DotistContinuousPath.roundedRect(
+                    in: innerBounds,
+                    cornerRadius: clampedRadius
+                )
+            } else {
+                glassShadowLayer.shadowPath = nil
+            }
             feedbackLayer.frame = feedbackRect
             feedbackLayer.cornerRadius = clampedRadius
+            glassBodyGradient.frame = innerBounds
             pressRadialLayer.frame = innerBounds
             topSheenLayer.frame = innerBounds
             topSheenMask.frame = innerBounds
@@ -656,6 +685,12 @@ class DotistPlainButton: NSButton {
 
         let targetBorder = DotistDesign.resolve(spec.borderColor, in: effectiveAppearance)
         let sheenCG = DotistDesign.resolve(spec.topSheenColor, in: effectiveAppearance)
+        let sheenAlpha = sheenCG.alpha
+        let sheenColors: [CGColor] = [
+            sheenCG,
+            sheenCG.copy(alpha: sheenAlpha * 0.16) ?? sheenCG,
+            sheenCG.copy(alpha: sheenAlpha * 0.45) ?? sheenCG
+        ]
         let sheenOpacity: Float = spec.topSheenColor.alphaComponent > 0.001 ? 1.0 : 0.0
         let feedbackRect = bounds.insetBy(dx: -feedbackOutset.width, dy: -feedbackOutset.height)
         let innerBounds = CGRect(origin: .zero, size: feedbackRect.size)
@@ -663,8 +698,51 @@ class DotistPlainButton: NSButton {
             ? min(pressedCornerRadius, min(feedbackRect.width, feedbackRect.height) * 0.5)
             : pressedCornerRadius
 
+        let intensity: CGFloat = feedbackStyle == .subtle ? 0.65 : 1.0
+        let showGlassLens = state != .rest && !solid && feedbackStyle != .none
+        let glassShadowOpacity: Float
+        if showGlassLens {
+            if isDark {
+                glassShadowOpacity = Float((state == .press ? 0.32 : 0.24) * intensity)
+            } else {
+                glassShadowOpacity = Float((state == .press ? 0.13 : 0.09) * intensity)
+            }
+        } else {
+            glassShadowOpacity = 0
+        }
+        let glassBodyColors: [CGColor]
+        if isDark {
+            if state == .press {
+                glassBodyColors = [
+                    NSColor.white.withAlphaComponent(0.24 * intensity).cgColor,
+                    NSColor.white.withAlphaComponent(0.08 * intensity).cgColor,
+                    NSColor(srgbRed: 0.80, green: 0.88, blue: 1.0, alpha: 0.14 * intensity).cgColor
+                ]
+            } else {
+                glassBodyColors = [
+                    NSColor.white.withAlphaComponent(0.14 * intensity).cgColor,
+                    NSColor.white.withAlphaComponent(0.03 * intensity).cgColor,
+                    NSColor(srgbRed: 0.76, green: 0.85, blue: 1.0, alpha: 0.08 * intensity).cgColor
+                ]
+            }
+        } else {
+            if state == .press {
+                glassBodyColors = [
+                    NSColor.white.withAlphaComponent(0.66 * intensity).cgColor,
+                    NSColor(srgbRed: 0.96, green: 0.98, blue: 1.0, alpha: 0.24 * intensity).cgColor,
+                    NSColor(srgbRed: 0.84, green: 0.89, blue: 0.96, alpha: 0.38 * intensity).cgColor
+                ]
+            } else {
+                glassBodyColors = [
+                    NSColor.white.withAlphaComponent(0.50 * intensity).cgColor,
+                    NSColor(srgbRed: 0.95, green: 0.97, blue: 1.0, alpha: 0.14 * intensity).cgColor,
+                    NSColor(srgbRed: 0.82, green: 0.87, blue: 0.95, alpha: 0.34 * intensity).cgColor
+                ]
+            }
+        }
+
         let showRadialBloom = state == .press && !solid && feedbackStyle != .none
-        let radialCenterAlpha: CGFloat = (isDark ? 0.36 : 0.52) * (feedbackStyle == .subtle ? 0.65 : 1.0)
+        let radialCenterAlpha: CGFloat = (isDark ? 0.36 : 0.52) * intensity
         let radialMidAlpha: CGFloat = radialCenterAlpha * 0.45
         let radialColors: [CGColor] = [
             NSColor.white.withAlphaComponent(radialCenterAlpha).cgColor,
@@ -683,16 +761,29 @@ class DotistPlainButton: NSButton {
         )
 
         let applyLayer = {
-            if self.feedbackOutset != .zero {
+            if self.feedbackOutset != .zero || showGlassLens {
                 self.layer?.masksToBounds = false
             }
             self.layer?.cornerRadius = clampedRadius
             self.layer?.cornerCurve = .continuous
+            self.glassShadowLayer.frame = feedbackRect
+            if feedbackRect.width > 0.5 && feedbackRect.height > 0.5 {
+                self.glassShadowLayer.shadowPath = DotistContinuousPath.roundedRect(
+                    in: innerBounds,
+                    cornerRadius: clampedRadius
+                )
+            } else {
+                self.glassShadowLayer.shadowPath = nil
+            }
+            self.glassShadowLayer.shadowOpacity = glassShadowOpacity
             self.feedbackLayer.frame = feedbackRect
             self.feedbackLayer.cornerRadius = clampedRadius
             self.feedbackLayer.backgroundColor = targetBg
             self.feedbackLayer.borderColor = targetBorder
             self.feedbackLayer.borderWidth = spec.borderWidth
+            self.glassBodyGradient.frame = innerBounds
+            self.glassBodyGradient.colors = glassBodyColors
+            self.glassBodyGradient.opacity = showGlassLens ? 1.0 : 0.0
             self.pressRadialLayer.frame = innerBounds
             self.pressRadialLayer.colors = radialColors
             self.pressRadialLayer.startPoint = self.lastPressOrigin
@@ -709,7 +800,7 @@ class DotistPlainButton: NSButton {
             } else {
                 self.topSheenMask.path = nil
             }
-            self.topSheenLayer.colors = [sheenCG, NSColor.clear.cgColor]
+            self.topSheenLayer.colors = sheenColors
             self.topSheenLayer.opacity = sheenOpacity
             self.layer?.transform = targetTransform
         }

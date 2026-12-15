@@ -579,6 +579,85 @@ final class BubbleReminderTests: XCTestCase {
         XCTAssertEqual(repeatTodayLabel.title, model.repeatSummary(for: TaskRecurrence(frequency: .daily)))
     }
 
+    func testTaskRowActionOrderKeepsScheduleAlwaysOnRight() throws {
+        let (store, _) = try makeStoreAndModel()
+        let cal = Calendar.current
+        let tomorrowISO = cal.date(byAdding: .day, value: 1, to: Date())!.dotistDay
+
+        let undatedTask = try store.addTask(title: "Undated action order", category: DotistGroup.inboxID)
+        let datedTask = try store.addTask(title: "Dated action order", category: DotistGroup.inboxID, dueDate: tomorrowISO)
+        let model = try AppModel(store: store)
+
+        let panel = MainPanelView(
+            model: model,
+            state: TaskPanelState(),
+            showViews: {},
+            showSearch: {},
+            showSettings: {},
+            showGroupPanel: { _ in },
+            collapse: {}
+        )
+        panel.frame = NSRect(x: 0, y: 0, width: 364, height: 320)
+        let window = NSWindow(contentRect: panel.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = panel
+        defer { window.makeFirstResponder(nil); window.close() }
+
+        panel.layoutSubtreeIfNeeded()
+        panel.displayIfNeeded()
+        _ = renderAppKitView(panel, size: panel.bounds.size, scale: 1)
+
+        // Undated row: + -> × -> calendar
+        let undatedCell = try XCTUnwrap(
+            allSubviews(in: panel).compactMap { $0 as? TaskRowCellView }.first {
+                $0.accessibilityIdentifier() == "task-row:\(undatedTask.id)"
+            }
+        )
+        let undatedAdd = try XCTUnwrap(allSubviews(in: undatedCell).compactMap { $0 as? DotistPlainButton }.first {
+            $0.toolTip == model.text("添加子任务")
+        })
+        let undatedDelete = try XCTUnwrap(allSubviews(in: undatedCell).compactMap { $0 as? DotistPlainButton }.first {
+            $0.toolTip == model.text("删除")
+        })
+        let undatedPickDue = try XCTUnwrap(allSubviews(in: undatedCell).compactMap { $0 as? DotistPlainButton }.first {
+            $0.toolTip == model.text("设置到期日")
+        })
+        XCTAssertFalse(undatedAdd.isHidden)
+        XCTAssertFalse(undatedDelete.isHidden)
+        XCTAssertFalse(undatedPickDue.isHidden)
+        XCTAssertLessThan(undatedAdd.frame.minX, undatedDelete.frame.minX, "Undated row must place + before ×")
+        XCTAssertLessThan(undatedDelete.frame.minX, undatedPickDue.frame.minX, "Undated row must place × before calendar")
+
+        // Dated row: + -> × -> dueButton (to their right in the row)
+        let datedCell = try XCTUnwrap(
+            allSubviews(in: panel).compactMap { $0 as? TaskRowCellView }.first {
+                $0.accessibilityIdentifier() == "task-row:\(datedTask.id)"
+            }
+        )
+        let datedAdd = try XCTUnwrap(allSubviews(in: datedCell).compactMap { $0 as? DotistPlainButton }.first {
+            $0.toolTip == model.text("添加子任务")
+        })
+        let datedDelete = try XCTUnwrap(allSubviews(in: datedCell).compactMap { $0 as? DotistPlainButton }.first {
+            $0.toolTip == model.text("删除")
+        })
+        let datedPickDue = try XCTUnwrap(allSubviews(in: datedCell).compactMap { $0 as? DotistPlainButton }.first {
+            $0.toolTip == model.text("设置到期日")
+        })
+        let datedDueBtn = try XCTUnwrap(allSubviews(in: datedCell).compactMap { $0 as? DotistPlainButton }.first {
+            $0.accessibilityIdentifier() == "task-due:\(datedTask.id)"
+        })
+        XCTAssertFalse(datedAdd.isHidden)
+        XCTAssertFalse(datedDelete.isHidden)
+        XCTAssertTrue(datedPickDue.isHidden)
+        XCTAssertFalse(datedDueBtn.isHidden)
+        XCTAssertLessThan(datedAdd.frame.minX, datedDelete.frame.minX, "Dated row must place + before ×")
+
+        let datedDeleteInCell = datedCell.convert(datedDelete.bounds, from: datedDelete)
+        let datedDueInCell = datedCell.convert(datedDueBtn.bounds, from: datedDueBtn)
+        XCTAssertLessThan(datedDeleteInCell.minX, datedDueInCell.minX, "Dated row must position dueButton to the right of + and ×")
+        XCTAssertLessThanOrEqual(datedDeleteInCell.maxX, datedDueInCell.minX, "Hover actions must sit left of dueButton")
+    }
+
     func testBubbleContentAndFloatingBubbleOverdueAndRepeatIndicators() throws {
         let (store, _) = try makeStoreAndModel(hoverExpand: true)
         var cal = Calendar(identifier: .gregorian)
