@@ -91,13 +91,18 @@ extension MainPanelView: NSTextFieldDelegate {
         toastUndoButton.onAction = { [weak self] in self?.model.restore() }
         toastContentHost.addSubview(toastUndoButton)
 
+        toastSecondaryButton.title = ""
+        toastSecondaryLabel.autoresizingMask = [.width, .height]
+        toastSecondaryButton.addSubview(toastSecondaryLabel)
+        toastSecondaryButton.isHidden = true
+        toastContentHost.addSubview(toastSecondaryButton)
+
         toastCloseButton.title = ""
         let xIcon = OpticalSymbolView(name: "xmark", size: 11, color: DotistDesign.muted)
         xIcon.autoresizingMask = [.width, .height]
         toastCloseButton.addSubview(xIcon)
         toastCloseButton.onAction = { [weak self] in
-            self?.undoToastVisible = false
-            self?.updateToastVisibility()
+            self?.dismissActiveToast()
         }
         toastContentHost.addSubview(toastCloseButton)
         toastContainer.setAccessibilityIdentifier("undo-toast")
@@ -140,10 +145,25 @@ extension MainPanelView: NSTextFieldDelegate {
         let selectedName = model.composerGroupDisplayName(selectedID)
         let entry = resolvedComposer
         let shownDue = composerText.isEmpty && composerDate.selection == .automatic ? composerDate.contextDay : entry.day
-        let dateLabel = shownDue.map(model.dueLabel) ?? (composerDate.selection == .cleared ? model.text("无日期") : nil)
-        let dateHelp = shownDue.map {
-            model.text("到期日：{date}").replacingOccurrences(of: "{date}", with: $0)
-        } ?? model.text("设置到期日")
+        let baseDateLabel = shownDue.map(model.dueLabel) ?? (composerDate.selection == .cleared ? model.text("无日期") : nil)
+        let parsedComposerReminder = composerReminderAt.flatMap(TaskReminder.init(rawValue:))
+        var dueParts: [String] = []
+        if let baseDateLabel { dueParts.append(baseDateLabel) }
+        if let parsedComposerReminder { dueParts.append(parsedComposerReminder.timeString) }
+        else if let composerRepeatRule { dueParts.append(model.repeatSummary(for: composerRepeatRule)) }
+        let dateLabel: String? = dueParts.isEmpty ? nil : dueParts.joined(separator: " · ")
+
+        var helpParts: [String] = []
+        if let shownDue {
+            helpParts.append(model.text("到期日：{date}").replacingOccurrences(of: "{date}", with: shownDue))
+        }
+        if let composerRepeatRule {
+            helpParts.append(model.repeatSummary(for: composerRepeatRule))
+        }
+        if let parsedComposerReminder {
+            helpParts.append(model.reminderLabel(parsedComposerReminder.rawValue))
+        }
+        let dateHelp = helpParts.isEmpty ? model.text("设置到期日") : helpParts.joined(separator: " · ")
 
         composerGroupLabel.title = selectedName
         composerGroupLabel.language = model.language
@@ -160,7 +180,8 @@ extension MainPanelView: NSTextFieldDelegate {
             composerField.stringValue = composerText
         }
 
-        let dueColor = shownDue == nil ? DotistDesign.muted : DotistDesign.accent
+        let hasSchedule = shownDue != nil || composerReminderAt != nil || composerRepeatRule != nil
+        let dueColor = hasSchedule ? DotistDesign.accent : DotistDesign.muted
         composerDueLabel.title = dateLabel ?? ""
         composerDueLabel.language = model.language
         composerDueLabel.textColor = dueColor
@@ -345,20 +366,34 @@ extension MainPanelView: NSTextFieldDelegate {
         let entry = resolvedComposer
         togglePopover(.composerDue, anchor: composerDueButton) { [weak self] pop in
             guard let self else { return nil }
+            let config = TaskScheduleConfig(
+                reminderAt: self.composerReminderAt,
+                repeatRule: self.composerRepeatRule,
+                allowsRepeat: true,
+                onScheduleChange: { [weak self] dueDate, reminderAt, repeatRule in
+                    guard let self else { return }
+                    if let dueDate {
+                        self.composerDate.selection = .selected(dueDate)
+                    } else {
+                        self.composerDate.selection = .cleared
+                    }
+                    self.composerReminderAt = reminderAt
+                    self.composerRepeatRule = repeatRule
+                    self.updateComposerBar()
+                }
+            )
             return RangeCalendarViewController(
                 model: self.model,
                 start: entry.day ?? "",
                 end: entry.day ?? "",
                 single: true,
-                choose: { [weak self, weak pop] date, _ in
-                    self?.setComposerDate(.selected(date))
-                    pop?.close()
-                },
+                choose: { _, _ in },
                 close: { [weak pop] in pop?.close() },
-                clear: { [weak self, weak pop] in
-                    self?.setComposerDate(.cleared)
-                    pop?.close()
-                }
+                clear: { [weak self] in
+                    self?.composerDate.selection = .cleared
+                    self?.updateComposerBar()
+                },
+                scheduleConfig: config
             )
         }
     }
@@ -468,8 +503,29 @@ extension MainPanelView: NSTextFieldDelegate {
         return true
     }
 
+    func showReminderToast(for task: DotistTask) {
+        activeReminderToastTask = task
+        reminderToastLifetime.restart(at: ProcessInfo.processInfo.systemUptime)
+        updateToastVisibility()
+    }
+
+    private func dismissActiveToast() {
+        if let reminderTask = activeReminderToastTask {
+            activeReminderToastTask = nil
+            model.notifications.acknowledgeReminder(taskID: reminderTask.id)
+        } else if repeatNoticeVisible && model.repeatNotice != nil {
+            repeatNoticeVisible = false
+            model.clearRepeatNotice()
+        } else {
+            undoToastVisible = false
+        }
+        updateToastVisibility()
+    }
+
     func updateToastVisibility() {
-        let active = notice != nil || (undoToastVisible && model.undo != nil)
+        let hasRepeatNotice = repeatNoticeVisible && model.repeatNotice != nil
+        let hasReminderToast = activeReminderToastTask != nil
+        let active = notice != nil || hasReminderToast || hasRepeatNotice || (undoToastVisible && model.undo != nil)
         toastTimer.setActive(active, every: 0.1)
         if !active {
             if !toastContainer.isHidden {
@@ -510,7 +566,60 @@ extension MainPanelView: NSTextFieldDelegate {
             toastLabel.title = model.text(notice)
             toastLabel.language = model.language
             toastUndoButton.isHidden = true
+            toastSecondaryButton.isHidden = true
             toastCloseButton.isHidden = true
+        } else if let reminderTask = activeReminderToastTask {
+            let title = BubbleContent.clean(reminderTask.title) ?? model.text("未命名任务")
+            let prefix = reminderTask.parsedReminder.map { "\($0.timeString) · " } ?? ""
+            toastLabel.title = prefix + title
+            toastLabel.language = model.language
+            toastUndoLabel.title = model.text("完成")
+            toastUndoLabel.language = model.language
+            toastUndoButton.setAccessibilityLabel(model.text("完成提醒任务"))
+            toastUndoButton.onAction = { [weak self] in
+                guard let self else { return }
+                self.activeReminderToastTask = nil
+                self.model.notifications.acknowledgeReminder(taskID: reminderTask.id)
+                if let latest = self.model.tasks.first(where: { $0.id == reminderTask.id }) {
+                    self.model.complete(latest)
+                }
+                self.updateToastVisibility()
+            }
+            toastSecondaryLabel.title = model.text("推迟")
+            toastSecondaryLabel.language = model.language
+            toastSecondaryButton.setAccessibilityLabel(model.text("推迟 15 分钟"))
+            toastSecondaryButton.onAction = { [weak self] in
+                guard let self else { return }
+                self.activeReminderToastTask = nil
+                if let latest = self.model.tasks.first(where: { $0.id == reminderTask.id }) {
+                    self.model.snoozeReminder(latest, minutes: 15)
+                } else {
+                    self.model.notifications.acknowledgeReminder(taskID: reminderTask.id)
+                }
+                self.updateToastVisibility()
+            }
+            toastCloseButton.setAccessibilityLabel(model.text("关闭"))
+            toastUndoButton.isHidden = false
+            toastSecondaryButton.isHidden = false
+            toastCloseButton.isHidden = false
+        } else if let repeatEntry = model.repeatNotice, repeatNoticeVisible {
+            let formattedDue = model.dueLabel(repeatEntry.nextDueDate)
+            toastLabel.title = model.text("已完成，下次安排在 {date}").replacingOccurrences(of: "{date}", with: formattedDue)
+            toastLabel.language = model.language
+            toastUndoLabel.title = model.text("撤销")
+            toastUndoLabel.language = model.language
+            toastUndoButton.setAccessibilityLabel(model.text("撤销"))
+            toastUndoButton.onAction = { [weak self] in
+                guard let self else { return }
+                self.repeatNoticeVisible = false
+                self.model.clearRepeatNotice(repeatEntry.id)
+                self.model.undoLast()
+                self.updateToastVisibility()
+            }
+            toastCloseButton.setAccessibilityLabel(model.text("关闭"))
+            toastUndoButton.isHidden = false
+            toastSecondaryButton.isHidden = true
+            toastCloseButton.isHidden = false
         } else if let undo = model.undo {
             let fmt = undo.group ? "已删除分组「{title}」，任务已移至无分组" : "已删除「{title}」"
             toastLabel.title = model.text(fmt).replacingOccurrences(of: "{title}", with: undo.title)
@@ -518,8 +627,10 @@ extension MainPanelView: NSTextFieldDelegate {
             toastUndoLabel.title = model.text("撤销")
             toastUndoLabel.language = model.language
             toastUndoButton.setAccessibilityLabel(model.text("撤销"))
+            toastUndoButton.onAction = { [weak self] in self?.model.restore() }
             toastCloseButton.setAccessibilityLabel(model.text("关闭"))
             toastUndoButton.isHidden = false
+            toastSecondaryButton.isHidden = true
             toastCloseButton.isHidden = false
         }
         layoutToastAndSuggestions()
@@ -528,18 +639,34 @@ extension MainPanelView: NSTextFieldDelegate {
     func layoutToastAndSuggestions() {
         if !toastContainer.isHidden {
             let maxW = max(120, bounds.width - 32)
-            let labelW = min(maxW - (toastUndoButton.isHidden ? 32 : 96), ceil(toastLabel.intrinsicContentSize.width))
-            var totalW: CGFloat = 16 + labelW
+            let undoW: CGFloat = toastUndoButton.isHidden ? 0 : ceil(toastUndoLabel.intrinsicContentSize.width)
+            let secondaryW: CGFloat = toastSecondaryButton.isHidden ? 0 : ceil(toastSecondaryLabel.intrinsicContentSize.width)
+            var trailingW: CGFloat = 0
+            if !toastUndoButton.isHidden { trailingW += 8 + undoW }
+            if !toastSecondaryButton.isHidden { trailingW += 8 + secondaryW }
+            if !toastCloseButton.isHidden { trailingW += 8 + 22 + 6 } else { trailingW += 16 }
+            let labelW = max(40, min(maxW - 16 - trailingW, ceil(toastLabel.intrinsicContentSize.width)))
+            var x: CGFloat = 16
+            toastLabel.frame = CGRect(x: x, y: 0, width: labelW, height: 36)
+            x += labelW
             if !toastUndoButton.isHidden {
-                let undoW = ceil(toastUndoLabel.intrinsicContentSize.width)
-                totalW += 8 + undoW + 8 + 22 + 6
-                toastLabel.frame = CGRect(x: 16, y: 0, width: labelW, height: 36)
-                toastUndoButton.frame = CGRect(x: 16 + labelW + 8, y: 0, width: undoW, height: 36)
-                toastCloseButton.frame = CGRect(x: 16 + labelW + 8 + undoW + 8, y: 7, width: 22, height: 22)
-            } else {
-                totalW += 16
-                toastLabel.frame = CGRect(x: 16, y: 0, width: labelW, height: 36)
+                x += 8
+                toastUndoButton.frame = CGRect(x: x, y: 0, width: undoW, height: 36)
+                x += undoW
             }
+            if !toastSecondaryButton.isHidden {
+                x += 8
+                toastSecondaryButton.frame = CGRect(x: x, y: 0, width: secondaryW, height: 36)
+                x += secondaryW
+            }
+            if !toastCloseButton.isHidden {
+                x += 8
+                toastCloseButton.frame = CGRect(x: x, y: 7, width: 22, height: 22)
+                x += 22 + 6
+            } else {
+                x += 16
+            }
+            let totalW = x
             toastContainer.frame = CGRect(x: (bounds.width - totalW) / 2, y: composerAreaView.frame.minY - 48, width: totalW, height: 36)
             toastGlass.frame = toastContainer.bounds
             toastGlass.updateAppearance()
@@ -555,6 +682,15 @@ extension MainPanelView: NSTextFieldDelegate {
         var changed = false
         if undoToastVisible && !undoToastLifetime.isVisible(at: now) {
             undoToastVisible = false
+            changed = true
+        }
+        if repeatNoticeVisible && !repeatNoticeLifetime.isVisible(at: now) {
+            repeatNoticeVisible = false
+            model.clearRepeatNotice()
+            changed = true
+        }
+        if activeReminderToastTask != nil && !reminderToastLifetime.isVisible(at: now) {
+            activeReminderToastTask = nil
             changed = true
         }
         if notice != nil && !noticeLifetime.isVisible(at: now) {
@@ -590,6 +726,9 @@ extension MainPanelView: NSTextFieldDelegate {
         guard !entry.title.isEmpty else { return }
         let submittedText = composerText
         let submittedDate = composerDate
+        let submittedReminderAt = composerReminderAt
+        let submittedRepeatRule = composerRepeatRule
+        let shouldAutoEnableNotifications = submittedReminderAt != nil && !model.settings.notificationsEnabled
         let plan = state.planScope
         let selectedCategory = dropGroupIDs.contains(category) ? category : DotistGroup.inboxID
         composerSubmitting = true
@@ -603,9 +742,25 @@ extension MainPanelView: NSTextFieldDelegate {
             if self.composerDate == submittedDate {
                 self.composerDate = TaskEntryDate()
             }
+            if self.composerReminderAt == submittedReminderAt {
+                self.composerReminderAt = nil
+            }
+            if self.composerRepeatRule == submittedRepeatRule {
+                self.composerRepeatRule = nil
+            }
+            if shouldAutoEnableNotifications {
+                self.model.enableNotificationsForReminderIfNeeded()
+            }
             self.updateComposerBar()
         }, failed: { [weak self] in self?.composerSubmitting = false }) {
-            _ = try $0.addTask(title: entry.title, category: selectedCategory, dueDate: entry.day, plan: plan)
+            _ = try $0.addTask(
+                title: entry.title,
+                category: selectedCategory,
+                dueDate: entry.day,
+                plan: plan,
+                reminderAt: submittedReminderAt,
+                repeatRule: submittedRepeatRule
+            )
         }
     }
 

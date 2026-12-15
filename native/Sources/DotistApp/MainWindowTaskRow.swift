@@ -23,6 +23,8 @@ final class TaskRowCellView: NSTableCellView {
 
     private let metadataContainer = FlippedView()
     private let dueButton = DotistPlainButton()
+    private let repeatGlyph = OpticalSymbolView(name: "repeat", size: 10, color: DotistDesign.muted)
+    private let reminderGlyph = OpticalSymbolView(name: "bell.fill", size: 10, color: DotistDesign.muted)
     private let dueLabel = OpticalTextView(title: "", size: 12, language: "en", color: DotistDesign.muted)
     private let groupLabel = OpticalTextView(title: "", size: 12, weight: .semibold, serif: true, language: "en", color: DotistDesign.faint)
     private let progressLabel = OpticalTextView(title: "", size: 12, language: "en", color: DotistDesign.faint)
@@ -73,7 +75,12 @@ final class TaskRowCellView: NSTableCellView {
         contentArea.addSubview(titleClipView)
 
         dueButton.title = ""
-        dueLabel.autoresizingMask = [.width, .height]
+        repeatGlyph.isHidden = true
+        repeatGlyph.setAccessibilityIdentifier("task-repeat-glyph")
+        reminderGlyph.isHidden = true
+        reminderGlyph.setAccessibilityIdentifier("task-reminder-glyph")
+        dueButton.addSubview(repeatGlyph)
+        dueButton.addSubview(reminderGlyph)
         dueButton.addSubview(dueLabel)
         metadataContainer.addSubview(dueButton)
         metadataContainer.addSubview(groupLabel)
@@ -274,14 +281,53 @@ final class TaskRowCellView: NSTableCellView {
             }
 
             // Metadata
-            if let due = task.dueDate, !row.hideDue {
+            let showDueText = task.dueDate != nil && !row.hideDue
+            let parsedReminder = task.parsedReminder
+            let parsedRepeat = task.parsedRepeat
+            if showDueText || parsedReminder != nil || parsedRepeat != nil {
                 dueButton.isHidden = false
-                let dueStr = model.dueLabel(due)
-                dueLabel.title = dueStr
+                let todayISO = Date().dotistDay
+                let isPendingReminder = !task.completed && model.notifications.pendingReminderTaskIDs.contains(task.id)
+                let metaColor: NSColor
+                if let due = task.dueDate, due < todayISO && !task.completed {
+                    metaColor = DotistDesign.danger
+                } else if task.dueDate == todayISO || isPendingReminder {
+                    metaColor = DotistDesign.accent
+                } else {
+                    metaColor = DotistDesign.muted
+                }
+
+                repeatGlyph.isHidden = parsedRepeat == nil
+                repeatGlyph.tintColor = metaColor
+                reminderGlyph.isHidden = parsedReminder == nil
+                reminderGlyph.tintColor = metaColor
+
+                let labelText: String
+                if showDueText, let due = task.dueDate {
+                    labelText = model.dueLabel(due)
+                } else if let reminder = parsedReminder {
+                    labelText = reminder.timeString
+                } else {
+                    labelText = ""
+                }
+                dueLabel.title = labelText
                 dueLabel.language = model.language
-                dueLabel.textColor = (due < Date().dotistDay && !task.completed) ? DotistDesign.danger
-                    : due == Date().dotistDay ? DotistDesign.accent : DotistDesign.muted
-                dueButton.setAccessibilityLabel(model.text("到期日 {date}，点击修改").replacingOccurrences(of: "{date}", with: dueStr))
+                dueLabel.textColor = metaColor
+                dueLabel.isHidden = labelText.isEmpty
+
+                var tooltipParts: [String] = []
+                if let due = task.dueDate { tooltipParts.append(model.dueLabel(due)) }
+                if let parsedRepeat { tooltipParts.append(model.repeatSummary(for: parsedRepeat)) }
+                if let parsedReminder { tooltipParts.append(model.reminderLabel(parsedReminder.rawValue)) }
+                let tooltip = tooltipParts.joined(separator: " · ")
+                dueButton.toolTip = tooltip.isEmpty ? nil : tooltip
+
+                if showDueText, let due = task.dueDate {
+                    let dueStr = model.dueLabel(due)
+                    dueButton.setAccessibilityLabel(model.text("到期日 {date}，点击修改").replacingOccurrences(of: "{date}", with: dueStr))
+                } else {
+                    dueButton.setAccessibilityLabel(tooltip)
+                }
                 dueButton.setAccessibilityIdentifier("task-due:\(task.id)")
                 dueButton.onAction = { [weak panel, weak dueButton] in
                     guard let panel, let dueButton else { return }
@@ -289,6 +335,10 @@ final class TaskRowCellView: NSTableCellView {
                 }
             } else {
                 dueButton.isHidden = true
+                repeatGlyph.isHidden = true
+                reminderGlyph.isHidden = true
+                dueLabel.isHidden = true
+                dueButton.toolTip = nil
             }
 
             if row.allTasks, panel.state.groupID == nil, let grp = model.group(for: task) {
@@ -320,7 +370,7 @@ final class TaskRowCellView: NSTableCellView {
             addSubtaskBtn.setAccessibilityLabel(model.text("添加子任务 {title}").replacingOccurrences(of: "{title}", with: task.title))
             addSubtaskBtn.onAction = { [weak panel] in panel?.startDraft(after: task, asChild: true) }
 
-            pickDueBtn.isHidden = task.dueDate != nil
+            pickDueBtn.isHidden = task.dueDate != nil || task.parsedReminder != nil || task.parsedRepeat != nil
             pickDueBtn.toolTip = model.text("设置到期日")
             pickDueBtn.setAccessibilityLabel(model.text("设置到期日 {title}").replacingOccurrences(of: "{title}", with: task.title))
             pickDueBtn.onAction = { [weak panel, weak pickDueBtn] in
@@ -462,9 +512,24 @@ final class TaskRowCellView: NSTableCellView {
         // Layout metadata on the right
         var mx: CGFloat = 0
         if !dueButton.isHidden {
-            let dw = ceil(dueLabel.intrinsicContentSize.width)
-            dueButton.frame = CGRect(x: mx, y: 0, width: dw, height: 20)
-            mx += dw
+            var dx: CGFloat = 0
+            if !repeatGlyph.isHidden {
+                repeatGlyph.frame = CGRect(x: dx, y: 0, width: 12, height: 20)
+                dx += 12
+            }
+            if !reminderGlyph.isHidden {
+                if dx > 0 { dx += 2 }
+                reminderGlyph.frame = CGRect(x: dx, y: 0, width: 12, height: 20)
+                dx += 12
+            }
+            if !dueLabel.isHidden {
+                if dx > 0 { dx += 3 }
+                let lw = ceil(dueLabel.intrinsicContentSize.width)
+                dueLabel.frame = CGRect(x: dx, y: 0, width: lw, height: 20)
+                dx += lw
+            }
+            dueButton.frame = CGRect(x: mx, y: 0, width: dx, height: 20)
+            mx += dx
         }
         if !groupLabel.isHidden {
             if mx > 0 { mx += 8 }
@@ -1099,20 +1164,29 @@ extension MainPanelView {
     func openDuePopover(for task: DotistTask, anchor: NSView) {
         togglePopover(.taskDue(task.id), anchor: anchor) { [weak self] pop in
             guard let self else { return nil }
+            let config = TaskScheduleConfig(
+                reminderAt: task.reminderAt,
+                repeatRule: task.parsedRepeat,
+                allowsRepeat: task.parentId == nil,
+                onScheduleChange: { [weak self] dueDate, reminderAt, repeatRule in
+                    guard let self else { return }
+                    let latest = self.model.tasks.first(where: { $0.id == task.id }) ?? task
+                    self.model.setSchedule(latest, dueDate: dueDate, reminderAt: reminderAt, repeatRule: repeatRule)
+                }
+            )
             return RangeCalendarViewController(
                 model: self.model,
                 start: task.dueDate ?? "",
                 end: task.dueDate ?? "",
                 single: true,
-                choose: { [weak self, weak pop] date, _ in
-                    guard let self else { return }
-                    if task.dueDate == date { pop?.close(); return }
-                    self.model.change(completed: { pop?.close() }) { _ = try $0.setDueDate(task.id, date: date) }
-                },
+                choose: { _, _ in },
                 close: { [weak pop] in pop?.close() },
-                clear: { [weak self, weak pop] in
-                    self?.model.change(completed: { pop?.close() }) { _ = try $0.setDueDate(task.id, date: nil) }
-                }
+                clear: { [weak self] in
+                    guard let self else { return }
+                    let latest = self.model.tasks.first(where: { $0.id == task.id }) ?? task
+                    self.model.setSchedule(latest, dueDate: nil, reminderAt: latest.reminderAt, repeatRule: latest.parsedRepeat)
+                },
+                scheduleConfig: config
             )
         }
     }
@@ -1242,6 +1316,77 @@ extension MainPanelView {
         }
         dueItem.submenu = dueMenu
         menu.addItem(dueItem)
+
+        let reminderItem = NSMenuItem(title: model.text("提醒"), action: nil, keyEquivalent: "")
+        reminderItem.image = ContextMenuActionItem.menuSymbol("bell")
+        let reminderMenu = NSMenu()
+        reminderMenu.addItem(ContextMenuActionItem(title: model.text("15 分钟后"), symbol: "clock") { [weak self] in
+            self?.selection.keepFocus(on: task.id, scroll: true)
+            let reminder = TaskReminder.snoozed(minutes: 15)
+            self?.model.setReminder(task, at: reminder.rawValue)
+        })
+        reminderMenu.addItem(ContextMenuActionItem(title: model.text("1 小时后"), symbol: "clock.badge.checkmark") { [weak self] in
+            self?.selection.keepFocus(on: task.id, scroll: true)
+            let reminder = TaskReminder.snoozed(minutes: 60)
+            self?.model.setReminder(task, at: reminder.rawValue)
+        })
+        reminderMenu.addItem(ContextMenuActionItem(
+            title: model.text("明天 {time}").replacingOccurrences(of: "{time}", with: "09:00"),
+            symbol: "sunrise"
+        ) { [weak self] in
+            self?.selection.keepFocus(on: task.id, scroll: true)
+            let tomorrow = Calendar.current.date(byAdding: .day, value: 1, to: Date())!.dotistDay
+            self?.model.setReminder(task, at: "\(tomorrow)T09:00")
+        })
+        reminderMenu.addItem(ContextMenuActionItem(title: model.text("设置提醒…"), symbol: "bell.badge") { [weak self, weak view] in
+            guard let self, let view else { return }
+            self.openDuePopover(for: task, anchor: view)
+        })
+        if task.reminderAt != nil {
+            reminderMenu.addItem(.separator())
+            reminderMenu.addItem(ContextMenuActionItem(title: model.text("清除提醒"), symbol: "bell.slash") { [weak self] in
+                self?.selection.keepFocus(on: task.id, scroll: true)
+                self?.model.setReminder(task, at: nil)
+            })
+        }
+        reminderItem.submenu = reminderMenu
+        menu.addItem(reminderItem)
+
+        if task.parentId == nil {
+            let repeatItem = NSMenuItem(title: model.text("重复"), action: nil, keyEquivalent: "")
+            repeatItem.image = ContextMenuActionItem.menuSymbol("repeat")
+            let repeatMenu = NSMenu()
+            let currentRule = task.parsedRepeat
+            let presets: [(String, TaskRecurrence.Frequency)] = [
+                ("每天", .daily),
+                ("每个工作日", .weekdays),
+                ("每周", .weekly),
+                ("每月", .monthly),
+                ("每年", .yearly),
+            ]
+            for (key, freq) in presets {
+                let candidate = TaskRecurrence(frequency: freq)
+                let item = ContextMenuActionItem(title: model.text(key)) { [weak self] in
+                    self?.selection.keepFocus(on: task.id, scroll: true)
+                    self?.model.setRepeat(task, rule: candidate)
+                }
+                item.state = currentRule == candidate ? .on : .off
+                repeatMenu.addItem(item)
+            }
+            repeatMenu.addItem(ContextMenuActionItem(title: model.text("自定义…"), symbol: "slider.horizontal.3") { [weak self, weak view] in
+                guard let self, let view else { return }
+                self.openDuePopover(for: task, anchor: view)
+            })
+            if task.repeatRule != nil {
+                repeatMenu.addItem(.separator())
+                repeatMenu.addItem(ContextMenuActionItem(title: model.text("停止重复"), symbol: "xmark.circle") { [weak self] in
+                    self?.selection.keepFocus(on: task.id, scroll: true)
+                    self?.model.setRepeat(task, rule: nil)
+                })
+            }
+            repeatItem.submenu = repeatMenu
+            menu.addItem(repeatItem)
+        }
 
         if !rowInfo.sub {
             let groupItem = NSMenuItem(title: model.text("分组"), action: nil, keyEquivalent: "")

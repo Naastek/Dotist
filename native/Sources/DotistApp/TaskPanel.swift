@@ -173,6 +173,8 @@ final class GroupPanelController: NSWindowController, NSWindowDelegate, Observab
     let model: AppModel
     let state: TaskPanelState
     private(set) var motion: PanelMotion!
+    private(set) var mainContent: MainPanelView?
+    private(set) var hostView: FloatingPanelHostView?
     var compact: Bool { motion?.bubble ?? false }
     private let didClose: (GroupPanelController) -> Void
     private var subscriptions: Set<AnyCancellable> = []
@@ -247,6 +249,14 @@ final class GroupPanelController: NSWindowController, NSWindowDelegate, Observab
             contextMenu: { [weak self] event, view in self?.showBubbleMenu(event, in: view) },
             content: mainContent
         )
+        self.mainContent = mainContent
+        self.hostView = host
+        host.onOpenReminder = { [weak self] task in
+            self?.revealRemindedTask(task)
+        }
+        motion.onReminderPeekDidTimeout = { [weak model] taskID in
+            model?.notifications.dismissPeek(taskID: taskID)
+        }
         host.frame = NSRect(origin: .zero, size: size)
         host.autoresizingMask = [.width, .height]
         panel.contentView = host
@@ -287,6 +297,23 @@ final class GroupPanelController: NSWindowController, NSWindowDelegate, Observab
 
     func updateTitle() { window?.title = "Dotist · " + groupName }
     func toggleCompact() { motion?.toggleBubble() }
+    func showReminderToast(for task: DotistTask) { mainContent?.showReminderToast(for: task) }
+
+    func revealRemindedTask(_ task: DotistTask) {
+        model.notifications.acknowledgeReminder(taskID: task.id)
+        if compact { toggleCompact() }
+        window?.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+        state.scope = "all"
+        state.activeTag = nil
+        state.customStart = nil
+        state.customEnd = nil
+        if let mainContent {
+            mainContent.reloadListEntries()
+            mainContent.selection.setFocusTarget(task.id)
+            mainContent.scrollToTaskID(task.id)
+        }
+    }
 
     func showBubbleMenu(_ event: NSEvent, in view: NSView) {
         let menu = NSMenu()

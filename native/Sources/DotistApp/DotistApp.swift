@@ -100,6 +100,8 @@ final class DotistDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, N
     private var model: AppModel!
     private var updater: NativeUpdater!
     private var panel: DotistPanel!
+    private var mainContent: MainPanelView!
+    private var mainHostView: FloatingPanelHostView!
     var sideTabs: SideTabsController?
     private var viewsWindow: NSWindow?
     private var viewsShadow: ViewsWindowShadow?
@@ -115,6 +117,7 @@ final class DotistDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, N
     private var qaPointerMonitor: Any?
     private var suspendedShortcuts: [UInt32: String] = [:]
     private var settingsObserver: AnyCancellable?
+    private var notificationObservers: Set<AnyCancellable> = []
     private var appliedLanguage: String?
     private var appliedShortcutSignature: ShortcutSignature?
     private(set) var expandedSize = NSSize(width: 364, height: 620)
@@ -180,9 +183,21 @@ final class DotistDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, N
             contextMenu: { [weak self] event, view in self?.showBubbleMenu(event, in: view) },
             content: mainContent
         )
+        self.mainContent = mainContent
+        self.mainHostView = hostView
+        hostView.onOpenReminder = { [weak self] task in
+            guard let self else { return }
+            self.model.notifications.acknowledgeReminder(taskID: task.id)
+            self.revealTask(task)
+        }
+        motion.onReminderPeekDidTimeout = { [weak self] taskID in
+            self?.model.notifications.dismissPeek(taskID: taskID)
+        }
         hostView.frame = NSRect(origin: .zero, size: expandedSize)
         hostView.autoresizingMask = [.width, .height]
         panel.contentView = hostView
+
+        wireNotificationCoordination()
 
         sideTabs = SideTabsController(parent: panel, model: model, state: mainState, motion: motion)
         installMenu()
@@ -736,6 +751,7 @@ final class DotistDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, N
         )
         controller.motion.onIdlePollingChange = { [weak self] in self?.syncIdleTimer() }
         groupPanels.append(controller)
+        syncAllPanelReminderStates()
         syncIdleTimer()
         controller.window?.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
@@ -921,6 +937,98 @@ final class DotistDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, N
         model.focusId = nil
         model.scope = "all"
         model.activeGroupNavigation(group.id)
+    }
+
+    private func wireNotificationCoordination() {
+        model.notifications.onAction = { [weak self] event in
+            guard let self else { return }
+            switch event {
+            case .openTask(let id):
+                self.model.notifications.acknowledgeReminder(taskID: id)
+                if let task = self.model.tasks.first(where: { $0.id == id }) {
+                    self.revealTask(task)
+                } else {
+                    self.performMenuAction("show")
+                }
+            case .completeTask(let id):
+                if let task = self.model.tasks.first(where: { $0.id == id }) {
+                    self.model.complete(task)
+                }
+            case .snoozeTask(let id, let minutes):
+                if let task = self.model.tasks.first(where: { $0.id == id }) {
+                    self.model.snoozeReminder(task, minutes: minutes)
+                }
+            case .openToday:
+                self.mainState.groupID = nil
+                self.model.scope = "today"
+                self.model.scopeNavigation += 1
+                self.performMenuAction("show")
+            }
+        }
+
+        model.notifications.isFloatingBubbleVisibleForTask = { [weak self] task in
+            guard let self else { return false }
+            if let gp = self.groupPanels.first(where: { $0.state.groupID == task.category }),
+               let win = gp.window {
+                return win.isVisible && win.isOnActiveSpace && gp.motion.bubble
+            }
+            return self.panel.isVisible && self.panel.isOnActiveSpace && self.motion.bubble
+        }
+
+        model.notifications.onReminderTriggered = { [weak self] task in
+            guard let self else { return }
+            if let gp = self.groupPanels.first(where: { $0.state.groupID == task.category }) {
+                if gp.motion.bubble {
+                    let relevant = self.pendingReminderIDs(forGroupID: gp.state.groupID)
+                    gp.motion.presentReminderPeek(taskID: task.id, pendingIDs: relevant, previewTask: task)
+                } else {
+                    gp.showReminderToast(for: task)
+                }
+                return
+            }
+            if self.motion.bubble {
+                let relevant = self.pendingReminderIDs(forGroupID: self.mainState.groupID)
+                self.motion.presentReminderPeek(taskID: task.id, pendingIDs: relevant, previewTask: task)
+            } else {
+                self.mainContent.showReminderToast(for: task)
+            }
+        }
+
+        model.notifications.$pendingReminderTaskIDs.sink { [weak self] _ in
+            self?.syncAllPanelReminderStates()
+        }.store(in: &notificationObservers)
+
+        model.notifications.$peekingTaskID.sink { [weak self] _ in
+            self?.syncAllPanelReminderStates()
+        }.store(in: &notificationObservers)
+
+        mainState.$groupID.dropFirst().sink { [weak self] _ in
+            self?.syncAllPanelReminderStates()
+        }.store(in: &notificationObservers)
+    }
+
+    private func pendingReminderIDs(forGroupID groupID: String?) -> [String] {
+        let allPending = model.notifications.pendingReminderTaskIDs
+        guard let groupID else { return allPending }
+        return allPending.filter { id in
+            model.tasks.first(where: { $0.id == id })?.category == groupID
+        }
+    }
+
+    private func syncAllPanelReminderStates() {
+        let peekingID = model.notifications.peekingTaskID
+        let mainPending = pendingReminderIDs(forGroupID: mainState.groupID)
+        motion.syncReminderState(
+            pendingIDs: mainPending,
+            peekingTaskID: peekingID.flatMap { mainPending.contains($0) ? $0 : nil }
+        )
+        for gp in groupPanels {
+            let gpPending = pendingReminderIDs(forGroupID: gp.state.groupID)
+            gp.motion.syncReminderState(
+                pendingIDs: gpPending,
+                peekingTaskID: peekingID.flatMap { gpPending.contains($0) ? $0 : nil }
+            )
+        }
     }
 
     private func revealTask(_ task: DotistTask) {

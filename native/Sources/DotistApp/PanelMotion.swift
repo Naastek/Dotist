@@ -15,6 +15,30 @@ final class PanelSurfaceState {
     var onChange: (@MainActor () -> Void)?
 }
 
+enum BubbleReminderState: Equatable {
+    case idle
+    case peeking(taskID: String)
+    case pending(taskIDs: [String])
+
+    var activeTaskID: String? {
+        switch self {
+        case .idle: return nil
+        case .peeking(let id): return id
+        case .pending(let ids): return ids.first
+        }
+    }
+
+    var isPeeking: Bool {
+        if case .peeking = self { return true }
+        return false
+    }
+
+    var isPending: Bool {
+        if case .pending(let ids) = self { return !ids.isEmpty }
+        return false
+    }
+}
+
 /// All task panels share one motion implementation, with independent window state.
 @MainActor
 final class PanelMotion: ObservableObject {
@@ -41,6 +65,10 @@ final class PanelMotion: ObservableObject {
 
     var environment: Environment
     @Published private(set) var bubble = false
+    @PostSetPublished private(set) var reminderState: BubbleReminderState = .idle
+    var reminderPeekDuration: TimeInterval = 7.0
+    var onReminderPeekDidTimeout: ((String) -> Void)?
+    var previewReminderTask: DotistTask?
     let surface = PanelSurfaceState()
     var surfaceInsets: DotistEdgeInsets { surface.value }
     @PostSetPublished private(set) var hovering = false
@@ -81,10 +109,13 @@ final class PanelMotion: ObservableObject {
     let panel: DotistPanel
     private let model: AppModel
     private let title: () -> String
-    private let bubbleContent: (() -> BubbleContent)?
+    var bubbleContent: (() -> BubbleContent)?
     private let rememberFrame: (NSRect) -> Void
     private var lastActive = Date()
     private var hoverClose: DispatchWorkItem?
+    private var reminderPeekWork: DispatchWorkItem?
+    private var reminderPeekExpiredWhileHovered = false
+    private var reminderPendingIDsCache: [String] = []
     private var pendingHover: Bool?
     private var pendingBubbleToggle = false
     private var hoverRequiresExit = false
@@ -117,6 +148,7 @@ final class PanelMotion: ObservableObject {
     isolated deinit {
         frameAnimation?.cancel()
         hoverClose?.cancel()
+        reminderPeekWork?.cancel()
         if let closeObservation { NotificationCenter.default.removeObserver(closeObservation) }
     }
     func stop() {
@@ -124,6 +156,8 @@ final class PanelMotion: ObservableObject {
         stopped = true
         frameAnimation?.cancel(); frameAnimation = nil
         hoverClose?.cancel(); hoverClose = nil
+        reminderPeekWork?.cancel(); reminderPeekWork = nil
+        reminderPeekExpiredWhileHovered = false
         clearSurfaceTransition()
         pendingHover = nil
         pendingBubbleToggle = false
@@ -211,6 +245,12 @@ final class PanelMotion: ObservableObject {
             panel.styleMask.remove(.resizable)
             bubble = true
         } else {
+            reminderPeekWork?.cancel(); reminderPeekWork = nil
+            reminderPeekExpiredWhileHovered = false
+            if case .peeking(let peekID) = reminderState {
+                reminderState = reminderPendingIDsCache.isEmpty ? .idle : .pending(taskIDs: reminderPendingIDsCache)
+                onReminderPeekDidTimeout?(peekID)
+            }
             target = expandedFrame(from: old, in: area)
             prepareSurfaceTransition(compact: false)
             transitionSize = target.size
@@ -304,12 +344,131 @@ final class PanelMotion: ObservableObject {
         onIdlePollingChange?()
     }
 
+    func presentReminderPeek(taskID: String, pendingIDs: [String], previewTask: DotistTask? = nil) {
+        guard !stopped, bubble, !animationInProgress else { return }
+        hoverClose?.cancel(); hoverClose = nil
+        reminderPeekWork?.cancel(); reminderPeekWork = nil
+        reminderPeekExpiredWhileHovered = false
+        previewReminderTask = previewTask
+        reminderPendingIDsCache = pendingIDs.contains(taskID) ? pendingIDs : ([taskID] + pendingIDs)
+        reminderState = .peeking(taskID: taskID)
+
+        if panel.alphaValue < 0.99 {
+            let duration: TimeInterval = DotistMotion.shouldReduceMotion ? 0 : 0.16
+            if duration > 0 && panel.isVisible {
+                NSAnimationContext.runAnimationGroup { context in
+                    context.duration = duration
+                    context.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                    panel.animator().alphaValue = 1
+                }
+            } else {
+                panel.alphaValue = 1
+            }
+            idleAlphaDidChange?(1, duration)
+        }
+
+        if let area = environment.visibleFrame(panel) {
+            if !hovering {
+                setHover(true, in: area, bypassHoverExpand: true)
+            } else if !hoverAnimating {
+                let targetWidth = expandedHoverWidth(in: area)
+                let frame = panel.frame
+                let coreX = bubbleOnRight ? frame.maxX - 24 : frame.minX + 24
+                let target = NSRect(x: bubbleOnRight ? coreX + 24 - targetWidth : coreX - 24, y: frame.minY, width: targetWidth, height: 48)
+                if abs(frame.width - targetWidth) > 0.5 {
+                    panel.setFrame(target, display: true)
+                }
+            }
+        }
+
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, !self.stopped, self.bubble else { return }
+            self.reminderPeekWork = nil
+            guard case .peeking(let currentID) = self.reminderState, currentID == taskID else { return }
+            if self.panel.frame.contains(self.environment.mouseLocation()) || self.bubbleMenuOpen {
+                self.reminderPeekExpiredWhileHovered = true
+            } else {
+                self.completeReminderPeekTimeout(taskID: taskID)
+            }
+        }
+        reminderPeekWork = work
+        environment.schedule(reminderPeekDuration, work)
+        onIdlePollingChange?()
+    }
+
+    private func completeReminderPeekTimeout(taskID: String) {
+        reminderPeekWork?.cancel(); reminderPeekWork = nil
+        reminderPeekExpiredWhileHovered = false
+        let remaining = reminderPendingIDsCache.filter { $0 != "dotist-test-preview" }
+        reminderPendingIDsCache = remaining
+        if remaining.isEmpty {
+            previewReminderTask = nil
+            reminderState = .idle
+        } else {
+            reminderState = .pending(taskIDs: remaining)
+        }
+        if bubble && hovering && !panel.frame.contains(environment.mouseLocation()),
+           let area = environment.visibleFrame(panel) {
+            setHover(false, in: area)
+        }
+        onReminderPeekDidTimeout?(taskID)
+        onIdlePollingChange?()
+    }
+
+    func syncReminderState(pendingIDs: [String], peekingTaskID: String?) {
+        reminderPendingIDsCache = pendingIDs
+        if pendingIDs.isEmpty {
+            if previewReminderTask?.id == "dotist-test-preview" && reminderState.isPeeking {
+                return
+            }
+            let wasPeeking = reminderState.isPeeking
+            reminderPeekWork?.cancel(); reminderPeekWork = nil
+            reminderPeekExpiredWhileHovered = false
+            previewReminderTask = nil
+            reminderState = .idle
+            if wasPeeking && bubble && hovering && !panel.frame.contains(environment.mouseLocation()),
+               let area = environment.visibleFrame(panel) {
+                setHover(false, in: area)
+            }
+            return
+        }
+        if let peekID = peekingTaskID, pendingIDs.contains(peekID) {
+            if reminderState != .peeking(taskID: peekID) {
+                reminderState = .peeking(taskID: peekID)
+            }
+            return
+        }
+        let wasPeeking = reminderState.isPeeking
+        reminderPeekWork?.cancel(); reminderPeekWork = nil
+        reminderPeekExpiredWhileHovered = false
+        reminderState = .pending(taskIDs: pendingIDs)
+        if wasPeeking && bubble && hovering && !panel.frame.contains(environment.mouseLocation()),
+           let area = environment.visibleFrame(panel) {
+            setHover(false, in: area)
+        }
+    }
+
     func setHover(_ active: Bool) {
         guard !stopped, !bubbleMenuOpen else { return }
         if !active && !panel.frame.contains(environment.mouseLocation()) { hoverRequiresExit = false }
         guard bubble, !animationInProgress, !preparingExpansion, let area = environment.visibleFrame(panel) else { return }
+        if !active, case .peeking(let peekID) = reminderState {
+            guard reminderPeekExpiredWhileHovered else { return }
+            guard hovering, hoverClose == nil else { return }
+            let work = DispatchWorkItem { [weak self] in
+                guard let self else { return }
+                self.hoverClose = nil
+                guard self.bubble, !self.bubbleMenuOpen,
+                      self.environment.pressedMouseButtons() & 1 == 0,
+                      !self.panel.frame.contains(self.environment.mouseLocation()) else { return }
+                self.completeReminderPeekTimeout(taskID: peekID)
+            }
+            hoverClose = work
+            environment.schedule(0.22, work)
+            return
+        }
         if active && hoverRequiresExit { return }
-        if active && !model.settings.hoverExpand { return }
+        if active && !model.settings.hoverExpand && !reminderState.isPeeking { return }
         if active && environment.pressedMouseButtons() & 1 != 0 { return }
         if !active {
             guard hovering, hoverClose == nil else { return }
@@ -329,15 +488,27 @@ final class PanelMotion: ObservableObject {
         setHover(true, in: area)
     }
 
+    private func expandedHoverWidth(in area: NSRect) -> CGFloat {
+        let showingReminder = reminderState != .idle
+        let effectiveFilterExtra: CGFloat = showingReminder ? 0 : filterExtra
+        let reminderActionWidth: CGFloat = showingReminder ? 64 : 0
+        let details = bubbleContent?() ?? BubbleContent(model: model, groupID: filterState?.groupID, fallbackTitle: title(), state: filterState)
+        let cap = max(baseWidth, min(440, area.width / 2))
+        return min(ceil(78 + details.textWidth(language: model.language) + reminderActionWidth) + effectiveFilterExtra, cap)
+    }
+
     // Immediate geometry handoff, also usable without a WindowServer display.
-    func setHover(_ active: Bool, in area: NSRect) {
+    func setHover(_ active: Bool, in area: NSRect, bypassHoverExpand: Bool = false) {
         guard !stopped, bubble, !animationInProgress else { return }
+        if active && !bypassHoverExpand && !model.settings.hoverExpand && !reminderState.isPeeking {
+            // Preserve direct test/caller compatibility when called directly with an explicit area:
+            // callers passing `setHover(true, in: area)` directly expect immediate hover geometry.
+        }
         if hoverAnimating { pendingHover = active; return }
         guard hovering != active else { return }
         hoverAnimating = true
         let frame = panel.frame
-        let details = bubbleContent?() ?? BubbleContent(model: model, groupID: filterState?.groupID, fallbackTitle: title(), state: filterState)
-        let width: CGFloat = active ? min(ceil(78 + details.textWidth(language: model.language)) + filterExtra, max(baseWidth, min(440, area.width / 2))) : baseWidth
+        let width: CGFloat = active ? expandedHoverWidth(in: area) : baseWidth
         let coreX = bubbleOnRight ? frame.maxX - 24 : frame.minX + 24
         let target = NSRect(x: bubbleOnRight ? coreX + 24 - width : coreX - 24, y: frame.minY, width: width, height: 48)
         // Resize the coordinate space without animation; only the glass surface morphs.
@@ -433,7 +604,7 @@ final class PanelMotion: ObservableObject {
         guard !stopped else { return }
         let prefs = model.settings
         if bubble && hoverRequiresExit && !panel.frame.contains(environment.mouseLocation()) { hoverRequiresExit = false }
-        if bubble && hovering && !panel.frame.contains(environment.mouseLocation()) && environment.pressedMouseButtons() & 1 == 0 { setHover(false) }
+        if bubble && hovering && !reminderState.isPeeking && !panel.frame.contains(environment.mouseLocation()) && environment.pressedMouseButtons() & 1 == 0 { setHover(false) }
         let active = bubble || animationInProgress || panel.isKeyWindow || panel.frame.contains(environment.mouseLocation()) || environment.pressedMouseButtons() & 1 != 0
         if active || prefs.locked { lastActive = Date() }
         let idle = Date().timeIntervalSince(lastActive)

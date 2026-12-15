@@ -82,6 +82,8 @@ final class MainPanelView: FlippedView {
     var tagSuggestionsDismissed = false
     var category = DotistGroup.inboxID
     var composerDate = TaskEntryDate()
+    var composerReminderAt: String? = nil
+    var composerRepeatRule: TaskRecurrence? = nil
 
     var addingToGroup: String?
     var groupTitles: [String: String] = [:]
@@ -157,6 +159,10 @@ final class MainPanelView: FlippedView {
     var noticeLifetime = PausableToastLifetime(duration: 2)
     var undoToastLifetime = PausableToastLifetime(duration: 7)
     var undoToastVisible = false
+    var repeatNoticeLifetime = PausableToastLifetime(duration: 7)
+    var repeatNoticeVisible = false
+    var activeReminderToastTask: DotistTask? = nil
+    var reminderToastLifetime = PausableToastLifetime(duration: 8)
 
     // MARK: - Subviews
     let errorLabel = OpticalTextView(title: "", size: 12, language: "en", color: DotistDesign.danger)
@@ -218,6 +224,8 @@ final class MainPanelView: FlippedView {
     let toastLabel = OpticalTextView(title: "", size: 13, language: "en", color: DotistDesign.muted)
     let toastUndoButton = DotistPlainButton()
     let toastUndoLabel = OpticalTextView(title: "", size: 13, weight: .medium, language: "en", color: DotistDesign.accent)
+    let toastSecondaryButton = DotistPlainButton()
+    let toastSecondaryLabel = OpticalTextView(title: "", size: 13, weight: .medium, language: "en", color: DotistDesign.muted)
     let toastCloseButton = DotistPlainButton()
     var toastTrackingArea: NSTrackingArea?
 
@@ -443,6 +451,24 @@ final class MainPanelView: FlippedView {
             self.updateToastVisibility()
         }.store(in: &subscriptions)
 
+        model.$repeatNotice.dropFirst().sink { [weak self] entry in
+            guard let self else { return }
+            self.repeatNoticeVisible = entry != nil
+            self.repeatNoticeLifetime.restart(at: ProcessInfo.processInfo.systemUptime)
+            self.updateToastVisibility()
+        }.store(in: &subscriptions)
+
+        model.notifications.$pendingReminderTaskIDs.dropFirst().sink { [weak self] pendingIDs in
+            guard let self else { return }
+            if let toastTask = self.activeReminderToastTask,
+               !pendingIDs.contains(toastTask.id),
+               toastTask.id != "dotist-test-preview" {
+                self.activeReminderToastTask = nil
+                self.updateToastVisibility()
+            }
+            self.scheduleReload()
+        }.store(in: &subscriptions)
+
         model.$scope.dropFirst().sink { [weak self] scope in
             guard let self, self.primary, !self.syncingScope else { return }
             if self.state.scope != scope {
@@ -652,6 +678,8 @@ final class MainPanelView: FlippedView {
             let now = ProcessInfo.processInfo.systemUptime
             noticeLifetime.setHovered(true, at: now)
             undoToastLifetime.setHovered(true, at: now)
+            repeatNoticeLifetime.setHovered(true, at: now)
+            reminderToastLifetime.setHovered(true, at: now)
         }
     }
 
@@ -664,6 +692,8 @@ final class MainPanelView: FlippedView {
             let now = ProcessInfo.processInfo.systemUptime
             noticeLifetime.setHovered(false, at: now)
             undoToastLifetime.setHovered(false, at: now)
+            repeatNoticeLifetime.setHovered(false, at: now)
+            reminderToastLifetime.setHovered(false, at: now)
         }
     }
 

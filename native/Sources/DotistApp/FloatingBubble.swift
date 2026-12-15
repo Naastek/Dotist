@@ -55,13 +55,23 @@ final class FloatingBubbleView: FlippedView {
     var extra: CGFloat = 0 { didSet { if abs(extra - oldValue) > 0.0001 { updateLayout() } } }
     var filter: [String] = [] { didSet { if filter != oldValue { updateContent() } } }
     var onPressChanged: ((Bool) -> Void)?
+    var onCompleteReminder: ((DotistTask) -> Void)?
+    var onSnoozeReminder: ((DotistTask, Int) -> Void)?
+    var onDismissReminder: ((DotistTask) -> Void)?
+    var onOpenReminder: ((DotistTask) -> Void)?
 
     private let detailClipView = FlippedView()
     private let detailTextView = BubbleTextView()
     private let filterTextView = BubbleTextView()
-    private let countTextView = BubbleTextView()
+    let countTextView = BubbleTextView()
+    let reminderBellView = OpticalSymbolView(name: "bell.fill", size: 16, weight: .medium, color: DotistDesign.accent)
     let pointerView = BubblePointerView()
+    let reminderCompleteBtn = DotistPlainButton()
+    let reminderSnoozeBtn = ReminderSnoozeButton()
     private var typographyObserver: AnyCancellable?
+    private var reminderStateObserver: AnyCancellable?
+    private var reminderBellTransitionToken = 0
+    private var lastAppliedReminderState: BubbleReminderState = .idle
 
     init(
         model: AppModel,
@@ -88,8 +98,18 @@ final class FloatingBubbleView: FlippedView {
         countTextView.centered = true
         addSubview(countTextView)
 
+        reminderBellView.wantsLayer = true
+        reminderBellView.alphaValue = 0
+        reminderBellView.isHidden = true
+        reminderBellView.setAccessibilityIdentifier("bubble-reminder-bell")
+        addSubview(reminderBellView)
+
         configurePointer()
         addSubview(pointerView)
+
+        configureReminderActionButtons()
+        addSubview(reminderCompleteBtn)
+        addSubview(reminderSnoozeBtn)
 
         setAccessibilityElement(true)
         setAccessibilityRole(.button)
@@ -98,19 +118,98 @@ final class FloatingBubbleView: FlippedView {
         typographyObserver = DotistTypography.shared.$preferences.dropFirst().sink { [weak self] _ in
             self?.updateContent()
         }
+        reminderStateObserver = motion.$reminderState.dropFirst().sink { [weak self] _ in
+            self?.syncReminderBallState(animated: true)
+        }
     }
 
     required init?(coder: NSCoder) { nil }
 
     override func accessibilityPerformPress() -> Bool {
+        if details.isReminder, let task = details.task, let onOpenReminder {
+            onOpenReminder(task)
+            return true
+        }
         motion.toggleBubble()
         return true
+    }
+
+    private func configureReminderActionButtons() {
+        reminderCompleteBtn.title = ""
+        reminderCompleteBtn.pressedCornerRadius = 12
+        reminderCompleteBtn.pressScale = DotistButtonFeedback.defaultPressScale
+        reminderCompleteBtn.feedbackStyle = .luminous
+        let checkSym = OpticalSymbolView(name: "checkmark", size: 11, weight: .semibold, color: DotistDesign.accent)
+        checkSym.autoresizingMask = [.width, .height]
+        reminderCompleteBtn.addSubview(checkSym)
+        reminderCompleteBtn.setAccessibilityIdentifier("bubble-reminder-complete")
+        reminderCompleteBtn.isHidden = true
+        reminderCompleteBtn.alphaValue = 0
+        reminderCompleteBtn.onAction = { [weak self] in
+            guard let self, let task = self.details.task else { return }
+            self.onCompleteReminder?(task)
+        }
+
+        reminderSnoozeBtn.title = ""
+        reminderSnoozeBtn.pressedCornerRadius = 12
+        reminderSnoozeBtn.pressScale = DotistButtonFeedback.defaultPressScale
+        reminderSnoozeBtn.feedbackStyle = .luminous
+        let snoozeSym = OpticalSymbolView(name: "clock.arrow.circlepath", size: 11, weight: .medium, color: DotistDesign.muted)
+        snoozeSym.autoresizingMask = [.width, .height]
+        reminderSnoozeBtn.addSubview(snoozeSym)
+        reminderSnoozeBtn.onHoverChange = { hovering in
+            snoozeSym.tintColor = hovering ? DotistDesign.ink : DotistDesign.muted
+        }
+        reminderSnoozeBtn.setAccessibilityIdentifier("bubble-reminder-snooze")
+        reminderSnoozeBtn.isHidden = true
+        reminderSnoozeBtn.alphaValue = 0
+        reminderSnoozeBtn.onAction = { [weak self] in
+            guard let self, let task = self.details.task else { return }
+            self.onSnoozeReminder?(task, 15)
+        }
+        reminderSnoozeBtn.onRightClick = { [weak self] event, view in
+            self?.showReminderSnoozeMenu(event: event, in: view)
+        }
+    }
+
+    private func showReminderSnoozeMenu(event: NSEvent, in view: NSView) {
+        guard let task = details.task else { return }
+        let menu = NSMenu()
+        menu.addItem(ContextMenuActionItem(title: model.text("推迟 15 分钟"), symbol: "clock") { [weak self] in
+            self?.onSnoozeReminder?(task, 15)
+        })
+        menu.addItem(ContextMenuActionItem(title: model.text("推迟 1 小时"), symbol: "clock.badge.checkmark") { [weak self] in
+            self?.onSnoozeReminder?(task, 60)
+        })
+        menu.addItem(ContextMenuActionItem(title: model.text("推迟到明天"), symbol: "sunrise") { [weak self] in
+            let minutes = Self.minutesUntilTomorrowMorning()
+            self?.onSnoozeReminder?(task, minutes)
+        })
+        menu.addItem(.separator())
+        menu.addItem(ContextMenuActionItem(title: model.text("忽略提醒"), symbol: "bell.slash") { [weak self] in
+            self?.onDismissReminder?(task)
+        })
+        motion.showMenu(menu, event: event, in: view)
+    }
+
+    private static func minutesUntilTomorrowMorning(from now: Date = Date(), calendar: Calendar = .current) -> Int {
+        let nowFloor = calendar.date(from: calendar.dateComponents([.year, .month, .day, .hour, .minute], from: now)) ?? now
+        let startOfToday = calendar.startOfDay(for: now)
+        guard let tomorrow = calendar.date(byAdding: .day, value: 1, to: startOfToday),
+              let tomorrowNine = calendar.date(bySettingHour: 9, minute: 0, second: 0, of: tomorrow) else {
+            return 60 * 12
+        }
+        return max(15, Int(tomorrowNine.timeIntervalSince(nowFloor) / 60))
     }
 
     private func configurePointer() {
         pointerView.action = { [weak self] in
             guard let self, self.motion.environment.pointerEventsEnabled else { return }
-            self.motion.toggleBubble()
+            if self.details.isReminder, let task = self.details.task, let onOpen = self.onOpenReminder {
+                onOpen(task)
+            } else {
+                self.motion.toggleBubble()
+            }
         }
         pointerView.drag = { [weak self] in
             guard let self, self.motion.environment.pointerEventsEnabled else { return }
@@ -176,7 +275,7 @@ final class FloatingBubbleView: FlippedView {
             ? model.text("没有待办")
             : details.title
         let title = label(displayTitle, size: 13, weight: .medium, color: DotistDesign.ink)
-        let visibleGroup = details.group.flatMap { filter.contains($0) ? nil : $0 }
+        let visibleGroup = details.group.flatMap { (!details.isReminder && filter.contains($0)) ? nil : $0 }
         let visibleDue = details.due
         guard visibleGroup != nil || visibleDue != nil else { return [title] }
         let metadata = NSMutableAttributedString(string: "")
@@ -187,17 +286,63 @@ final class FloatingBubbleView: FlippedView {
             metadata.append(label(" · ", size: 12, color: DotistDesign.muted))
         }
         if let due = visibleDue {
-            metadata.append(label(due, size: 12, color: DotistDesign.muted))
+            metadata.append(label(due, size: 12, color: details.isReminder ? DotistDesign.accent : DotistDesign.muted))
         }
         return [title, metadata]
+    }
+
+    func syncReminderBallState(animated: Bool) {
+        let state = motion.reminderState
+        let countColor: NSColor = state.isPending ? DotistDesign.accent : DotistDesign.ink
+        countTextView.lines = [label("\(details.remaining)", size: 20, weight: .semibold, color: countColor)]
+        reminderBellView.tintColor = DotistDesign.accent
+
+        let showBell = state.isPeeking
+        let stateChanged = state != lastAppliedReminderState
+        lastAppliedReminderState = state
+        let shouldAnimate = animated && stateChanged && !DotistMotion.shouldReduceMotion && window?.isVisible == true
+
+        reminderBellTransitionToken &+= 1
+        let token = reminderBellTransitionToken
+        if showBell {
+            reminderBellView.isHidden = false
+            if shouldAnimate {
+                DotistMotion.animate(duration: 0.14, timing: .easeOut) {
+                    self.countTextView.animator().alphaValue = 0
+                    self.reminderBellView.animator().alphaValue = 1
+                }
+            } else {
+                countTextView.alphaValue = 0
+                reminderBellView.alphaValue = 1
+            }
+        } else {
+            if shouldAnimate {
+                DotistMotion.animate(duration: 0.14, timing: .easeOut, changes: {
+                    self.countTextView.animator().alphaValue = 1
+                    self.reminderBellView.animator().alphaValue = 0
+                }, completion: { [weak self] in
+                    guard let self, self.reminderBellTransitionToken == token else { return }
+                    self.reminderBellView.isHidden = true
+                })
+            } else {
+                countTextView.alphaValue = 1
+                reminderBellView.alphaValue = 0
+                reminderBellView.isHidden = true
+            }
+        }
     }
 
     func updateContent() {
         detailTextView.lines = textLines
         filterTextView.lines = filter.map { label($0, size: 12, color: DotistDesign.muted) }
-        filterTextView.isHidden = filter.isEmpty || extra <= 0
-        countTextView.lines = [label("\(details.remaining)", size: 20, weight: .semibold, color: DotistDesign.ink)]
+        filterTextView.isHidden = details.isReminder || filter.isEmpty || extra <= 0
+        syncReminderBallState(animated: false)
         pointerView.isHidden = !motion.environment.pointerEventsEnabled
+
+        reminderCompleteBtn.toolTip = model.text("完成")
+        reminderCompleteBtn.setAccessibilityLabel(model.text("完成提醒任务"))
+        reminderSnoozeBtn.toolTip = model.text("推迟 15 分钟")
+        reminderSnoozeBtn.setAccessibilityLabel(model.text("推迟提醒"))
 
         let axLabel = groupName.map {
             model.text("展开分组 {name}").replacingOccurrences(of: "{name}", with: $0)
@@ -224,15 +369,22 @@ final class FloatingBubbleView: FlippedView {
         let clipWidth = max(0, width - 48)
         detailClipView.frame = CGRect(x: onRight ? 0 : 48, y: 0, width: clipWidth, height: height)
 
-        let textWidth = max(0, width - 78 - extra)
+        let effectiveExtra: CGFloat = details.isReminder ? 0 : extra
+        let reminderActionReserve: CGFloat = details.isReminder ? 64 : 0
+        let textWidth = max(0, width - 78 - effectiveExtra - reminderActionReserve)
         let rawFade = min(1, max(0, (clampedReveal - 0.24) / 0.62))
         let smoothFade = rawFade * rawFade * (3 - 2 * rawFade)
         let slideOffset = (1 - smoothFade) * 18 * (onRight ? 1 : -1)
-        let baseX = onRight ? 12 : (18 + extra)
+        let baseX: CGFloat
+        if details.isReminder {
+            baseX = onRight ? (12 + reminderActionReserve) : 18
+        } else {
+            baseX = onRight ? 12 : (18 + effectiveExtra)
+        }
         detailTextView.frame = CGRect(x: baseX + slideOffset, y: 0, width: textWidth, height: height)
         detailClipView.alphaValue = smoothFade
 
-        if !filter.isEmpty, extra > 0 {
+        if !details.isReminder, !filter.isEmpty, extra > 0 {
             filterTextView.isHidden = false
             let fw = max(0, extra - 16)
             filterTextView.frame = CGRect(
@@ -245,7 +397,40 @@ final class FloatingBubbleView: FlippedView {
             filterTextView.isHidden = true
         }
 
-        countTextView.frame = CGRect(x: onRight ? max(0, width - 48) : 0, y: 0, width: 48, height: height)
+        let ballFrame = CGRect(x: onRight ? max(0, width - 48) : 0, y: 0, width: 48, height: height)
+        countTextView.frame = ballFrame
+        reminderBellView.frame = ballFrame
         pointerView.frame = bounds
+
+        if details.isReminder && clampedReveal > 0.55 {
+            reminderCompleteBtn.isHidden = false
+            reminderSnoozeBtn.isHidden = false
+            reminderCompleteBtn.alphaValue = smoothFade
+            reminderSnoozeBtn.alphaValue = smoothFade
+            if onRight {
+                reminderCompleteBtn.frame = CGRect(x: 10, y: 12, width: 24, height: 24)
+                reminderSnoozeBtn.frame = CGRect(x: 40, y: 12, width: 24, height: 24)
+            } else {
+                reminderCompleteBtn.frame = CGRect(x: max(48, width - 64), y: 12, width: 24, height: 24)
+                reminderSnoozeBtn.frame = CGRect(x: max(78, width - 34), y: 12, width: 24, height: 24)
+            }
+        } else {
+            reminderCompleteBtn.isHidden = true
+            reminderSnoozeBtn.isHidden = true
+            reminderCompleteBtn.alphaValue = 0
+            reminderSnoozeBtn.alphaValue = 0
+        }
+    }
+}
+
+final class ReminderSnoozeButton: DotistPlainButton {
+    var onRightClick: ((NSEvent, NSView) -> Void)?
+
+    override func rightMouseDown(with event: NSEvent) {
+        if let onRightClick {
+            onRightClick(event, self)
+        } else {
+            super.rightMouseDown(with: event)
+        }
     }
 }

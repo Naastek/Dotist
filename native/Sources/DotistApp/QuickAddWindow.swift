@@ -24,6 +24,8 @@ final class QuickAddView: FlippedView, NSTextFieldDelegate {
     private var submitting = false
     private var category: String
     private var entryDate = TaskEntryDate()
+    private var reminderAt: String?
+    private var repeatRule: TaskRecurrence?
     private var cancellables: Set<AnyCancellable> = []
 
     private var choices: [(String, String)] {
@@ -187,7 +189,19 @@ final class QuickAddView: FlippedView, NSTextFieldDelegate {
         }
 
         let shownDue = entryDate.resolve(titleText, composing: composing).day
-        let dateLabel = shownDue.map(model.dueLabel) ?? model.text(entryDate.selection == .cleared ? "无日期" : "到期日")
+        let baseDateLabel = shownDue.map(model.dueLabel) ?? model.text(entryDate.selection == .cleared ? "无日期" : "到期日")
+        let parsedReminder = reminderAt.flatMap(TaskReminder.init(rawValue:))
+        var scheduleParts: [String] = []
+        if shownDue != nil || (parsedReminder == nil && repeatRule == nil) {
+            scheduleParts.append(baseDateLabel)
+        }
+        if let parsedReminder {
+            scheduleParts.append(parsedReminder.timeString)
+        }
+        if let repeatRule {
+            scheduleParts.append(model.repeatSummary(for: repeatRule))
+        }
+        let dateLabel = scheduleParts.joined(separator: " · ")
 
         if let group {
             groupLabel.configure(
@@ -201,13 +215,14 @@ final class QuickAddView: FlippedView, NSTextFieldDelegate {
             groupButton.setAccessibilityLabel(model.groupDisplayName(group.id))
         }
 
+        let hasSchedule = shownDue != nil || parsedReminder != nil || repeatRule != nil
         dueLabel.configure(
             title: dateLabel,
             size: 12,
             weight: .regular,
             serif: false,
             language: model.language,
-            color: shownDue == nil ? DotistDesign.muted : DotistDesign.accent
+            color: hasSchedule ? DotistDesign.accent : DotistDesign.muted
         )
         dueButton.isEnabled = !composing
         dueButton.setAccessibilityLabel(model.text("设置到期日"))
@@ -246,6 +261,67 @@ final class QuickAddView: FlippedView, NSTextFieldDelegate {
             clearItem.target = self
             menu.addItem(clearItem)
         }
+
+        menu.addItem(.separator())
+
+        let reminderItem = NSMenuItem(title: model.text("提醒"), action: nil, keyEquivalent: "")
+        reminderItem.image = ContextMenuActionItem.menuSymbol("bell")
+        let reminderMenu = NSMenu()
+        reminderMenu.addItem(ContextMenuActionItem(title: model.text("15 分钟后"), symbol: "clock") { [weak self] in
+            self?.reminderAt = TaskReminder.snoozed(minutes: 15).rawValue
+            self?.refreshUI()
+        })
+        reminderMenu.addItem(ContextMenuActionItem(title: model.text("1 小时后"), symbol: "clock.badge.checkmark") { [weak self] in
+            self?.reminderAt = TaskReminder.snoozed(minutes: 60).rawValue
+            self?.refreshUI()
+        })
+        reminderMenu.addItem(ContextMenuActionItem(
+            title: model.text("明天 {time}").replacingOccurrences(of: "{time}", with: "09:00"),
+            symbol: "sunrise"
+        ) { [weak self] in
+            let tomorrow = Calendar.current.date(byAdding: .day, value: 1, to: Date())!.dotistDay
+            self?.reminderAt = "\(tomorrow)T09:00"
+            self?.refreshUI()
+        })
+        if reminderAt != nil {
+            reminderMenu.addItem(.separator())
+            reminderMenu.addItem(ContextMenuActionItem(title: model.text("清除提醒"), symbol: "bell.slash") { [weak self] in
+                self?.reminderAt = nil
+                self?.refreshUI()
+            })
+        }
+        reminderItem.submenu = reminderMenu
+        menu.addItem(reminderItem)
+
+        let repeatItem = NSMenuItem(title: model.text("重复"), action: nil, keyEquivalent: "")
+        repeatItem.image = ContextMenuActionItem.menuSymbol("repeat")
+        let repeatMenu = NSMenu()
+        let repeatPresets: [(String, TaskRecurrence.Frequency)] = [
+            ("每天", .daily),
+            ("每个工作日", .weekdays),
+            ("每周", .weekly),
+            ("每月", .monthly),
+            ("每年", .yearly),
+        ]
+        for (key, freq) in repeatPresets {
+            let candidate = TaskRecurrence(frequency: freq)
+            let item = ContextMenuActionItem(title: model.text(key)) { [weak self] in
+                self?.repeatRule = candidate
+                self?.refreshUI()
+            }
+            item.state = repeatRule == candidate ? .on : .off
+            repeatMenu.addItem(item)
+        }
+        repeatMenu.addItem(.separator())
+        let noRepeatItem = ContextMenuActionItem(title: model.text("不重复")) { [weak self] in
+            self?.repeatRule = nil
+            self?.refreshUI()
+        }
+        noRepeatItem.state = repeatRule == nil ? .on : .off
+        repeatMenu.addItem(noRepeatItem)
+        repeatItem.submenu = repeatMenu
+        menu.addItem(repeatItem)
+
         #if DEBUG
         if let interceptor = Self.testDueMenuInterceptor {
             interceptor(menu)
@@ -278,14 +354,26 @@ final class QuickAddView: FlippedView, NSTextFieldDelegate {
         guard !composing, !submitting, let group else { return }
         let entry = entryDate.resolve(titleText)
         guard !entry.title.isEmpty else { return }
+        let submittedReminderAt = reminderAt
+        let submittedRepeatRule = repeatRule
+        let shouldAutoEnableNotifications = submittedReminderAt != nil && !model.settings.notificationsEnabled
         submitting = true
         model.change(completed: { [weak self] in
             self?.submitting = false
+            if shouldAutoEnableNotifications {
+                self?.model.enableNotificationsForReminderIfNeeded()
+            }
             self?.close()
         }, failed: { [weak self] in
             self?.submitting = false
         }) {
-            _ = try $0.addTask(title: entry.title, category: group.id, dueDate: entry.day)
+            _ = try $0.addTask(
+                title: entry.title,
+                category: group.id,
+                dueDate: entry.day,
+                reminderAt: submittedReminderAt,
+                repeatRule: submittedRepeatRule
+            )
         }
     }
 

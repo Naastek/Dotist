@@ -11,6 +11,9 @@ struct BubbleContent {
     let group: String?
     let due: String?
     let remaining: Int
+    let isReminder: Bool
+    let reminderTimeLabel: String?
+    let extraPendingReminders: Int
     var subtitle: String { [group, due].compactMap { $0 }.joined(separator: " · ") }
 
     init(model: AppModel, groupID: String? = nil, fallbackTitle: String? = nil, state: TaskPanelState? = nil,
@@ -42,6 +45,42 @@ struct BubbleContent {
         title = filteredEmpty ? model.text("没有符合筛选的任务") : Self.clean(next?.title) ?? (next == nil ? emptyTitle : model.text("未命名任务"))
         group = next.flatMap { model.group(for: $0) }.flatMap { Self.clean($0.name) }
         due = next?.dueDate.flatMap(Self.clean).flatMap { Self.clean(model.dueLabel($0)) }
+        isReminder = false
+        reminderTimeLabel = nil
+        extraPendingReminders = 0
+    }
+
+    init(remindedTask: DotistTask, model: AppModel, groupID: String? = nil, state: TaskPanelState? = nil,
+         extraPendingCount: Int = 0, now: Date = Date(), calendar: Calendar = .current) {
+        let resolvedGroupID = groupID ?? state?.groupID
+        var open = model.topLevelTasks.filter { $0.parentId == nil && !$0.completed && (resolvedGroupID == nil || $0.category == resolvedGroupID) }
+        if let state, state.scope != "done", state.dateFilterActive || state.activeTag != nil {
+            let range = state.customStart.map { TaskDateRange($0, state.customEnd ?? $0) }
+            open = state.isTodayAgenda
+                ? model.todayTaskSections(groupID: resolvedGroupID, tag: state.activeTag, now: now, calendar: calendar).openMatches
+                : model.ordered(model.filteredTasks(scope: state.scope, groupID: resolvedGroupID, tag: state.activeTag,
+                                                    customRange: range, now: now, calendar: calendar).matches)
+        }
+        task = remindedTask
+        remaining = open.count
+        title = Self.clean(remindedTask.title) ?? model.text("未命名任务")
+        group = model.group(for: remindedTask).flatMap { Self.clean($0.name) }
+        let baseLabel: String
+        if let parsed = remindedTask.parsedReminder {
+            baseLabel = model.text("{time} 提醒").replacingOccurrences(of: "{time}", with: parsed.timeString)
+        } else {
+            baseLabel = model.text("到点提醒")
+        }
+        reminderTimeLabel = baseLabel
+        let extra = max(0, extraPendingCount)
+        extraPendingReminders = extra
+        if extra > 0 {
+            let more = model.text("还有 {n} 条提醒").replacingOccurrences(of: "{n}", with: "\(extra)")
+            due = "\(baseLabel) · \(more)"
+        } else {
+            due = baseLabel
+        }
+        isReminder = true
     }
 
     static func clean(_ value: String?) -> String? {

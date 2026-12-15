@@ -179,6 +179,15 @@ final class NativeFloatingGlassHostView: NSView {
     var transitioning: Bool = false { didSet { if transitioning != oldValue { updateAppearance() } } }
     var material: DotistPanelMaterial = .regular { didSet { if material != oldValue { updateAppearance() } } }
     var groupColor: DotistGroupColor = .none { didSet { if groupColor != oldValue { updateAppearance() } } }
+    var reminderPending: Bool = false {
+        didSet {
+            guard reminderPending != oldValue else { return }
+            if reminderPending && compact {
+                triggerReminderSwellIfNeeded()
+            }
+            updateAppearance()
+        }
+    }
 
     private var lastMaskSize: CGSize = .zero
     private var lastMaskRadius: CGFloat = -1
@@ -318,8 +327,39 @@ final class NativeFloatingGlassHostView: NSView {
         applyPressGlow(animated: animated)
     }
 
+    private func triggerReminderSwellIfNeeded() {
+        guard compact, !isPressed, !DotistMotion.shouldReduceMotion, window?.isVisible == true else { return }
+        let appearance = (isDark ? DotistColorScheme.dark : .light).nsAppearance ?? effectiveAppearance
+        DotistMotion.disableActions {
+            pigmentView.pressGlowLayer.frame = pigmentView.bounds
+            pigmentView.pressGlowLayer.cornerRadius = effectiveRadius
+            pigmentView.pressGlowLayer.backgroundColor = DotistDesign.resolve(
+                DotistDesign.accent,
+                opacity: isDark ? 0.55 : 0.45,
+                in: appearance
+            )
+            pigmentView.pressGlowLayer.borderColor = NSColor.clear.cgColor
+            pigmentView.pressGlowLayer.borderWidth = 0
+            pigmentView.pressGlowLayer.opacity = 0
+        }
+        let swell = CAKeyframeAnimation(keyPath: "opacity")
+        swell.values = [0.0, 0.26, 0.0]
+        swell.keyTimes = [0.0, 0.38, 1.0]
+        swell.duration = 1.2
+        swell.repeatCount = 1
+        swell.timingFunctions = [
+            CAMediaTimingFunction(name: .easeOut),
+            CAMediaTimingFunction(name: .easeInEaseOut),
+        ]
+        swell.isRemovedOnCompletion = true
+        pigmentView.pressGlowLayer.add(swell, forKey: "reminderLuminanceSwell")
+    }
+
     private func applyPressGlow(animated: Bool) {
         let active = isPressed && compact
+        if !active && pigmentView.pressGlowLayer.animation(forKey: "reminderLuminanceSwell") != nil {
+            return
+        }
         let spec = DotistButtonFeedback.bubblePressGlow(isDark: isDark, solid: false)
         let appearance = (isDark ? DotistColorScheme.dark : .light).nsAppearance ?? effectiveAppearance
         let fillCG = active ? DotistDesign.resolve(spec.fill, in: appearance) : NSColor.clear.cgColor
@@ -369,9 +409,13 @@ final class NativeFloatingGlassHostView: NSView {
         let scheme: DotistColorScheme = isDark ? .dark : .light
         let profile = DotistDisplayOptics.profile(for: window)
         let targetStyle: NSGlassEffectView.Style = material == .clear ? .clear : .regular
-        let materialTint: NSColor? = groupColor == .none
+        let baseMaterialTint: NSColor? = groupColor == .none
             ? DotistDisplayOptics.neutralGlassTint(isDark: isDark, profile: profile, isSatellite: compact)
             : DotistTheme.tint(groupColor, scheme, profile: profile, largeSurface: !compact)
+        let accentGlassTint = DotistDesign.accent.withAlphaComponent(isDark ? 0.24 : 0.20)
+        let materialTint: NSColor? = (compact && reminderPending)
+            ? (baseMaterialTint?.blended(withFraction: 0.45, of: accentGlassTint) ?? accentGlassTint)
+            : baseMaterialTint
 
         DotistMotion.disableActions {
             if bounds.width > 1 && bounds.height > 1 {
@@ -401,7 +445,22 @@ final class NativeFloatingGlassHostView: NSView {
             pigmentView.washLayer.backgroundColor = NSColor.clear.cgColor
             pigmentView.washLayer.isHidden = true
             let targetTintCG: CGColor
-            if expandedProfile.tintAlpha > 0 {
+            if compact && reminderPending {
+                if !transitioning {
+                    let featherPt: CGFloat = min(expandedProfile.maskFeatherPt, 6.0)
+                    updateInteriorMask(insetPt: expandedProfile.maskInsetPt, featherPt: featherPt)
+                }
+                let reminderColor: NSColor
+                if expandedProfile.tintAlpha > 0 {
+                    let base = DotistTheme.swatch(groupColor)
+                    reminderColor = (base.blended(withFraction: 0.40, of: DotistDesign.accent) ?? DotistDesign.accent)
+                        .withAlphaComponent(max(expandedProfile.tintAlpha, isDark ? 0.14 : 0.10))
+                } else {
+                    reminderColor = DotistDesign.accent.withAlphaComponent(isDark ? 0.14 : 0.10)
+                }
+                let appearance = (isDark ? DotistColorScheme.dark : .light).nsAppearance ?? effectiveAppearance
+                targetTintCG = DotistDesign.resolve(reminderColor, in: appearance)
+            } else if expandedProfile.tintAlpha > 0 {
                 if !transitioning {
                     let featherPt: CGFloat = compact ? min(expandedProfile.maskFeatherPt, 6.0) : expandedProfile.maskFeatherPt
                     updateInteriorMask(insetPt: expandedProfile.maskInsetPt, featherPt: featherPt)
@@ -534,6 +593,7 @@ final class FloatingSurfaceView: FlippedView {
     var onRight: Bool = true { didSet { if !isBatchSyncing && onRight != oldValue { syncAll() } } }
     var reveal: CGFloat = 0 { didSet { if !isBatchSyncing && abs(reveal - oldValue) > 0.0001 { needsLayout = true; updateLayoutAndClip() } } }
     var groupColor: DotistGroupColor = .none { didSet { if !isBatchSyncing && groupColor != oldValue { syncAll() } } }
+    var reminderPending: Bool = false { didSet { if !isBatchSyncing && reminderPending != oldValue { syncAll() } } }
     var baseWidth: CGFloat = 48 { didSet { if !isBatchSyncing && baseWidth != oldValue { needsLayout = true; updateLayoutAndClip() } } }
     var frameInsets: DotistEdgeInsets? = nil { didSet { if !isBatchSyncing && frameInsets != oldValue { needsLayout = true; updateLayoutAndClip() } } }
     private(set) var bubblePressed: Bool = false
@@ -547,11 +607,13 @@ final class FloatingSurfaceView: FlippedView {
         baseWidth: CGFloat,
         frameInsets: DotistEdgeInsets?,
         material: DotistPanelMaterial? = nil,
-        groupColor: DotistGroupColor? = nil
+        groupColor: DotistGroupColor? = nil,
+        reminderPending: Bool = false
     ) {
         isBatchSyncing = true
         if let material { self.material = material }
         if let groupColor { self.groupColor = groupColor }
+        self.reminderPending = reminderPending
         self.compact = compact
         self.transitioning = transitioning
         self.onRight = onRight
@@ -731,6 +793,13 @@ final class FloatingSurfaceView: FlippedView {
                 solidTintLayer.cornerRadius = radius
                 solidPressLayer.cornerRadius = radius
                 solidLayer.backgroundColor = DotistDesign.resolve(DotistDesign.paper, in: appearance)
+                if compact && reminderPending {
+                    solidLayer.borderWidth = 1.5
+                    solidLayer.borderColor = DotistDesign.resolve(DotistDesign.accent, in: appearance)
+                } else {
+                    solidLayer.borderWidth = 0
+                    solidLayer.borderColor = NSColor.clear.cgColor
+                }
                 solidTintLayer.backgroundColor = groupColor == .none
                     ? NSColor.clear.cgColor
                     : DotistDesign.resolve(DotistTheme.swatch(groupColor).withAlphaComponent(GlassTintMaterial.accessibilityTint), in: appearance)
@@ -747,6 +816,7 @@ final class FloatingSurfaceView: FlippedView {
                 glassHost.transitioning = transitioning
                 glassHost.material = material
                 glassHost.groupColor = groupColor
+                glassHost.reminderPending = reminderPending
                 glassHost.updateAppearance()
             }
         }

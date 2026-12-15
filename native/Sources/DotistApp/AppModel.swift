@@ -465,7 +465,7 @@ final class AppModel: ObservableObject {
         }
     }
 
-    private func enableNotificationsForReminderIfNeeded() {
+    func enableNotificationsForReminderIfNeeded() {
         if !settings.notificationsEnabled {
             var patch = DotistSettingsPatch()
             patch.notificationsEnabled = true

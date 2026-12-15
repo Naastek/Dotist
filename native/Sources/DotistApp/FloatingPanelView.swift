@@ -68,12 +68,53 @@ final class FloatingPanelHostView: FlippedView {
     var debugHoverAnimationRunning: Bool { hoverDisplayLink != nil || hoverTimer != nil }
     #endif
 
+    var onOpenReminder: ((DotistTask) -> Void)? {
+        didSet { bubbleView.onOpenReminder = onOpenReminder }
+    }
+
     var filter: [String] {
         colorState.filterParts(in: model, includeGroup: groupName == nil)
     }
 
+    private var relevantPendingReminderIDs: [String] {
+        let groupID = colorState.groupID
+        return model.notifications.pendingReminderTaskIDs.filter { id in
+            guard let task = model.tasks.first(where: { $0.id == id && !$0.completed && $0.deletedAt == nil }) else {
+                return false
+            }
+            return groupID == nil || task.category == groupID
+        }
+    }
+
+    private func resolvedRemindedTask(id: String) -> DotistTask? {
+        if let task = model.tasks.first(where: { $0.id == id && !$0.completed && $0.deletedAt == nil }) {
+            if let groupID = colorState.groupID, task.category != groupID {
+                return nil
+            }
+            return task
+        }
+        if let preview = motion.previewReminderTask, preview.id == id {
+            if let groupID = colorState.groupID, preview.category != groupID {
+                return nil
+            }
+            return preview
+        }
+        return nil
+    }
+
     var bubbleContent: BubbleContent {
-        BubbleContent(model: model, groupID: colorState.groupID, fallbackTitle: titleProvider(), state: colorState)
+        if let activeID = motion.reminderState.activeTaskID,
+           let remindedTask = resolvedRemindedTask(id: activeID) {
+            let extraCount = max(0, relevantPendingReminderIDs.count - 1)
+            return BubbleContent(
+                remindedTask: remindedTask,
+                model: model,
+                groupID: colorState.groupID,
+                state: colorState,
+                extraPendingCount: extraCount
+            )
+        }
+        return BubbleContent(model: model, groupID: colorState.groupID, fallbackTitle: titleProvider(), state: colorState)
     }
 
     init(
@@ -120,10 +161,31 @@ final class FloatingPanelHostView: FlippedView {
         bubbleView.onPressChanged = { [weak self] pressed in
             self?.surfaceView.setBubblePressed(pressed)
         }
+        bubbleView.onCompleteReminder = { [weak self] task in
+            guard let self else { return }
+            self.model.notifications.acknowledgeReminder(taskID: task.id)
+            if let latest = self.model.tasks.first(where: { $0.id == task.id }) {
+                self.model.complete(latest)
+            }
+        }
+        bubbleView.onSnoozeReminder = { [weak self] task, minutes in
+            guard let self else { return }
+            if let latest = self.model.tasks.first(where: { $0.id == task.id }) {
+                self.model.snoozeReminder(latest, minutes: minutes)
+            } else {
+                self.model.notifications.acknowledgeReminder(taskID: task.id)
+            }
+        }
+        bubbleView.onDismissReminder = { [weak self] task in
+            self?.model.notifications.acknowledgeReminder(taskID: task.id)
+        }
 
         lastBubbleState = motion.bubble
         motion.filterState = colorState
         motion.filterLines = filter
+        motion.bubbleContent = { [weak self, model] in
+            self?.bubbleContent ?? BubbleContent(model: model)
+        }
 
         bindPublishers()
         applyThemeAppearance()
@@ -177,6 +239,20 @@ final class FloatingPanelHostView: FlippedView {
         }.store(in: &subscriptions)
 
         motion.$transitionHost.dropFirst().sink { [weak self] _ in
+            self?.scheduleSync(animatedBubbleFade: false)
+        }.store(in: &subscriptions)
+
+        motion.$reminderState.dropFirst().sink { [weak self] _ in
+            guard let self else { return }
+            self.refreshBubbleDetails()
+            self.updateSurfaceAndMaskGeometry()
+        }.store(in: &subscriptions)
+
+        model.notifications.$pendingReminderTaskIDs.dropFirst().sink { [weak self] _ in
+            self?.scheduleSync(animatedBubbleFade: false)
+        }.store(in: &subscriptions)
+
+        model.notifications.$peekingTaskID.dropFirst().sink { [weak self] _ in
             self?.scheduleSync(animatedBubbleFade: false)
         }.store(in: &subscriptions)
 
@@ -255,7 +331,7 @@ final class FloatingPanelHostView: FlippedView {
     private func refreshBubbleDetails() {
         bubbleView.details = bubbleContent
         bubbleView.filter = filter
-        bubbleView.extra = motion.filterExtra
+        bubbleView.extra = motion.reminderState != .idle ? 0 : motion.filterExtra
     }
 
     private func syncSurfaceColor() {
@@ -333,7 +409,7 @@ final class FloatingPanelHostView: FlippedView {
 
         expandedContentView.frame = expanded
         bubbleView.frame = compact
-        bubbleView.extra = motion.filterExtra
+        bubbleView.extra = motion.reminderState != .idle ? 0 : motion.filterExtra
         bubbleView.reveal = hoverReveal
         bubbleView.updateLayout()
 
@@ -357,7 +433,8 @@ final class FloatingPanelHostView: FlippedView {
             baseWidth: 48 + extra,
             frameInsets: motion.surface.value,
             material: model.settings.resolvedPanelMaterial,
-            groupColor: model.themeColor(forGroup: colorState.groupID)
+            groupColor: model.themeColor(forGroup: colorState.groupID),
+            reminderPending: motion.reminderState.isPending
         )
 
         let shape = FloatingPanelShape(
