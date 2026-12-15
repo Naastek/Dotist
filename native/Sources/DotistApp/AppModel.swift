@@ -45,6 +45,7 @@ final class AppModel: ObservableObject {
     @Published var focusNavigation = 0
     @Published var gotoGroup: String?
     @Published var undo: UndoEntry?
+    @Published var repeatNotice: (id: UUID, title: String, nextDueDate: String)? = nil
     @Published var canUndoAction = false
     @Published var canRedoAction = false
     @Published var canUndoAgentAction = false
@@ -62,6 +63,7 @@ final class AppModel: ObservableObject {
     let databasePath: String
     let core: TaskStore
     let mcp: MCPService
+    let notifications: NotificationCoordinator
     private let queue = DispatchQueue(label: "dev.dotist.native.store", qos: .userInitiated)
     private var observation: (any DatabaseCancellable)?
     private var pendingSnapshot: TaskSnapshot?
@@ -78,9 +80,10 @@ final class AppModel: ObservableObject {
     private var dictionary: [String: [String: String]] = [:]
     private var dateFilterObservers = Set<AnyCancellable>()
 
-    init(store: TaskStore? = nil) throws {
+    init(store: TaskStore? = nil, notificationScheduler: (any NotificationScheduling)? = nil) throws {
         core = try store ?? TaskStore()
         mcp = MCPService(store: core)
+        notifications = NotificationCoordinator(scheduler: notificationScheduler ?? SystemNotificationScheduler())
         let snapshot = try core.snapshot()
         tasks = snapshot.tasks
         groups = snapshot.groups
@@ -102,11 +105,14 @@ final class AppModel: ObservableObject {
         }
         DotistDesign.fontPreferences = settings.fontPreferences
         rebuildIndexes()
+        reconcileNotifications()
+        notifications.refreshAuthorizationStatus()
         // A stationary panel must recompute relative filters at midnight and
         // when the system changes its time zone or calendar preferences.
         Self.civilDateChanges().sink { [weak self] _ in
             Task { @MainActor [weak self] in
                 self?.invalidateDateFilters()
+                self?.reconcileNotifications()
                 self?.objectWillChange.send()
             }
         }.store(in: &dateFilterObservers)
@@ -304,6 +310,18 @@ final class AppModel: ObservableObject {
             if !tagCounts.contains(where: { $0.tag == tag && $0.open > 0 }) { activeTag = nil; taggedTasks = [] }
             else { taggedTasks = TaskTags.filter(tasks, tag: tag, description: tagDescription) }
         }
+        reconcileNotifications()
+    }
+
+    func reconcileNotifications(now: Date = Date(), calendar: Calendar = .current) {
+        notifications.reconcile(
+            tasks: tasks,
+            groups: groups,
+            settings: settings,
+            localize: { text($0) },
+            now: now,
+            calendar: calendar
+        )
     }
 
     private func rebuildIndexes() {
@@ -350,7 +368,10 @@ final class AppModel: ObservableObject {
                     self.busy = self.pendingChanges > 0
                     self.error = nil
                     if let patch = result.patch { self.recordHistory(patch, source: .user, groupKey: historyGroupKey, sealAfterRecord: sealHistory) }
-                    if let settings, self.settings != settings { self.settings = settings }
+                    if let settings, self.settings != settings {
+                        self.settings = settings
+                        self.reconcileNotifications()
+                    }
                     self.apply(result.snapshot, writeSequence: result.writeSequence)
                     completed?(result.snapshot)
                     self.updateHistoryAvailability()
@@ -367,7 +388,153 @@ final class AppModel: ObservableObject {
         }
     }
 
-    func complete(_ task: DotistTask) { change { _ = try $0.patchTask(id: task.id, completed: !task.completed) } }
+    func complete(_ task: DotistTask) {
+        let shouldCheckSpawn = !task.completed && task.repeatRule != nil
+        var spawnedNext: DotistTask?
+        change(completed: { [weak self] in
+            guard let self else { return }
+            if !task.completed {
+                self.notifications.acknowledgeReminder(taskID: task.id)
+            }
+            if let next = spawnedNext, let nextDue = next.dueDate {
+                self.repeatNotice = (id: UUID(), title: next.title, nextDueDate: nextDue)
+            }
+            self.reconcileNotifications()
+        }) { store in
+            let updated = try store.patchTask(id: task.id, completed: !task.completed)
+            if shouldCheckSpawn {
+                spawnedNext = try store.spawnedNextTask(for: updated)
+            }
+        }
+    }
+
+    func clearRepeatNotice(_ id: UUID? = nil) {
+        if id == nil || repeatNotice?.id == id {
+            repeatNotice = nil
+        }
+    }
+
+    func setSchedule(
+        _ task: DotistTask,
+        dueDate: String?,
+        reminderAt: String?,
+        repeatRule: TaskRecurrence?,
+        completed: (() -> Void)? = nil
+    ) {
+        let shouldAutoEnable = reminderAt != nil && !settings.notificationsEnabled
+        change(completed: { [weak self] in
+            if reminderAt == nil {
+                self?.notifications.acknowledgeReminder(taskID: task.id)
+            }
+            if shouldAutoEnable {
+                self?.enableNotificationsForReminderIfNeeded()
+            }
+            completed?()
+        }) { store in
+            _ = try store.setSchedule(task.id, dueDate: dueDate, reminderAt: reminderAt, repeatRule: repeatRule)
+        }
+    }
+
+    func setReminder(_ task: DotistTask, at reminderAt: String?, completed: (() -> Void)? = nil) {
+        let shouldAutoEnable = reminderAt != nil && !settings.notificationsEnabled
+        change(completed: { [weak self] in
+            if reminderAt == nil {
+                self?.notifications.acknowledgeReminder(taskID: task.id)
+            }
+            if shouldAutoEnable {
+                self?.enableNotificationsForReminderIfNeeded()
+            }
+            completed?()
+        }) { store in
+            _ = try store.setReminder(task.id, at: reminderAt)
+        }
+    }
+
+    func setRepeat(_ task: DotistTask, rule: TaskRecurrence?, completed: (() -> Void)? = nil) {
+        change(completed: completed) { store in
+            _ = try store.setRepeat(task.id, rule: rule)
+        }
+    }
+
+    func snoozeReminder(_ task: DotistTask, minutes: Int, completed: (() -> Void)? = nil) {
+        change(completed: { [weak self] in
+            self?.notifications.acknowledgeReminder(taskID: task.id)
+            completed?()
+        }) { store in
+            _ = try store.snoozeReminder(task.id, minutes: minutes)
+        }
+    }
+
+    private func enableNotificationsForReminderIfNeeded() {
+        if !settings.notificationsEnabled {
+            var patch = DotistSettingsPatch()
+            patch.notificationsEnabled = true
+            updateSettings(patch)
+        }
+        Task { @MainActor [weak self] in
+            _ = await self?.notifications.requestAuthorizationIfNeeded()
+        }
+    }
+
+    func repeatSummary(for rule: TaskRecurrence) -> String {
+        if rule.interval == 1 {
+            switch rule.frequency {
+            case .daily:
+                return text("每天")
+            case .weekdays:
+                return text("每个工作日")
+            case .weekly:
+                if let weekdays = rule.weekdays, !weekdays.isEmpty {
+                    let formatter = DateFormatter()
+                    formatter.locale = Locale(identifier: language)
+                    let symbols = formatter.shortWeekdaySymbols ?? []
+                    let labels = weekdays.compactMap { day -> String? in
+                        let idx = day - 1
+                        return symbols.indices.contains(idx) ? symbols[idx] : nil
+                    }
+                    if !labels.isEmpty {
+                        let sep = language.hasPrefix("zh") ? "、" : ", "
+                        return text("每周 {days}").replacingOccurrences(of: "{days}", with: labels.joined(separator: sep))
+                    }
+                }
+                return text("每周")
+            case .monthly:
+                if let day = rule.dayOfMonth {
+                    return text("每月 {day} 日").replacingOccurrences(of: "{day}", with: "\(day)")
+                }
+                return text("每月")
+            case .yearly:
+                return text("每年")
+            }
+        }
+        let n = "\(rule.interval)"
+        switch rule.frequency {
+        case .daily:
+            return text("每 {n} 天").replacingOccurrences(of: "{n}", with: n)
+        case .weekdays:
+            return text("每 {n} 个工作日").replacingOccurrences(of: "{n}", with: n)
+        case .weekly:
+            return text("每 {n} 周").replacingOccurrences(of: "{n}", with: n)
+        case .monthly:
+            return text("每 {n} 个月").replacingOccurrences(of: "{n}", with: n)
+        case .yearly:
+            return text("每 {n} 年").replacingOccurrences(of: "{n}", with: n)
+        }
+    }
+
+    func reminderLabel(_ rawValue: String, now: Date = Date(), calendar: Calendar = .current) -> String {
+        guard let reminder = TaskReminder(rawValue: rawValue),
+              let date = Date.dotistDay(reminder.date) else { return rawValue }
+        let days = calendar.dateComponents([.day], from: calendar.startOfDay(for: now), to: calendar.startOfDay(for: date)).day ?? 0
+        if days == -1 { return "\(text("昨天")) \(reminder.timeString)" }
+        if days == 0 { return "\(text("今天")) \(reminder.timeString)" }
+        if days == 1 { return "\(text("明天")) \(reminder.timeString)" }
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: language)
+        let sameYear = calendar.component(.year, from: date) == calendar.component(.year, from: now)
+        formatter.setLocalizedDateFormatFromTemplate(sameYear ? "MMMd" : "yyyyMMMd")
+        return "\(formatter.string(from: date)) \(reminder.timeString)"
+    }
     func patchTaskTitleOptimistically(id: String, title: String, historyGroupKey: String? = nil, sealHistory: Bool = false) {
         if let index = tasks.firstIndex(where: { $0.id == id }), tasks[index].title != title {
             var updated = tasks
@@ -474,6 +641,7 @@ final class AppModel: ObservableObject {
                 DispatchQueue.main.async {
                     self?.settings = settings
                     if settings.mcpEnabled { self?.mcp.start() } else { self?.mcp.stop() }
+                    self?.reconcileNotifications()
                     completed?(true)
                 }
             } catch {

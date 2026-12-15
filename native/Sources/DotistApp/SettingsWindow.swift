@@ -4,7 +4,7 @@ import DotistCore
 import QuartzCore
 
 /// Pure AppKit Settings Window content view with 214pt sidebar, Liquid Glass search pill,
-/// live search & scroll-to-anchor emphasis, all 9 settings modules, and sheet presentation for Group/Tag managers.
+/// live search & scroll-to-anchor emphasis, all 10 settings modules, and sheet presentation for Group/Tag managers.
 @MainActor
 final class SettingsWindowView: FlippedView {
     let model: AppModel
@@ -170,6 +170,15 @@ final class SettingsWindowView: FlippedView {
             }
             .store(in: &cancellables)
 
+        model.notifications.$authStatus
+            .dropFirst()
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                guard let self else { return }
+                if self.activeModule == .notifications { self.rebuildDetail(preserveScroll: true) }
+            }
+            .store(in: &cancellables)
+
         model.$groups
             .dropFirst()
             .receive(on: DispatchQueue.main)
@@ -243,6 +252,9 @@ final class SettingsWindowView: FlippedView {
         searchFeedback.cancel()
         activeModule = module
         lastMenubarTrayMode = model.settings.trayMode
+        if module == .notifications {
+            model.notifications.refreshAuthorizationStatus()
+        }
         rebuildSidebarList()
         rebuildDetail(preserveScroll: false)
     }
@@ -258,7 +270,10 @@ final class SettingsWindowView: FlippedView {
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         if window == nil { searchFeedback.cancel() }
-        else { syncAll() }
+        else {
+            if activeModule == .notifications { model.notifications.refreshAuthorizationStatus() }
+            syncAll()
+        }
     }
 
     override func viewDidChangeEffectiveAppearance() {
@@ -543,6 +558,7 @@ final class SettingsWindowView: FlippedView {
         switch activeModule {
         case .appearance: return buildAppearanceSections(width: width)
         case .general: return buildGeneralSections(width: width)
+        case .notifications: return buildNotificationsSections(width: width)
         case .filters: return buildFiltersSections(width: width)
         case .menubar: return buildMenubarSections(width: width)
         case .toolbar: return buildToolbarSections(width: width)
@@ -745,6 +761,93 @@ final class SettingsWindowView: FlippedView {
             makeGroup("管理", rows: [
                 makeRow("分组", controls: [groupsBtn]),
                 makeRow("标签", controls: [tagsBtn], last: true),
+            ], width: width),
+        ]
+    }
+
+    private func buildNotificationsSections(width: CGFloat) -> [NSView] {
+        let authStatus = model.notifications.authStatus
+        let statusText: String
+        switch authStatus {
+        case .authorized:
+            statusText = model.text("已授权")
+        case .notDetermined:
+            statusText = model.text("未开启")
+        case .denied:
+            statusText = model.text("已在系统设置中关闭")
+        case .unavailable:
+            statusText = model.text("当前环境不可用")
+        }
+
+        let statusLabel = NSTextField(labelWithString: statusText)
+        statusLabel.font = DotistDesign.font(12, language: model.language)
+        statusLabel.textColor = authStatus == .authorized ? DotistDesign.accent : DotistDesign.muted
+        statusLabel.lineBreakMode = .byTruncatingTail
+        statusLabel.sizeToFit()
+        statusLabel.frame.size = CGSize(width: min(220, ceil(statusLabel.bounds.width)), height: max(20, ceil(statusLabel.bounds.height)))
+        statusLabel.setAccessibilityIdentifier("settings-notifications-auth-status")
+
+        let authButton: NSButton
+        if authStatus == .notDetermined {
+            authButton = makePushButton(model.text("开启系统通知")) { [weak self] in
+                Task { @MainActor [weak self] in
+                    _ = await self?.model.notifications.requestAuthorizationIfNeeded()
+                }
+            }
+        } else {
+            authButton = makePushButton(model.text("打开系统设置")) { [weak self] in
+                self?.model.notifications.openSystemNotificationSettings()
+            }
+            if authStatus == .unavailable {
+                authButton.isEnabled = false
+            }
+        }
+        authButton.setAccessibilityIdentifier("settings-notifications-auth-action")
+
+        let enableSwitch = makeSwitch(label: "启用任务提醒", isOn: model.settings.notificationsEnabled) { [weak self] on in
+            self?.update { $0.notificationsEnabled = on }
+            if on {
+                Task { @MainActor [weak self] in
+                    _ = await self?.model.notifications.requestAuthorizationIfNeeded()
+                }
+            }
+        }
+
+        let testButton = makePushButton(model.text("发送测试通知")) { [weak self] in
+            guard let self else { return }
+            self.model.notifications.triggerTestReminder(
+                task: self.model.nextTask,
+                sound: self.model.settings.notificationSound,
+                localize: { self.model.text($0) }
+            )
+        }
+        testButton.setAccessibilityIdentifier("settings-notifications-test")
+
+        let digestTimePicker = CallbackTimePicker(
+            timeHHMM: model.settings.dailyDigestTime,
+            locale: Locale(identifier: model.language)
+        ) { [weak self] updatedHHMM in
+            self?.update { $0.dailyDigestTime = updatedHHMM }
+        }
+        digestTimePicker.controlSize = .small
+        digestTimePicker.frame = CGRect(x: 0, y: 0, width: 96, height: 24)
+        digestTimePicker.isEnabled = model.settings.dailyDigestEnabled
+        digestTimePicker.setAccessibilityLabel(model.text("摘要时间"))
+        digestTimePicker.setAccessibilityIdentifier("settings-daily-digest-time")
+
+        return [
+            makeGroup("系统权限", rows: [
+                makeRow("系统权限", controls: [statusLabel, authButton], last: true),
+            ], width: width),
+            makeGroup("提醒", rows: [
+                makeRow("启用任务提醒", controls: [enableSwitch]),
+                makeSwitchRow("提醒提示音", value: model.settings.notificationSound) { $0.notificationSound = $1 },
+                makeSwitchRow("悬浮球可见时仍发系统通知", value: model.settings.notificationsAlwaysSystem) { $0.notificationsAlwaysSystem = $1 },
+                makeRow("发送测试通知", controls: [testButton], last: true),
+            ], width: width),
+            makeGroup("每日待办摘要", rows: [
+                makeSwitchRow("每日待办摘要", value: model.settings.dailyDigestEnabled) { $0.dailyDigestEnabled = $1 },
+                makeRow("摘要时间", controls: [digestTimePicker], last: true),
             ], width: width),
         ]
     }
@@ -1979,6 +2082,46 @@ private final class CallbackMenuItem: NSMenuItem {
     }
     required init(coder: NSCoder) { fatalError() }
     @objc private func triggered() { onSelect() }
+}
+
+private final class CallbackTimePicker: NSDatePicker {
+    private let onChange: (String) -> Void
+    private var lastFormatted: String
+
+    init(timeHHMM: String, locale: Locale, onChange: @escaping (String) -> Void) {
+        self.onChange = onChange
+        self.lastFormatted = timeHHMM
+        super.init(frame: CGRect(x: 0, y: 0, width: 96, height: 24))
+        datePickerStyle = .textField
+        datePickerElements = .hourMinute
+        isBezeled = true
+        isBordered = true
+        drawsBackground = true
+        calendar = Calendar.current
+        self.locale = locale
+        dateValue = Self.date(fromHHMM: timeHHMM)
+        target = self
+        action = #selector(changed)
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    @objc private func changed() {
+        let components = Calendar.current.dateComponents([.hour, .minute], from: dateValue)
+        let formatted = String(format: "%02d:%02d", components.hour ?? 9, components.minute ?? 0)
+        guard formatted != lastFormatted else { return }
+        lastFormatted = formatted
+        onChange(formatted)
+    }
+
+    private static func date(fromHHMM value: String) -> Date {
+        let parsed = NotificationPlan.parseHHMM(value) ?? (9, 0)
+        var components = Calendar.current.dateComponents([.year, .month, .day], from: Date())
+        components.hour = parsed.hour
+        components.minute = parsed.minute
+        components.second = 0
+        return Calendar.current.date(from: components) ?? Date()
+    }
 }
 
 /// Native circular accent color picker for Settings -> Appearance.

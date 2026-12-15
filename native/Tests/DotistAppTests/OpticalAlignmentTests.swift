@@ -468,11 +468,11 @@ import XCTest
 
     func testSettingsNavRowSVGIconAndTextInkAlignment() throws {
         let localizedTitles: [String: [SettingsModule: String]] = [
-            "zh-CN": [.appearance: "外观", .general: "通用", .filters: "筛选器", .menubar: "菜单栏", .toolbar: "工具栏", .shortcuts: "快捷键", .mcp: "MCP", .data: "数据", .about: "关于"],
-            "zh-TW": [.appearance: "外觀", .general: "一般", .filters: "篩選器", .menubar: "選單列", .toolbar: "工具列", .shortcuts: "快速鍵", .mcp: "MCP", .data: "資料", .about: "關於"],
-            "en": [.appearance: "Appearance", .general: "General", .filters: "Filters", .menubar: "Menu bar", .toolbar: "Toolbar", .shortcuts: "Shortcuts", .mcp: "MCP", .data: "Data", .about: "About"],
-            "fr": [.appearance: "Apparence", .general: "Général", .filters: "Filtres", .menubar: "Barre des menus", .toolbar: "Barre d’outils", .shortcuts: "Raccourcis", .mcp: "MCP", .data: "Données", .about: "À propos"],
-            "de": [.appearance: "Erscheinungsbild", .general: "Allgemein", .filters: "Filter", .menubar: "Menüleiste", .toolbar: "Symbolleiste", .shortcuts: "Tastenkürzel", .mcp: "MCP", .data: "Daten", .about: "Info"],
+            "zh-CN": [.appearance: "外观", .general: "通用", .notifications: "通知", .filters: "筛选器", .menubar: "菜单栏", .toolbar: "工具栏", .shortcuts: "快捷键", .mcp: "MCP", .data: "数据", .about: "关于"],
+            "zh-TW": [.appearance: "外觀", .general: "一般", .notifications: "通知", .filters: "篩選器", .menubar: "選單列", .toolbar: "工具列", .shortcuts: "快速鍵", .mcp: "MCP", .data: "資料", .about: "關於"],
+            "en": [.appearance: "Appearance", .general: "General", .notifications: "Notifications", .filters: "Filters", .menubar: "Menu bar", .toolbar: "Toolbar", .shortcuts: "Shortcuts", .mcp: "MCP", .data: "Data", .about: "About"],
+            "fr": [.appearance: "Apparence", .general: "Général", .notifications: "Notifications", .filters: "Filtres", .menubar: "Barre des menus", .toolbar: "Barre d’outils", .shortcuts: "Raccourcis", .mcp: "MCP", .data: "Données", .about: "À propos"],
+            "de": [.appearance: "Erscheinungsbild", .general: "Allgemein", .notifications: "Mitteilungen", .filters: "Filter", .menubar: "Menüleiste", .toolbar: "Symbolleiste", .shortcuts: "Tastenkürzel", .mcp: "MCP", .data: "Daten", .about: "Info"],
         ]
         for (language, titles) in localizedTitles {
             for module in SettingsModule.allCases {

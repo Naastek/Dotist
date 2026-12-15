@@ -4,13 +4,14 @@ import QuartzCore
 
 /// The navigation and search registry share the same stable section identifiers.
 enum SettingsModule: String, CaseIterable, Identifiable {
-    case appearance, general, filters, menubar, toolbar, shortcuts, mcp, data, about
+    case appearance, general, notifications, filters, menubar, toolbar, shortcuts, mcp, data, about
     var id: String { rawValue }
     var iconResourceName: String { "settings-" + rawValue }
     var title: String {
         switch self {
         case .appearance: return "外观"
         case .general: return "通用"
+        case .notifications: return "通知"
         case .filters: return "筛选器"
         case .menubar: return "菜单栏"
         case .toolbar: return "工具栏"
@@ -40,6 +41,7 @@ enum SettingsSearchIndex {
         let rows: [(SettingsModule, [String])] = [
             (.appearance, ["主题", "玻璃材质", "字体", "西文衬线", "西文无衬线", "中文衬线", "中文无衬线", "恢复默认字体", "失焦淡出", "淡出前等待", "淡出用时", "失焦后整窗透明度", "全部", "分组便签背景透明度", "便签入场预览"]),
             (.general, ["语言", "显示在 Dock", "显示在菜单栏", "开机启动", "悬停显示详情", "窗口大小", "保持展开", "自动收起", "收起等待时间", "窗口置顶", "分组", "标签"]),
+            (.notifications, ["系统权限", "启用任务提醒", "提醒提示音", "悬浮球可见时仍发系统通知", "发送测试通知", "每日待办摘要", "摘要时间"]),
             (.filters, ["启动时打开", "筛选器"]),
             (.menubar, ["显示内容", "统计范围", "分组", "轮播间隔", "左键点击", "右键点击"]),
             (.toolbar, ["颜色", "任务视图", "置顶窗口", "保持展开", "收起为悬浮球", "恢复默认"]),
@@ -51,6 +53,7 @@ enum SettingsSearchIndex {
         let moduleAliases: [SettingsModule: String] = [
             .appearance: "Appearance 外觀 外観 theme color colour 颜色主题 カラー 配色 色彩 顏色主題",
             .general: "General 一般 通用",
+            .notifications: "Notifications Mitteilungen Benachrichtigungen 通知 提醒 reminder alert sound digest 每日摘要 提示音",
             .filters: "Filters フィルター 篩選器",
             .menubar: "Menu bar メニューバー 選單列",
             .toolbar: "Toolbar ツールバー 工具列 常驻 悬停显示 隐藏 常駐 懸停顯示 隱藏 always hover hidden 順序 並べ替え",
@@ -122,6 +125,13 @@ enum SettingsSearchIndex {
         case "筛选器": return ["today tomorrow week next overdue undated done 今天 明天 本周 已逾期 无日期 已完成 今日 明日 今週 期限切れ 日付なし 完了 今天 明天 本週 已逾期 無日期 已完成"]
         case "显示内容": return ["待办数量 数字 菜单栏数字 count badge icon 仅图标 下一个任务 轮播"] + translations("待办数量") + translations("仅图标")
         case "统计范围": return ["日期透视 日期范围 范围 scope filter today all 今天 全部 逾期"] + translations("日期透视")
+        case "系统权限": return ["permission authorization 权限 授權 系统设置"]
+        case "启用任务提醒": return ["reminder notification alert 任务提醒 通知 开关"]
+        case "提醒提示音": return ["sound chime audio 声音 音效 提示音"]
+        case "悬浮球可见时仍发系统通知": return ["floating bubble banner duplicate 悬浮球 系统通知 横幅"]
+        case "发送测试通知": return ["test notification preview 测试 通知 提醒"]
+        case "每日待办摘要": return ["daily digest summary 每日摘要 今日待办"]
+        case "摘要时间": return ["daily digest time schedule 摘要时间 提醒时间"]
         default: return []
         }
     }

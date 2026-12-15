@@ -29,7 +29,7 @@ for resource in locales.json native-locales.json; do
     exit 1
   fi
 done
-for module in appearance general filters menubar toolbar shortcuts mcp data about; do
+for module in appearance general notifications filters menubar toolbar shortcuts mcp data about; do
   if [[ ! -f "native/Sources/DotistApp/Resources/settings-$module.svg" ]]; then
     printf 'Missing required settings sidebar SVG icon: settings-%s.svg\n' "$module" >&2
     exit 1
