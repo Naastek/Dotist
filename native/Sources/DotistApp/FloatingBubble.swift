@@ -277,23 +277,68 @@ final class FloatingBubbleView: FlippedView {
         let title = label(displayTitle, size: 13, weight: .medium, color: DotistDesign.ink)
         let visibleGroup = details.group.flatMap { (!details.isReminder && filter.contains($0)) ? nil : $0 }
         let visibleDue = details.due
-        guard visibleGroup != nil || visibleDue != nil else { return [title] }
+        if details.isReminder {
+            guard visibleGroup != nil || visibleDue != nil else { return [title] }
+            let metadata = NSMutableAttributedString(string: "")
+            if let group = visibleGroup {
+                metadata.append(label(group, size: 12, weight: .semibold, serif: true, color: DotistDesign.muted))
+            }
+            if visibleGroup != nil && visibleDue != nil {
+                metadata.append(label(" · ", size: 12, color: DotistDesign.muted))
+            }
+            if let due = visibleDue {
+                metadata.append(label(due, size: 12, color: DotistDesign.accent))
+            }
+            return [title, metadata]
+        }
+
+        let visibleRepeat = details.repeatSummary
+        let visibleOverdueCount: String? = (!details.dueIsOverdue && details.overdueCount > 0)
+            ? model.text("有 {n} 件已逾期任务").replacingOccurrences(of: "{n}", with: "\(details.overdueCount)")
+            : nil
+        guard visibleGroup != nil || visibleDue != nil || visibleRepeat != nil || visibleOverdueCount != nil else {
+            return [title]
+        }
         let metadata = NSMutableAttributedString(string: "")
+        var hasSegment = false
         if let group = visibleGroup {
             metadata.append(label(group, size: 12, weight: .semibold, serif: true, color: DotistDesign.muted))
-        }
-        if visibleGroup != nil && visibleDue != nil {
-            metadata.append(label(" · ", size: 12, color: DotistDesign.muted))
+            hasSegment = true
         }
         if let due = visibleDue {
-            metadata.append(label(due, size: 12, color: details.isReminder ? DotistDesign.accent : DotistDesign.muted))
+            if hasSegment {
+                metadata.append(label(" · ", size: 12, color: DotistDesign.muted))
+            }
+            let dueText = details.dueIsOverdue ? "\(model.text("已逾期")) · \(due)" : due
+            metadata.append(label(dueText, size: 12, color: details.dueIsOverdue ? DotistDesign.danger : DotistDesign.muted))
+            hasSegment = true
+        }
+        if let repeatSummary = visibleRepeat {
+            if hasSegment {
+                metadata.append(label(" · ", size: 12, color: DotistDesign.muted))
+            }
+            metadata.append(label(repeatSummary, size: 12, color: DotistDesign.muted))
+            hasSegment = true
+        }
+        if let overdueText = visibleOverdueCount {
+            if hasSegment {
+                metadata.append(label(" · ", size: 12, color: DotistDesign.muted))
+            }
+            metadata.append(label(overdueText, size: 12, color: DotistDesign.danger))
         }
         return [title, metadata]
     }
 
     func syncReminderBallState(animated: Bool) {
         let state = motion.reminderState
-        let countColor: NSColor = state.isPending ? DotistDesign.accent : DotistDesign.ink
+        let countColor: NSColor
+        if state.isPending {
+            countColor = DotistDesign.accent
+        } else if state == .idle && details.overdueCount > 0 {
+            countColor = DotistDesign.danger
+        } else {
+            countColor = DotistDesign.ink
+        }
         countTextView.lines = [label("\(details.remaining)", size: 20, weight: .semibold, color: countColor)]
         reminderBellView.tintColor = DotistDesign.accent
 
@@ -344,11 +389,15 @@ final class FloatingBubbleView: FlippedView {
         reminderSnoozeBtn.toolTip = model.text("推迟 15 分钟")
         reminderSnoozeBtn.setAccessibilityLabel(model.text("推迟提醒"))
 
-        let axLabel = groupName.map {
+        var axLabel = groupName.map {
             model.text("展开分组 {name}").replacingOccurrences(of: "{name}", with: $0)
         } ?? (details.remaining > 0
             ? model.text("还有 {n} 件，点击展开").replacingOccurrences(of: "{n}", with: "\(details.remaining)")
             : model.text("全部完成，点击展开"))
+        if details.overdueCount > 0 {
+            let overdueText = model.text("有 {n} 件已逾期任务").replacingOccurrences(of: "{n}", with: "\(details.overdueCount)")
+            axLabel += " · \(overdueText)"
+        }
         setAccessibilityLabel(axLabel)
         let axValue = motion.filterState?.isTodayAgenda == true ? model.todayCountLabel(details.remaining) : ""
         setAccessibilityValue(axValue)

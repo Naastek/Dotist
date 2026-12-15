@@ -298,16 +298,21 @@ final class NotificationCoordinator: ObservableObject {
         _ = groups
         guard settings.notificationsEnabled else { return }
 
-        let pruneCutoff = now.addingTimeInterval(-(Self.catchUpWindowSeconds * 2))
+        let todayISO = TaskRecurrence.civilDateString(for: now, calendar: calendar)
+        let startOfToday = calendar.startOfDay(for: now)
+        let pruneCutoff = min(startOfToday, now.addingTimeInterval(-(Self.catchUpWindowSeconds * 2)))
         firedReminderKeys = firedReminderKeys.filter { $0.value >= pruneCutoff }
 
         let windowStart = now.addingTimeInterval(-Self.catchUpWindowSeconds)
-        var due: [(fireDate: Date, reminderRaw: String, task: DotistTask)] = []
+        var due: [(fireDate: Date, reminderRaw: String, task: DotistTask, shouldPeek: Bool)] = []
         for task in tasks where !task.completed && task.deletedAt == nil {
             guard let reminder = task.parsedReminder,
                   let fireDate = reminder.fireDate(in: calendar),
-                  fireDate >= windowStart && fireDate <= now else { continue }
-            due.append((fireDate, reminder.rawValue, task))
+                  fireDate <= now else { continue }
+            let withinCatchUpWindow = fireDate >= windowStart
+            let isSameDayMissed = reminder.date == todayISO
+            guard withinCatchUpWindow || isSameDayMissed else { continue }
+            due.append((fireDate, reminder.rawValue, task, withinCatchUpWindow))
         }
         due.sort { lhs, rhs in
             if lhs.fireDate != rhs.fireDate { return lhs.fireDate < rhs.fireDate }
@@ -321,8 +326,10 @@ final class NotificationCoordinator: ObservableObject {
             if !pendingReminderTaskIDs.contains(entry.task.id) {
                 pendingReminderTaskIDs.append(entry.task.id)
             }
-            peekingTaskID = entry.task.id
-            onReminderTriggered?(entry.task)
+            if entry.shouldPeek {
+                peekingTaskID = entry.task.id
+                onReminderTriggered?(entry.task)
+            }
         }
     }
 

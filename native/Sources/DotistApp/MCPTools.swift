@@ -90,7 +90,7 @@ struct DotistMCPTools: Sendable {
             tool("set_due_date", "Set or clear a task due date. It cannot be before its start date.", ["id": id, "due_date": date], required: ["id"]),
             tool("set_start_date", "Set or clear a task start date. It cannot be after its due date.", ["id": id, "start_date": date], required: ["id"]),
             tool("set_task_reminder", "Set or clear a task reminder timestamp (YYYY-MM-DDTHH:mm). Omit reminder_at or pass null to clear.", ["id": id, "reminder_at": reminder], required: ["id"]),
-            tool("set_task_repeat", "Set or clear a task recurrence rule. Omit repeat_rule or pass null to clear. Subtasks cannot repeat.", ["id": id, "repeat_rule": repeatRule], required: ["id"]),
+            tool("set_task_repeat", "Set or clear a task recurrence rule. Omit repeat_rule or pass null to clear.", ["id": id, "repeat_rule": repeatRule], required: ["id"]),
             tool("set_task_plan", "Plan an open task for today or this week without changing its dates. Omit plan or pass null to remove it. An unfinished daily plan falls back to this week, then expires.",
                  ["id": id, "plan": ["enum": ["today", "week", .null]]], required: ["id"]),
             tool("set_task_parent", "Move a task and its subtree under any parent (maximum five levels, no cycles), or omit parent_id to outdent it by one level.", ["id": id, "parent_id": ["type": ["string", "null"]]], required: ["id"]),

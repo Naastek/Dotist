@@ -31,7 +31,7 @@ final class TaskEmptyStateView: FlippedView {
 
         addButton.wantsLayer = true
         addButton.title = ""
-        addButton.pressedCornerRadius = 8
+        addButton.pressedCornerRadius = 16
         addButton.pressScale = DotistButtonFeedback.defaultPressScale
         addButton.feedbackStyle = .subtle
         addButton.setAccessibilityIdentifier("empty-state-add")

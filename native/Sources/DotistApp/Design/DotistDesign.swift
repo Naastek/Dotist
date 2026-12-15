@@ -438,6 +438,7 @@ class DotistPlainButton: NSButton {
     var hoverBackground: NSColor? { didSet { updatePressedLayer() } }
     var pressedBackground: NSColor? { didSet { updatePressedLayer() } }
     var pressedCornerRadius: CGFloat = 7 { didSet { needsLayout = true; updatePressedLayer() } }
+    var feedbackOutset: CGSize = .zero { didSet { if feedbackOutset != oldValue { needsLayout = true; updatePressedLayer() } } }
     var pressScale: CGFloat = DotistButtonFeedback.defaultPressScale
     var solidSurfaceOverride: Bool? = nil { didSet { updatePressedLayer() } }
     private(set) var isHovered = false
@@ -507,14 +508,21 @@ class DotistPlainButton: NSButton {
     override func layout() {
         super.layout()
         DotistMotion.disableActions {
-            let clampedRadius = min(pressedCornerRadius, min(bounds.width, bounds.height) * 0.5)
-            feedbackLayer.frame = bounds
+            let feedbackRect = bounds.insetBy(dx: -feedbackOutset.width, dy: -feedbackOutset.height)
+            if feedbackOutset != .zero {
+                layer?.masksToBounds = false
+            }
+            let clampedRadius = feedbackRect.width > 0 && feedbackRect.height > 0
+                ? min(pressedCornerRadius, min(feedbackRect.width, feedbackRect.height) * 0.5)
+                : pressedCornerRadius
+            let innerBounds = CGRect(origin: .zero, size: feedbackRect.size)
+            feedbackLayer.frame = feedbackRect
             feedbackLayer.cornerRadius = clampedRadius
-            pressRadialLayer.frame = bounds
-            topSheenLayer.frame = bounds
-            topSheenMask.frame = bounds
-            if bounds.width > 2 && bounds.height > 2 {
-                let insetRect = bounds.insetBy(dx: 0.75, dy: 0.75)
+            pressRadialLayer.frame = innerBounds
+            topSheenLayer.frame = innerBounds
+            topSheenMask.frame = innerBounds
+            if feedbackRect.width > 2 && feedbackRect.height > 2 {
+                let insetRect = innerBounds.insetBy(dx: 0.75, dy: 0.75)
                 topSheenMask.path = DotistContinuousPath.roundedRect(
                     in: insetRect,
                     cornerRadius: max(0, clampedRadius - 0.75)
@@ -649,8 +657,10 @@ class DotistPlainButton: NSButton {
         let targetBorder = DotistDesign.resolve(spec.borderColor, in: effectiveAppearance)
         let sheenCG = DotistDesign.resolve(spec.topSheenColor, in: effectiveAppearance)
         let sheenOpacity: Float = spec.topSheenColor.alphaComponent > 0.001 ? 1.0 : 0.0
-        let clampedRadius = bounds.width > 0 && bounds.height > 0
-            ? min(pressedCornerRadius, min(bounds.width, bounds.height) * 0.5)
+        let feedbackRect = bounds.insetBy(dx: -feedbackOutset.width, dy: -feedbackOutset.height)
+        let innerBounds = CGRect(origin: .zero, size: feedbackRect.size)
+        let clampedRadius = feedbackRect.width > 0 && feedbackRect.height > 0
+            ? min(pressedCornerRadius, min(feedbackRect.width, feedbackRect.height) * 0.5)
             : pressedCornerRadius
 
         let showRadialBloom = state == .press && !solid && feedbackStyle != .none
@@ -673,18 +683,32 @@ class DotistPlainButton: NSButton {
         )
 
         let applyLayer = {
+            if self.feedbackOutset != .zero {
+                self.layer?.masksToBounds = false
+            }
             self.layer?.cornerRadius = clampedRadius
             self.layer?.cornerCurve = .continuous
-            self.feedbackLayer.frame = self.bounds
+            self.feedbackLayer.frame = feedbackRect
             self.feedbackLayer.cornerRadius = clampedRadius
             self.feedbackLayer.backgroundColor = targetBg
             self.feedbackLayer.borderColor = targetBorder
             self.feedbackLayer.borderWidth = spec.borderWidth
-            self.pressRadialLayer.frame = self.bounds
+            self.pressRadialLayer.frame = innerBounds
             self.pressRadialLayer.colors = radialColors
             self.pressRadialLayer.startPoint = self.lastPressOrigin
             self.pressRadialLayer.endPoint = radialEnd
             self.pressRadialLayer.opacity = showRadialBloom ? 1.0 : 0.0
+            self.topSheenLayer.frame = innerBounds
+            self.topSheenMask.frame = innerBounds
+            if feedbackRect.width > 2 && feedbackRect.height > 2 {
+                let insetRect = innerBounds.insetBy(dx: 0.75, dy: 0.75)
+                self.topSheenMask.path = DotistContinuousPath.roundedRect(
+                    in: insetRect,
+                    cornerRadius: max(0, clampedRadius - 0.75)
+                )
+            } else {
+                self.topSheenMask.path = nil
+            }
             self.topSheenLayer.colors = [sheenCG, NSColor.clear.cgColor]
             self.topSheenLayer.opacity = sheenOpacity
             self.layer?.transform = targetTransform

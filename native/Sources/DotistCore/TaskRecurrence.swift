@@ -286,7 +286,7 @@ public struct TaskRecurrence: Codable, Equatable, Hashable, Sendable {
         return TaskReminder(date: shiftedDate, hour: reminder.hour, minute: reminder.minute)?.rawValue
     }
 
-    static func civilDateString(for date: Date, calendar: Calendar = .current) -> String {
+    public static func civilDateString(for date: Date, calendar: Calendar = .current) -> String {
         var civil = Calendar(identifier: .gregorian)
         civil.timeZone = calendar.timeZone
         let components = civil.dateComponents([.year, .month, .day], from: date)

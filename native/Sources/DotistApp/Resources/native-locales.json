@@ -246,7 +246,8 @@
     "完成提醒任务": "Complete reminded task",
     "推迟提醒": "Snooze reminder",
     "到点提醒": "Reminder due",
-    "还有 {n} 条提醒": "{n} more reminders"
+    "还有 {n} 条提醒": "{n} more reminders",
+    "提醒已过期": "Reminder expired"
   },
   "zh-TW": {
     "计划": "計畫",
@@ -495,7 +496,8 @@
     "完成提醒任务": "完成提醒任務",
     "推迟提醒": "延後提醒",
     "到点提醒": "到點提醒",
-    "还有 {n} 条提醒": "還有 {n} 條提醒"
+    "还有 {n} 条提醒": "還有 {n} 條提醒",
+    "提醒已过期": "提醒已過期"
   },
   "fr": {
     "计划": "Planifier",
@@ -744,7 +746,8 @@
     "完成提醒任务": "Terminer la tâche rappelée",
     "推迟提醒": "Reporter le rappel",
     "到点提醒": "Rappel échu",
-    "还有 {n} 条提醒": "{n} autres rappels"
+    "还有 {n} 条提醒": "{n} autres rappels",
+    "提醒已过期": "Rappel expiré"
   },
   "de": {
     "计划": "Planen",
@@ -993,6 +996,7 @@
     "完成提醒任务": "Erinnerte Aufgabe erledigen",
     "推迟提醒": "Erinnerung verschieben",
     "到点提醒": "Erinnerung fällig",
-    "还有 {n} 条提醒": "{n} weitere Erinnerungen"
+    "还有 {n} 条提醒": "{n} weitere Erinnerungen",
+    "提醒已过期": "Erinnerung abgelaufen"
   }
 }

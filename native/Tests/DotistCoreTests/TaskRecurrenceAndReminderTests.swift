@@ -347,18 +347,86 @@ final class TaskRecurrenceAndReminderTests: XCTestCase {
         let completionAnchored = try store.addTask(title: "Water plants", repeatRule: TaskRecurrence(frequency: .daily, interval: 3, anchor: .completion))
         XCTAssertNil(completionAnchored.dueDate)
 
-        // Subtask cannot have repeatRule on creation or via setRepeat/setSchedule
-        let parent = try store.addTask(title: "Parent")
-        XCTAssertThrowsError(try store.addTask(title: "Child repeat", parentId: parent.id, repeatRule: TaskRecurrence(frequency: .daily)))
-        let child = try store.addTask(title: "Child", parentId: parent.id)
-        XCTAssertThrowsError(try store.setRepeat(child.id, rule: TaskRecurrence(frequency: .daily), now: now, calendar: cal))
-        XCTAssertThrowsError(try store.setSchedule(child.id, dueDate: "2026-11-21", reminderAt: nil, repeatRule: TaskRecurrence(frequency: .daily), now: now, calendar: cal))
+        // Subtasks support repeatRule on creation, setRepeat, setSchedule, and reparenting/indenting/outdenting
+        let parent = try store.addTask(title: "Parent", category: "work", dueDate: "2026-11-20", repeatRule: TaskRecurrence(frequency: .weekly))
+        let childRepeat = try store.addTask(
+            title: "Child repeat",
+            parentId: parent.id,
+            dueDate: "2026-11-20",
+            reminderAt: "2026-11-20T09:00",
+            repeatRule: TaskRecurrence(frequency: .daily)
+        )
+        XCTAssertEqual(childRepeat.parentId, parent.id)
+        XCTAssertEqual(childRepeat.parsedRepeat, TaskRecurrence(frequency: .daily))
 
-        // Recurring root cannot be moved under a parent via reparent, indent, or commitReorder
-        let recurring = try store.addTask(title: "Recurring root", dueDate: "2026-11-20", repeatRule: TaskRecurrence(frequency: .daily))
-        XCTAssertThrowsError(try store.reparent(recurring.id, parentId: parent.id))
-        XCTAssertThrowsError(try store.indent(ids: [recurring.id]))
-        XCTAssertThrowsError(try store.commitReorder(recurring.id, groupID: parent.category, parentID: parent.id, beforeID: nil))
+        let child = try store.addTask(title: "Child", parentId: parent.id)
+        let childAfterSetRepeat = try store.setRepeat(child.id, rule: TaskRecurrence(frequency: .daily), now: now, calendar: cal)
+        XCTAssertEqual(childAfterSetRepeat.parsedRepeat, TaskRecurrence(frequency: .daily))
+        XCTAssertEqual(childAfterSetRepeat.dueDate, "2026-11-20")
+        let childAfterSchedule = try store.setSchedule(
+            child.id,
+            dueDate: "2026-11-21",
+            reminderAt: "2026-11-21T10:00",
+            repeatRule: TaskRecurrence(frequency: .weekly),
+            now: now,
+            calendar: cal
+        )
+        XCTAssertEqual(childAfterSchedule.dueDate, "2026-11-21")
+        XCTAssertEqual(childAfterSchedule.reminderAt, "2026-11-21T10:00")
+        XCTAssertEqual(childAfterSchedule.parsedRepeat, TaskRecurrence(frequency: .weekly))
+
+        // Completing a repeating subtask spawns a sibling subtask under the same parent with shifted dates, and ⌘Z undo reverts atomically
+        let beforeSubCompleteCount = try store.listTasks().count
+        let subPatch = try store.captureChanges { s in
+            _ = try s.patchTask(id: childRepeat.id, completed: true, now: now, calendar: cal)
+        }
+        let completedChild = try XCTUnwrap(store.listTasks().first { $0.id == childRepeat.id })
+        XCTAssertTrue(completedChild.completed)
+        let spawnedSibling = try XCTUnwrap(store.spawnedNextTask(for: completedChild))
+        XCTAssertEqual(spawnedSibling.parentId, parent.id)
+        XCTAssertEqual(spawnedSibling.category, parent.category)
+        XCTAssertEqual(spawnedSibling.dueDate, "2026-11-21")
+        XCTAssertEqual(spawnedSibling.reminderAt, "2026-11-21T09:00")
+        XCTAssertEqual(spawnedSibling.parsedRepeat, TaskRecurrence(frequency: .daily))
+        XCTAssertFalse(spawnedSibling.completed)
+        XCTAssertEqual(try store.listTasks().count, beforeSubCompleteCount + 1)
+
+        try store.apply(mutation: subPatch, redo: false)
+        XCTAssertEqual(try store.listTasks().count, beforeSubCompleteCount)
+        let undoneChild = try XCTUnwrap(store.listTasks().first { $0.id == childRepeat.id })
+        XCTAssertFalse(undoneChild.completed)
+        XCTAssertNil(undoneChild.repeatNextId)
+        XCTAssertNil(try store.spawnedNextTask(for: undoneChild))
+
+        try store.apply(mutation: subPatch, redo: true)
+        let redoneChild = try XCTUnwrap(store.listTasks().first { $0.id == childRepeat.id })
+        XCTAssertTrue(redoneChild.completed)
+        XCTAssertEqual(try store.spawnedNextTask(for: redoneChild)?.id, spawnedSibling.id)
+
+        // Completing a recurring parent cascades cleanly without spawning orphans under the completed parent,
+        // and preserves repeat_rule (with nil repeat_next_id) on cloned active children under the next cycle.
+        let completedParent = try store.patchTask(id: parent.id, completed: true, now: now, calendar: cal)
+        let oldParentChildren = try store.children(of: completedParent.id)
+        XCTAssertTrue(oldParentChildren.allSatisfy(\.completed), "Cascading completion must not leave newly spawned open subtasks under the completed parent")
+        XCTAssertEqual(oldParentChildren.count, 3) // childRepeat (already done), child, spawnedSibling (cascaded)
+        let nextParent = try XCTUnwrap(store.spawnedNextTask(for: completedParent))
+        let clonedParentChildren = try store.children(of: nextParent.id)
+        let clonedWeeklyChild = try XCTUnwrap(clonedParentChildren.first { $0.title == "Child" })
+        XCTAssertEqual(clonedWeeklyChild.parsedRepeat, TaskRecurrence(frequency: .weekly))
+        XCTAssertNil(clonedWeeklyChild.repeatNextId)
+
+        // Recurring root can be reparented, indented, reordered under a parent, and outdented back
+        let hostParent = try store.addTask(title: "Host parent", category: "work")
+        let recurring = try store.addTask(title: "Recurring root", category: "work", dueDate: "2026-11-20", repeatRule: TaskRecurrence(frequency: .daily))
+        let reparented = try store.reparent(recurring.id, parentId: hostParent.id)
+        XCTAssertEqual(reparented.parentId, hostParent.id)
+        XCTAssertEqual(reparented.parsedRepeat, TaskRecurrence(frequency: .daily))
+        let outdented = try store.outdent(ids: [recurring.id])
+        XCTAssertNil(outdented.first?.parentId)
+        let indented = try store.indent(ids: [recurring.id])
+        XCTAssertEqual(indented.first?.parentId, hostParent.id)
+        try store.commitReorder(recurring.id, groupID: hostParent.category, parentID: hostParent.id, beforeID: nil)
+        XCTAssertEqual(try store.listTasks().first { $0.id == recurring.id }?.parentId, hostParent.id)
 
         // setReminder, snoozeReminder, setSchedule
         let plain = try store.addTask(title: "Plain")

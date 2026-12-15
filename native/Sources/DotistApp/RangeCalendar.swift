@@ -571,13 +571,13 @@ final class RangeCalendarViewController: NSViewController {
                 let isSelected = selectedDays.contains(weekday)
                 let btn = DotistPlainButton()
                 btn.title = ""
-                btn.pressedCornerRadius = 6
+                btn.pressedCornerRadius = 11
                 btn.pressScale = DotistButtonFeedback.defaultPressScale
                 btn.feedbackStyle = .subtle
                 btn.wantsLayer = true
                 if isSelected {
                     btn.layer?.backgroundColor = DotistDesign.resolve(DotistDesign.accent, opacity: 0.16, in: rootView.effectiveAppearance)
-                    btn.layer?.cornerRadius = 6
+                    btn.layer?.cornerRadius = 11
                     btn.layer?.cornerCurve = .continuous
                 }
                 let lbl = OpticalTextView(
@@ -863,6 +863,9 @@ final class RangeCalendarViewController: NSViewController {
             self.labelView = OpticalTextView(title: title, size: size, weight: weight, language: language, color: color)
             super.init(frame: .zero)
             self.title = ""
+            self.feedbackOutset = CGSize(width: 6, height: 1)
+            self.pressedCornerRadius = 12
+            self.layer?.masksToBounds = false
             self.pressScale = DotistButtonFeedback.defaultPressScale
             self.feedbackStyle = .subtle
             labelView.autoresizingMask = [.width, .height]

@@ -407,4 +407,270 @@ final class BubbleReminderTests: XCTestCase {
         let rightEdgeInCell2 = reminderCell.convert(metaContainer2.bounds, from: metaContainer2).maxX
         XCTAssertEqual(rightEdgeInCell2, 348, accuracy: 0.5)
     }
+
+    // MARK: - 5. Circular Icon Buttons, Adaptive Due Pill, Repeat Visibility & Overdue Indicators
+
+    func testTaskRowCircularActionButtonsAdaptiveDuePillRepeatVisibilityAndOverdueIndicators() throws {
+        let (store, _) = try makeStoreAndModel()
+        let cal = Calendar.current
+        let now = Date()
+        let todayISO = now.dotistDay
+        let yesterdayISO = cal.date(byAdding: .day, value: -1, to: now)!.dotistDay
+        let tomorrowISO = cal.date(byAdding: .day, value: 1, to: now)!.dotistDay
+
+        let overdueTask = try store.addTask(
+            title: "Overdue invoice",
+            category: DotistGroup.inboxID,
+            dueDate: yesterdayISO
+        )
+        let expiredReminderTask = try store.addTask(
+            title: "Missed call",
+            category: DotistGroup.inboxID,
+            dueDate: tomorrowISO,
+            reminderAt: "\(yesterdayISO)T09:00"
+        )
+        let repeatTodayTask = try store.addTask(
+            title: "Daily standup",
+            category: "work",
+            dueDate: todayISO,
+            repeatRule: TaskRecurrence(frequency: .daily)
+        )
+        let completionRepeatTask = try store.addTask(
+            title: "Water plants",
+            category: DotistGroup.inboxID,
+            repeatRule: TaskRecurrence(frequency: .daily, interval: 3, anchor: .completion)
+        )
+        let futureTask = try store.addTask(
+            title: "Future milestone",
+            category: DotistGroup.inboxID,
+            dueDate: tomorrowISO
+        )
+        let model = try AppModel(store: store)
+
+        // Test in "all" scope first
+        let allPanel = MainPanelView(
+            model: model,
+            state: TaskPanelState(),
+            showViews: {},
+            showSearch: {},
+            showSettings: {},
+            showGroupPanel: { _ in },
+            collapse: {}
+        )
+        allPanel.frame = NSRect(x: 0, y: 0, width: 364, height: 520)
+        let window = NSWindow(contentRect: allPanel.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = allPanel
+        defer { window.makeFirstResponder(nil); window.close() }
+
+        allPanel.layoutSubtreeIfNeeded()
+        allPanel.displayIfNeeded()
+        _ = renderAppKitView(allPanel, size: allPanel.bounds.size, scale: 1)
+
+        // Check circular action buttons & adaptive dueButton pill on overdue row
+        let overdueCell = try XCTUnwrap(
+            allSubviews(in: allPanel).compactMap { $0 as? TaskRowCellView }.first {
+                $0.accessibilityIdentifier() == "task-row:\(overdueTask.id)"
+            }
+        )
+        let actionButtons = allSubviews(in: overdueCell).compactMap { $0 as? DotistPlainButton }.filter {
+            $0.toolTip == model.text("添加子任务") || $0.toolTip == model.text("设置到期日") || $0.toolTip == model.text("删除")
+        }
+        XCTAssertEqual(actionButtons.count, 3)
+        for btn in actionButtons {
+            XCTAssertEqual(btn.pressedCornerRadius, 11, "22x22 row action buttons must use circular radius 11")
+        }
+
+        // Check group header + button is also circular
+        let groupAddBtn = try XCTUnwrap(
+            allSubviews(in: allPanel).compactMap { $0 as? DotistPlainButton }.first {
+                $0.accessibilityIdentifier() == "group-add:work"
+            }
+        )
+        XCTAssertEqual(groupAddBtn.pressedCornerRadius, 11, "22x22 group header + button must use circular radius 11")
+
+        let overdueDueBtn = try XCTUnwrap(
+            allSubviews(in: overdueCell).compactMap { $0 as? DotistPlainButton }.first {
+                $0.accessibilityIdentifier() == "task-due:\(overdueTask.id)"
+            }
+        )
+        XCTAssertEqual(overdueDueBtn.feedbackOutset, CGSize(width: 7, height: 2))
+        XCTAssertEqual(overdueDueBtn.pressedCornerRadius, 12)
+        XCTAssertEqual(overdueDueBtn.feedbackLayer.frame.width, overdueDueBtn.bounds.width + 14, accuracy: 0.5)
+        XCTAssertEqual(overdueDueBtn.feedbackLayer.frame.height, overdueDueBtn.bounds.height + 4, accuracy: 0.5)
+        let overdueGlyph1 = try XCTUnwrap(allSubviews(in: overdueDueBtn).first { $0.accessibilityIdentifier() == "task-overdue-glyph" })
+        XCTAssertFalse(overdueGlyph1.isHidden, "Overdue due date must show overdue glyph")
+        XCTAssertTrue(overdueDueBtn.toolTip?.hasPrefix(model.text("已逾期")) == true)
+        let overdueMeta = try XCTUnwrap(overdueDueBtn.superview)
+        XCTAssertEqual(overdueCell.convert(overdueMeta.bounds, from: overdueMeta).maxX, 348, accuracy: 0.5)
+
+        // Expired reminder with future due date must also show overdue glyph & "提醒已过期" tooltip
+        let expiredCell = try XCTUnwrap(
+            allSubviews(in: allPanel).compactMap { $0 as? TaskRowCellView }.first {
+                $0.accessibilityIdentifier() == "task-row:\(expiredReminderTask.id)"
+            }
+        )
+        let expiredDueBtn = try XCTUnwrap(
+            allSubviews(in: expiredCell).compactMap { $0 as? DotistPlainButton }.first {
+                $0.accessibilityIdentifier() == "task-due:\(expiredReminderTask.id)"
+            }
+        )
+        let overdueGlyph2 = try XCTUnwrap(allSubviews(in: expiredDueBtn).first { $0.accessibilityIdentifier() == "task-overdue-glyph" })
+        XCTAssertFalse(overdueGlyph2.isHidden, "Expired reminder must show overdue glyph")
+        XCTAssertTrue(expiredDueBtn.toolTip?.hasPrefix(model.text("提醒已过期")) == true)
+
+        // Future non-overdue task hides overdue glyph
+        let futureCell = try XCTUnwrap(
+            allSubviews(in: allPanel).compactMap { $0 as? TaskRowCellView }.first {
+                $0.accessibilityIdentifier() == "task-row:\(futureTask.id)"
+            }
+        )
+        let futureDueBtn = try XCTUnwrap(
+            allSubviews(in: futureCell).compactMap { $0 as? DotistPlainButton }.first {
+                $0.accessibilityIdentifier() == "task-due:\(futureTask.id)"
+            }
+        )
+        let overdueGlyph3 = try XCTUnwrap(allSubviews(in: futureDueBtn).first { $0.accessibilityIdentifier() == "task-overdue-glyph" })
+        XCTAssertTrue(overdueGlyph3.isHidden, "Future task must not show overdue glyph")
+
+        // Completion-anchored undated repeat task displays repeat summary text
+        let completionRepeatCell = try XCTUnwrap(
+            allSubviews(in: allPanel).compactMap { $0 as? TaskRowCellView }.first {
+                $0.accessibilityIdentifier() == "task-row:\(completionRepeatTask.id)"
+            }
+        )
+        let completionDueBtn = try XCTUnwrap(
+            allSubviews(in: completionRepeatCell).compactMap { $0 as? DotistPlainButton }.first {
+                $0.accessibilityIdentifier() == "task-due:\(completionRepeatTask.id)"
+            }
+        )
+        let completionLabel = try XCTUnwrap(allSubviews(in: completionDueBtn).compactMap { $0 as? OpticalTextView }.first)
+        XCTAssertFalse(completionLabel.isHidden)
+        XCTAssertEqual(completionLabel.title, model.repeatSummary(for: TaskRecurrence(frequency: .daily, interval: 3, anchor: .completion)))
+
+        // In Today view (where hideDue == true), daily repeat task still displays repeat summary ("每天" / "Daily")
+        let todayPanel = MainPanelView(
+            model: model,
+            state: TaskPanelState(scope: "today"),
+            showViews: {},
+            showSearch: {},
+            showSettings: {},
+            showGroupPanel: { _ in },
+            collapse: {}
+        )
+        todayPanel.frame = NSRect(x: 0, y: 0, width: 364, height: 420)
+        window.contentView = todayPanel
+        todayPanel.layoutSubtreeIfNeeded()
+        todayPanel.displayIfNeeded()
+        _ = renderAppKitView(todayPanel, size: todayPanel.bounds.size, scale: 1)
+
+        let repeatTodayCell = try XCTUnwrap(
+            allSubviews(in: todayPanel).compactMap { $0 as? TaskRowCellView }.first {
+                $0.accessibilityIdentifier() == "task-row:\(repeatTodayTask.id)"
+            }
+        )
+        let repeatTodayDueBtn = try XCTUnwrap(
+            allSubviews(in: repeatTodayCell).compactMap { $0 as? DotistPlainButton }.first {
+                $0.accessibilityIdentifier() == "task-due:\(repeatTodayTask.id)"
+            }
+        )
+        let repeatTodayLabel = try XCTUnwrap(allSubviews(in: repeatTodayDueBtn).compactMap { $0 as? OpticalTextView }.first)
+        XCTAssertFalse(repeatTodayLabel.isHidden)
+        XCTAssertEqual(repeatTodayLabel.title, model.repeatSummary(for: TaskRecurrence(frequency: .daily)))
+    }
+
+    func testBubbleContentAndFloatingBubbleOverdueAndRepeatIndicators() throws {
+        let (store, _) = try makeStoreAndModel(hoverExpand: true)
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(identifier: "Asia/Shanghai")!
+        let now = cal.date(from: DateComponents(year: 2026, month: 12, day: 15, hour: 10, minute: 0))!
+
+        // Case 1: Future non-overdue task -> dueIsOverdue == false, overdueCount == 0, ink count tint
+        _ = try store.addTask(title: "Future task", category: "work", dueDate: "2027-02-12")
+        let futureModel = try AppModel(store: store)
+        let futureContent = BubbleContent(model: futureModel, now: now, calendar: cal)
+        XCTAssertFalse(futureContent.dueIsOverdue)
+        XCTAssertEqual(futureContent.overdueCount, 0)
+        XCTAssertNil(futureContent.repeatSummary)
+
+        let input = PanelMotionTestEnvironment(area: area)
+        let (_, motion) = makeCompactMotion(model: futureModel, input: input)
+        let bubbleView = FloatingBubbleView(
+            model: futureModel,
+            motion: motion,
+            details: futureContent,
+            groupName: nil,
+            contextMenu: { _, _ in }
+        )
+        let futureCountColor = bubbleView.countTextView.lines.first?.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor
+        XCTAssertEqual(futureCountColor, DotistDesign.ink)
+
+        // Case 2: Overdue repeating task -> dueIsOverdue == true, overdueCount == 1, repeatSummary populated, danger count tint
+        let overdueRepeat = try store.addTask(
+            title: "Pay rent",
+            category: DotistGroup.inboxID,
+            dueDate: "2026-12-10",
+            repeatRule: TaskRecurrence(frequency: .monthly)
+        )
+        let overdueModel = try AppModel(store: store)
+        let overdueContent = BubbleContent(model: overdueModel, now: now, calendar: cal)
+        XCTAssertEqual(overdueContent.task?.id, overdueRepeat.id)
+        XCTAssertTrue(overdueContent.dueIsOverdue)
+        XCTAssertEqual(overdueContent.overdueCount, 1)
+        XCTAssertEqual(overdueContent.repeatSummary, overdueModel.repeatSummary(for: TaskRecurrence(frequency: .monthly)))
+        XCTAssertGreaterThan(overdueContent.textWidth(language: overdueModel.language), futureContent.textWidth(language: futureModel.language))
+
+        bubbleView.details = overdueContent
+        let overdueCountColor = bubbleView.countTextView.lines.first?.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor
+        XCTAssertEqual(overdueCountColor, DotistDesign.danger, "Idle bubble count must tint danger when overdue tasks exist")
+        XCTAssertTrue(bubbleView.accessibilityLabel()?.contains(overdueModel.text("有 {n} 件已逾期任务").replacingOccurrences(of: "{n}", with: "1")) == true)
+
+        // Pending reminder overrides count tint to accent
+        motion.syncReminderState(pendingIDs: [overdueRepeat.id], peekingTaskID: nil)
+        let pendingCountColor = bubbleView.countTextView.lines.first?.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor
+        XCTAssertEqual(pendingCountColor, DotistDesign.accent, "Pending reminder state takes priority over overdue danger tint")
+    }
+
+    func testNotificationCoordinatorSameDayMissedReminderQuietCatchUp() async throws {
+        let (store, _) = try makeStoreAndModel()
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(identifier: "Asia/Shanghai")!
+        let now = cal.date(from: DateComponents(year: 2026, month: 12, day: 15, hour: 12, minute: 0))!
+
+        let quietMissed = try store.addTask(title: "Morning standup", reminderAt: "2026-12-15T09:00")
+        let recentDue = try store.addTask(title: "Lunch break", reminderAt: "2026-12-15T11:58")
+        let yesterdayMissed = try store.addTask(title: "Yesterday call", reminderAt: "2026-12-14T15:00")
+
+        let scheduler = FakeNotificationScheduler()
+        let coordinator = NotificationCoordinator(scheduler: scheduler)
+        var triggeredIDs: [String] = []
+        coordinator.onReminderTriggered = { triggeredIDs.append($0.id) }
+
+        let settings = try store.settings()
+        await coordinator.reconcileNow(
+            tasks: try store.listTasks(),
+            groups: try store.listGroups(),
+            settings: settings,
+            localize: { $0 },
+            now: now,
+            calendar: cal
+        )
+
+        XCTAssertEqual(Set(coordinator.pendingReminderTaskIDs), [quietMissed.id, recentDue.id])
+        XCTAssertFalse(coordinator.pendingReminderTaskIDs.contains(yesterdayMissed.id))
+        XCTAssertEqual(triggeredIDs, [recentDue.id], "Same-day missed reminder >5m ago must land quietly without spamming auto-peek")
+        XCTAssertEqual(coordinator.peekingTaskID, recentDue.id)
+
+        // Acknowledging the quiet missed reminder keeps it dismissed on subsequent reconciles today
+        coordinator.acknowledgeReminder(taskID: quietMissed.id)
+        await coordinator.reconcileNow(
+            tasks: try store.listTasks(),
+            groups: try store.listGroups(),
+            settings: settings,
+            localize: { $0 },
+            now: now.addingTimeInterval(60),
+            calendar: cal
+        )
+        XCTAssertFalse(coordinator.pendingReminderTaskIDs.contains(quietMissed.id))
+    }
 }

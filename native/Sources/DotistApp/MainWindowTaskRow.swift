@@ -23,8 +23,9 @@ final class TaskRowCellView: NSTableCellView {
 
     private let metadataContainer = FlippedView()
     private let dueButton = DotistPlainButton()
-    private let repeatGlyph = OpticalSymbolView(name: "repeat", size: 10, color: DotistDesign.muted)
-    private let reminderGlyph = OpticalSymbolView(name: "bell.fill", size: 10, color: DotistDesign.muted)
+    private let overdueGlyph = OpticalSymbolView(name: "exclamationmark.circle.fill", size: 10.5, weight: .medium, color: DotistDesign.danger)
+    private let repeatGlyph = OpticalSymbolView(name: "repeat", size: 11, weight: .medium, color: DotistDesign.muted)
+    private let reminderGlyph = OpticalSymbolView(name: "bell.fill", size: 11, weight: .medium, color: DotistDesign.muted)
     private let dueLabel = OpticalTextView(title: "", size: 12, language: "en", color: DotistDesign.muted)
     private let groupLabel = OpticalTextView(title: "", size: 12, weight: .semibold, serif: true, language: "en", color: DotistDesign.faint)
     private let progressLabel = OpticalTextView(title: "", size: 12, language: "en", color: DotistDesign.faint)
@@ -75,10 +76,19 @@ final class TaskRowCellView: NSTableCellView {
         contentArea.addSubview(titleClipView)
 
         dueButton.title = ""
+        dueButton.feedbackStyle = .luminous
+        dueButton.feedbackOutset = CGSize(width: 7, height: 2)
+        dueButton.pressedCornerRadius = 12
+        dueButton.layer?.masksToBounds = false
+        metadataContainer.wantsLayer = true
+        metadataContainer.layer?.masksToBounds = false
+        overdueGlyph.isHidden = true
+        overdueGlyph.setAccessibilityIdentifier("task-overdue-glyph")
         repeatGlyph.isHidden = true
         repeatGlyph.setAccessibilityIdentifier("task-repeat-glyph")
         reminderGlyph.isHidden = true
         reminderGlyph.setAccessibilityIdentifier("task-reminder-glyph")
+        dueButton.addSubview(overdueGlyph)
         dueButton.addSubview(repeatGlyph)
         dueButton.addSubview(reminderGlyph)
         dueButton.addSubview(dueLabel)
@@ -140,7 +150,7 @@ final class TaskRowCellView: NSTableCellView {
 
     private func setupActionButton(_ btn: DotistPlainButton, symbol: String) {
         btn.title = ""
-        btn.pressedCornerRadius = 6
+        btn.pressedCornerRadius = 11
         btn.pressScale = DotistButtonFeedback.defaultPressScale
         btn.feedbackStyle = .luminous
         let sym = OpticalSymbolView(name: symbol, size: 11, color: DotistDesign.muted)
@@ -286,10 +296,14 @@ final class TaskRowCellView: NSTableCellView {
             let parsedRepeat = task.parsedRepeat
             if showDueText || parsedReminder != nil || parsedRepeat != nil {
                 dueButton.isHidden = false
-                let todayISO = Date().dotistDay
+                let now = Date()
+                let todayISO = now.dotistDay
+                let isOverdueDue = !task.completed && (task.dueDate.map { $0 < todayISO } ?? false)
+                let isExpiredReminder = !task.completed && (parsedReminder?.fireDate().map { $0 <= now } ?? false)
+                let isOverdue = isOverdueDue || isExpiredReminder
                 let isPendingReminder = !task.completed && model.notifications.pendingReminderTaskIDs.contains(task.id)
                 let metaColor: NSColor
-                if let due = task.dueDate, due < todayISO && !task.completed {
+                if isOverdue {
                     metaColor = DotistDesign.danger
                 } else if task.dueDate == todayISO || isPendingReminder {
                     metaColor = DotistDesign.accent
@@ -297,13 +311,24 @@ final class TaskRowCellView: NSTableCellView {
                     metaColor = DotistDesign.muted
                 }
 
+                overdueGlyph.isHidden = !isOverdue
+                overdueGlyph.tintColor = DotistDesign.danger
                 repeatGlyph.isHidden = parsedRepeat == nil
                 repeatGlyph.tintColor = metaColor
                 reminderGlyph.isHidden = parsedReminder == nil
                 reminderGlyph.tintColor = metaColor
 
                 let labelText: String
-                if showDueText, let due = task.dueDate {
+                if let parsedRepeat {
+                    let repeatText = model.repeatSummary(for: parsedRepeat)
+                    if showDueText, let due = task.dueDate {
+                        labelText = "\(repeatText) · \(model.dueLabel(due))"
+                    } else if let reminder = parsedReminder {
+                        labelText = "\(repeatText) · \(reminder.timeString)"
+                    } else {
+                        labelText = repeatText
+                    }
+                } else if showDueText, let due = task.dueDate {
                     labelText = model.dueLabel(due)
                 } else if let reminder = parsedReminder {
                     labelText = reminder.timeString
@@ -316,6 +341,11 @@ final class TaskRowCellView: NSTableCellView {
                 dueLabel.isHidden = labelText.isEmpty
 
                 var tooltipParts: [String] = []
+                if isOverdueDue {
+                    tooltipParts.append(model.text("已逾期"))
+                } else if isExpiredReminder {
+                    tooltipParts.append(model.text("提醒已过期"))
+                }
                 if let due = task.dueDate { tooltipParts.append(model.dueLabel(due)) }
                 if let parsedRepeat { tooltipParts.append(model.repeatSummary(for: parsedRepeat)) }
                 if let parsedReminder { tooltipParts.append(model.reminderLabel(parsedReminder.rawValue)) }
@@ -335,6 +365,7 @@ final class TaskRowCellView: NSTableCellView {
                 }
             } else {
                 dueButton.isHidden = true
+                overdueGlyph.isHidden = true
                 repeatGlyph.isHidden = true
                 reminderGlyph.isHidden = true
                 dueLabel.isHidden = true
@@ -513,7 +544,12 @@ final class TaskRowCellView: NSTableCellView {
         var mx: CGFloat = 0
         if !dueButton.isHidden {
             var dx: CGFloat = 0
+            if !overdueGlyph.isHidden {
+                overdueGlyph.frame = CGRect(x: dx, y: 0, width: 12, height: 20)
+                dx += 12
+            }
             if !repeatGlyph.isHidden {
+                if dx > 0 { dx += 2 }
                 repeatGlyph.frame = CGRect(x: dx, y: 0, width: 12, height: 20)
                 dx += 12
             }
@@ -677,6 +713,9 @@ final class GroupHeaderCellView: NSTableCellView {
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         addButton.title = ""
+        addButton.pressedCornerRadius = 11
+        addButton.pressScale = DotistButtonFeedback.defaultPressScale
+        addButton.feedbackStyle = .luminous
         let plus = OpticalSymbolView(name: "plus", size: 11, color: DotistDesign.faint)
         plus.autoresizingMask = [.width, .height]
         addButton.addSubview(plus)
@@ -1167,7 +1206,7 @@ extension MainPanelView {
             let config = TaskScheduleConfig(
                 reminderAt: task.reminderAt,
                 repeatRule: task.parsedRepeat,
-                allowsRepeat: task.parentId == nil,
+                allowsRepeat: true,
                 onScheduleChange: { [weak self] dueDate, reminderAt, repeatRule in
                     guard let self else { return }
                     let latest = self.model.tasks.first(where: { $0.id == task.id }) ?? task
@@ -1352,41 +1391,39 @@ extension MainPanelView {
         reminderItem.submenu = reminderMenu
         menu.addItem(reminderItem)
 
-        if task.parentId == nil {
-            let repeatItem = NSMenuItem(title: model.text("重复"), action: nil, keyEquivalent: "")
-            repeatItem.image = ContextMenuActionItem.menuSymbol("repeat")
-            let repeatMenu = NSMenu()
-            let currentRule = task.parsedRepeat
-            let presets: [(String, TaskRecurrence.Frequency)] = [
-                ("每天", .daily),
-                ("每个工作日", .weekdays),
-                ("每周", .weekly),
-                ("每月", .monthly),
-                ("每年", .yearly),
-            ]
-            for (key, freq) in presets {
-                let candidate = TaskRecurrence(frequency: freq)
-                let item = ContextMenuActionItem(title: model.text(key)) { [weak self] in
-                    self?.selection.keepFocus(on: task.id, scroll: true)
-                    self?.model.setRepeat(task, rule: candidate)
-                }
-                item.state = currentRule == candidate ? .on : .off
-                repeatMenu.addItem(item)
+        let repeatItem = NSMenuItem(title: model.text("重复"), action: nil, keyEquivalent: "")
+        repeatItem.image = ContextMenuActionItem.menuSymbol("repeat")
+        let repeatMenu = NSMenu()
+        let currentRule = task.parsedRepeat
+        let presets: [(String, TaskRecurrence.Frequency)] = [
+            ("每天", .daily),
+            ("每个工作日", .weekdays),
+            ("每周", .weekly),
+            ("每月", .monthly),
+            ("每年", .yearly),
+        ]
+        for (key, freq) in presets {
+            let candidate = TaskRecurrence(frequency: freq)
+            let item = ContextMenuActionItem(title: model.text(key)) { [weak self] in
+                self?.selection.keepFocus(on: task.id, scroll: true)
+                self?.model.setRepeat(task, rule: candidate)
             }
-            repeatMenu.addItem(ContextMenuActionItem(title: model.text("自定义…"), symbol: "slider.horizontal.3") { [weak self, weak view] in
-                guard let self, let view else { return }
-                self.openDuePopover(for: task, anchor: view)
-            })
-            if task.repeatRule != nil {
-                repeatMenu.addItem(.separator())
-                repeatMenu.addItem(ContextMenuActionItem(title: model.text("停止重复"), symbol: "xmark.circle") { [weak self] in
-                    self?.selection.keepFocus(on: task.id, scroll: true)
-                    self?.model.setRepeat(task, rule: nil)
-                })
-            }
-            repeatItem.submenu = repeatMenu
-            menu.addItem(repeatItem)
+            item.state = currentRule == candidate ? .on : .off
+            repeatMenu.addItem(item)
         }
+        repeatMenu.addItem(ContextMenuActionItem(title: model.text("自定义…"), symbol: "slider.horizontal.3") { [weak self, weak view] in
+            guard let self, let view else { return }
+            self.openDuePopover(for: task, anchor: view)
+        })
+        if task.repeatRule != nil {
+            repeatMenu.addItem(.separator())
+            repeatMenu.addItem(ContextMenuActionItem(title: model.text("停止重复"), symbol: "xmark.circle") { [weak self] in
+                self?.selection.keepFocus(on: task.id, scroll: true)
+                self?.model.setRepeat(task, rule: nil)
+            })
+        }
+        repeatItem.submenu = repeatMenu
+        menu.addItem(repeatItem)
 
         if !rowInfo.sub {
             let groupItem = NSMenuItem(title: model.text("分组"), action: nil, keyEquivalent: "")

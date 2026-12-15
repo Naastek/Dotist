@@ -216,7 +216,6 @@ public final class TaskStore: @unchecked Sendable {
                 var effectiveDueDate = value.dueDate
                 let encodedRepeat: String?
                 if let repeatRule = value.repeatRule {
-                    guard value.parentId == nil else { throw TaskStoreError("暂不支持为子任务设置重复") }
                     encodedRepeat = try repeatRule.encodedString()
                     if repeatRule.anchor == .schedule && effectiveDueDate == nil {
                         effectiveDueDate = todayForRepeat
@@ -263,7 +262,7 @@ public final class TaskStore: @unchecked Sendable {
             let completeChildren = status == .done && !old.completed
 
             var spawnPlan: (newRootID: String, nextDue: String, encodedRule: String, delta: Int, descendants: [DotistTask])? = nil
-            if completeChildren, old.parentId == nil, old.repeatNextId == nil,
+            if completeChildren, old.repeatNextId == nil,
                let rule = try TaskRecurrence.parse(old.repeatRule) {
                 let today = TaskRecurrence.civilDateString(for: now, calendar: calendar)
                 if let nextDue = rule.nextDueDate(currentDueDate: old.dueDate, completedOn: today, calendar: calendar) {
@@ -291,15 +290,15 @@ public final class TaskStore: @unchecked Sendable {
             }
 
             if let spawn = spawnPlan {
-                let nextPosition = try Int64.fetchOne(db, sql: "SELECT COALESCE(MAX(position),-1)+1 FROM tasks WHERE category=? AND parent_id IS NULL AND deleted_at IS NULL",
-                                                      arguments: [category]) ?? 0
+                let nextPosition = try Int64.fetchOne(db, sql: "SELECT COALESCE(MAX(position),-1)+1 FROM tasks WHERE category=? AND parent_id IS ? AND deleted_at IS NULL",
+                                                      arguments: [category, old.parentId]) ?? 0
                 let shiftedStart = old.startDate.flatMap { TaskRecurrence.shiftDate($0, byDays: spawn.delta) }
                 let shiftedReminder = old.reminderAt.flatMap { TaskRecurrence.shiftReminder($0, byDays: spawn.delta) }
                 try db.execute(sql: """
                     INSERT INTO tasks (id,title,category,completed,position,created_at,updated_at,revision,parent_id,due_date,start_date,status,reminder_at,repeat_rule)
-                    VALUES (?,?,?,0,?,?,?,1,NULL,?,?,'todo',?,?)
+                    VALUES (?,?,?,0,?,?,?,1,?,?,?,'todo',?,?)
                     """, arguments: [spawn.newRootID, title, category, nextPosition, nowStamp, nowStamp,
-                                     spawn.nextDue, shiftedStart, shiftedReminder, spawn.encodedRule])
+                                     old.parentId, spawn.nextDue, shiftedStart, shiftedReminder, spawn.encodedRule])
                 let spawnedRoot = try Self.task(db, spawn.newRootID)
                 try Self.record(db, spawnedRoot, kind: "create", base: nil)
 
@@ -313,9 +312,9 @@ public final class TaskStore: @unchecked Sendable {
                     let childReminder = child.reminderAt.flatMap { TaskRecurrence.shiftReminder($0, byDays: spawn.delta) }
                     try db.execute(sql: """
                         INSERT INTO tasks (id,title,category,completed,position,created_at,updated_at,revision,parent_id,due_date,start_date,status,reminder_at,repeat_rule)
-                        VALUES (?,?,?,0,?,?,?,1,?,?,?,'todo',?,NULL)
+                        VALUES (?,?,?,0,?,?,?,1,?,?,?,'todo',?,?)
                         """, arguments: [newChildID, child.title, category, child.position, nowStamp, nowStamp,
-                                         newParentID, childDue, childStart, childReminder])
+                                         newParentID, childDue, childStart, childReminder, child.repeatRule])
                     let clonedChild = try Self.task(db, newChildID)
                     try Self.record(db, clonedChild, kind: "create", base: nil)
                 }
@@ -377,7 +376,6 @@ public final class TaskStore: @unchecked Sendable {
             var nextDueDate = old.dueDate
             let encoded: String?
             if let rule {
-                guard old.parentId == nil else { throw TaskStoreError("暂不支持为子任务设置重复") }
                 encoded = try rule.encodedString()
                 if rule.anchor == .schedule && nextDueDate == nil {
                     nextDueDate = TaskRecurrence.civilDateString(for: now, calendar: calendar)
@@ -407,7 +405,6 @@ public final class TaskStore: @unchecked Sendable {
             var effectiveDueDate = dueDate
             let encodedRepeat: String?
             if let repeatRule {
-                guard old.parentId == nil else { throw TaskStoreError("暂不支持为子任务设置重复") }
                 encodedRepeat = try repeatRule.encodedString()
                 if repeatRule.anchor == .schedule && effectiveDueDate == nil {
                     effectiveDueDate = TaskRecurrence.civilDateString(for: now, calendar: calendar)
@@ -647,9 +644,6 @@ public final class TaskStore: @unchecked Sendable {
 
     private static func validateParent(_ hierarchy: TaskHierarchy, id: String, parent: DotistTask?) throws {
         if let parent {
-            if hierarchy.task(id)?.repeatRule != nil {
-                throw TaskStoreError("重复任务不能作为子任务")
-            }
             guard parent.id != id, !hierarchy.descendants(of: id).contains(where: { $0.id == parent.id }) else {
                 throw TaskStoreError("不能将任务移到自己或自己的后代下面")
             }

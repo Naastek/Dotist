@@ -10,15 +10,21 @@ struct BubbleContent {
     let title: String
     let group: String?
     let due: String?
+    let dueIsOverdue: Bool
+    let overdueCount: Int
+    let repeatSummary: String?
     let remaining: Int
     let isReminder: Bool
     let reminderTimeLabel: String?
     let extraPendingReminders: Int
+    private let overduePrefixLabel: String
+    private let overdueCountLabel: String?
     var subtitle: String { [group, due].compactMap { $0 }.joined(separator: " · ") }
 
     init(model: AppModel, groupID: String? = nil, fallbackTitle: String? = nil, state: TaskPanelState? = nil,
          now: Date = Date(), calendar: Calendar = .current) {
         let groupID = groupID ?? state?.groupID
+        let todayISO = TaskRecurrence.civilDateString(for: now, calendar: calendar)
         var open = model.topLevelTasks.filter { $0.parentId == nil && !$0.completed && (groupID == nil || $0.category == groupID) }
         var next = groupID == nil ? model.nextTask : model.ordered(open).first
         var filteredEmpty = false
@@ -39,6 +45,15 @@ struct BubbleContent {
         }
         task = next
         remaining = open.count
+        let overdueTotal = open.filter { !$0.completed && ($0.dueDate.map { $0 < todayISO } ?? false) }.count
+        overdueCount = overdueTotal
+        let nextIsOverdue = next.map { !$0.completed && ($0.dueDate.map { $0 < todayISO } ?? false) } ?? false
+        dueIsOverdue = nextIsOverdue
+        repeatSummary = next?.parsedRepeat.map { model.repeatSummary(for: $0) }
+        overduePrefixLabel = model.text("已逾期")
+        overdueCountLabel = (!nextIsOverdue && overdueTotal > 0)
+            ? model.text("有 {n} 件已逾期任务").replacingOccurrences(of: "{n}", with: "\(overdueTotal)")
+            : nil
         // A selected empty group must not borrow the global next task's title,
         // nor duplicate the group name already shown in the collapsed filter label.
         let emptyTitle = groupID != nil ? model.text("没有待办") : (Self.clean(fallbackTitle) ?? model.bubbleTitle)
@@ -53,6 +68,7 @@ struct BubbleContent {
     init(remindedTask: DotistTask, model: AppModel, groupID: String? = nil, state: TaskPanelState? = nil,
          extraPendingCount: Int = 0, now: Date = Date(), calendar: Calendar = .current) {
         let resolvedGroupID = groupID ?? state?.groupID
+        let todayISO = TaskRecurrence.civilDateString(for: now, calendar: calendar)
         var open = model.topLevelTasks.filter { $0.parentId == nil && !$0.completed && (resolvedGroupID == nil || $0.category == resolvedGroupID) }
         if let state, state.scope != "done", state.dateFilterActive || state.activeTag != nil {
             let range = state.customStart.map { TaskDateRange($0, state.customEnd ?? $0) }
@@ -63,6 +79,11 @@ struct BubbleContent {
         }
         task = remindedTask
         remaining = open.count
+        overdueCount = open.filter { !$0.completed && ($0.dueDate.map { $0 < todayISO } ?? false) }.count
+        dueIsOverdue = false
+        repeatSummary = remindedTask.parsedRepeat.map { model.repeatSummary(for: $0) }
+        overduePrefixLabel = model.text("已逾期")
+        overdueCountLabel = nil
         title = Self.clean(remindedTask.title) ?? model.text("未命名任务")
         group = model.group(for: remindedTask).flatMap { Self.clean($0.name) }
         let baseLabel: String
@@ -91,7 +112,18 @@ struct BubbleContent {
     func textWidth(language: String) -> CGFloat {
         let titleWidth = (title as NSString).size(withAttributes: [.font: DotistDesign.nativeFont(13, weight: .medium, language: language)]).width
         let groupWidth = ((group ?? "") as NSString).size(withAttributes: [.font: DotistDesign.nativeFont(12, weight: .semibold, serif: true, language: language)]).width
-        let detail = (group != nil && due != nil ? " · " : "") + (due ?? "")
+        var detailParts: [String] = []
+        if let due {
+            detailParts.append(dueIsOverdue ? "\(overduePrefixLabel) · \(due)" : due)
+        }
+        if !isReminder, let repeatSummary {
+            detailParts.append(repeatSummary)
+        }
+        if !isReminder, let overdueCountLabel {
+            detailParts.append(overdueCountLabel)
+        }
+        let joinedDetail = detailParts.joined(separator: " · ")
+        let detail = (group != nil && !joinedDetail.isEmpty ? " · " : "") + joinedDetail
         let detailWidth = (detail as NSString).size(withAttributes: [.font: DotistDesign.nativeFont(12, language: language)]).width
         return max(titleWidth, groupWidth + detailWidth)
     }
