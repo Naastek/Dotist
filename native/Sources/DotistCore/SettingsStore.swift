@@ -40,7 +40,12 @@ final class SettingsStore: @unchecked Sendable {
         autoInstallUpdates: false,
         skippedUpdateVersion: "",
         lastUpdateError: "",
-        mcpEnabled: false
+        mcpEnabled: false,
+        notificationsEnabled: false,
+        notificationSound: true,
+        notificationsAlwaysSystem: false,
+        dailyDigestEnabled: false,
+        dailyDigestTime: "09:00"
     )
 
     init(path: URL) throws {
@@ -117,6 +122,11 @@ final class SettingsStore: @unchecked Sendable {
         if let value = patch.skippedUpdateVersion { next.skippedUpdateVersion = value }
         if let value = patch.lastUpdateError { next.lastUpdateError = value }
         if let value = patch.mcpEnabled { next.mcpEnabled = value }
+        if let value = patch.notificationsEnabled { next.notificationsEnabled = value }
+        if let value = patch.notificationSound { next.notificationSound = value }
+        if let value = patch.notificationsAlwaysSystem { next.notificationsAlwaysSystem = value }
+        if let value = patch.dailyDigestEnabled { next.dailyDigestEnabled = value }
+        if let value = patch.dailyDigestTime { next.dailyDigestTime = value }
             if patch.autoInstallUpdates == true { next.autoCheckUpdates = true }
             if patch.autoCheckUpdates == false { next.autoInstallUpdates = false }
             next = try Self.normalized(next)
@@ -197,6 +207,9 @@ final class SettingsStore: @unchecked Sendable {
         next.filters = next.filters.filter { filterIDs.contains($0) && seen.insert($0).inserted }
         if next.filters.isEmpty { next.filters = filterIDs }
         if !next.autoCheckUpdates { next.autoInstallUpdates = false }
+        guard TaskReminder.validateTimeHHMM(next.dailyDigestTime) else {
+            throw TaskStoreError("提醒时间格式应为 HH:mm")
+        }
         return next
     }
 

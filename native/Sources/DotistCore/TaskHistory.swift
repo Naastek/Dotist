@@ -138,6 +138,9 @@ extension DotistTask {
             && position == other.position && parentId == other.parentId
             && dueDate == other.dueDate && startDate == other.startDate
             && hasSamePlan(as: other)
+            && reminderAt == other.reminderAt
+            && repeatRule == other.repeatRule
+            && repeatNextId == other.repeatNextId
             && createdAt == other.createdAt && deletedAt == other.deletedAt
     }
 
@@ -288,6 +291,9 @@ extension TaskStore {
                     let parentId = (beforeTask.parentId != agentTask.parentId && current.parentId == agentTask.parentId) ? beforeTask.parentId : current.parentId
                     let dueDate = (beforeTask.dueDate != agentTask.dueDate && current.dueDate == agentTask.dueDate) ? beforeTask.dueDate : current.dueDate
                     let startDate = (beforeTask.startDate != agentTask.startDate && current.startDate == agentTask.startDate) ? beforeTask.startDate : current.startDate
+                    let reminderAt = (beforeTask.reminderAt != agentTask.reminderAt && current.reminderAt == agentTask.reminderAt) ? beforeTask.reminderAt : current.reminderAt
+                    let repeatRule = (beforeTask.repeatRule != agentTask.repeatRule && current.repeatRule == agentTask.repeatRule) ? beforeTask.repeatRule : current.repeatRule
+                    let repeatNextId = (beforeTask.repeatNextId != agentTask.repeatNextId && current.repeatNextId == agentTask.repeatNextId) ? beforeTask.repeatNextId : current.repeatNextId
                     let deletedAt = (beforeTask.deletedAt != agentTask.deletedAt && current.deletedAt == agentTask.deletedAt) ? beforeTask.deletedAt : current.deletedAt
                     let updatedAt = revertCompletion ? beforeTask.updatedAt : (current.completed ? current.updatedAt : now)
                     var merged = DotistTask(
@@ -310,6 +316,9 @@ extension TaskStore {
                     } else {
                         merged = merged.withPlan(from: current)
                     }
+                    merged.reminderAt = reminderAt
+                    merged.repeatRule = repeatRule
+                    merged.repeatNextId = repeatNextId
                     if merged.hasSameHistoryContent(as: current) { continue }
                     if category != current.category {
                         categoryReverted.append((id: current.id, category: category))
@@ -322,16 +331,18 @@ extension TaskStore {
                 }
                 let revision = max(current?.revision ?? 0, nextState.revision) + 1
                 try db.execute(sql: """
-                    INSERT INTO tasks (id,title,category,completed,status,position,created_at,updated_at,deleted_at,revision,parent_id,due_date,start_date,planned_day,planned_week_start)
-                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET
+                    INSERT INTO tasks (id,title,category,completed,status,position,created_at,updated_at,deleted_at,revision,parent_id,due_date,start_date,planned_day,planned_week_start,reminder_at,repeat_rule,repeat_next_id)
+                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET
                     title=excluded.title,category=excluded.category,completed=excluded.completed,status=excluded.status,
                     position=excluded.position,created_at=excluded.created_at,updated_at=excluded.updated_at,
                     deleted_at=excluded.deleted_at,revision=excluded.revision,parent_id=excluded.parent_id,
                     due_date=excluded.due_date,start_date=excluded.start_date,
-                    planned_day=excluded.planned_day,planned_week_start=excluded.planned_week_start
+                    planned_day=excluded.planned_day,planned_week_start=excluded.planned_week_start,
+                    reminder_at=excluded.reminder_at,repeat_rule=excluded.repeat_rule,repeat_next_id=excluded.repeat_next_id
                     """, arguments: [nextState.id, nextState.title, nextState.category, nextState.completed, nextState.status.rawValue, nextState.position,
                                       nextState.createdAt, nextState.updatedAt, nextState.deletedAt, revision, nextState.parentId, nextState.dueDate,
-                                      nextState.startDate, nextState.plannedDay, nextState.plannedWeekStart])
+                                      nextState.startDate, nextState.plannedDay, nextState.plannedWeekStart,
+                                      nextState.reminderAt, nextState.repeatRule, nextState.repeatNextId])
                 let restored = try Self.task(db, nextState.id, deleted: true)
                 let kind = nextState.deletedAt != nil ? "delete" : current == nil ? "create" : current?.deletedAt != nil ? "restore" : "update"
                 try Self.record(db, restored, kind: kind, base: current?.revision)
@@ -452,6 +463,9 @@ extension TaskStore {
                     let parentId = source.parentId != target.parentId ? target.parentId : old.parentId
                     let dueDate = source.dueDate != target.dueDate ? target.dueDate : old.dueDate
                     let startDate = source.startDate != target.startDate ? target.startDate : old.startDate
+                    let reminderAt = source.reminderAt != target.reminderAt ? target.reminderAt : old.reminderAt
+                    let repeatRule = source.repeatRule != target.repeatRule ? target.repeatRule : old.repeatRule
+                    let repeatNextId = source.repeatNextId != target.repeatNextId ? target.repeatNextId : old.repeatNextId
                     let deletedAt = source.deletedAt != target.deletedAt ? target.deletedAt : old.deletedAt
                     let updatedAt: String
                     if completionChanged {
@@ -483,21 +497,26 @@ extension TaskStore {
                     } else {
                         merged = merged.withPlan(from: old)
                     }
+                    merged.reminderAt = reminderAt
+                    merged.repeatRule = repeatRule
+                    merged.repeatNextId = repeatNextId
                     state = merged
                 } else { state = target }
                 // Redo/undo is a new sync mutation; revisions never move back.
                 let revision = max(old?.revision ?? 0, state.revision) + 1
                 try db.execute(sql: """
-                    INSERT INTO tasks (id,title,category,completed,status,position,created_at,updated_at,deleted_at,revision,parent_id,due_date,start_date,planned_day,planned_week_start)
-                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET
+                    INSERT INTO tasks (id,title,category,completed,status,position,created_at,updated_at,deleted_at,revision,parent_id,due_date,start_date,planned_day,planned_week_start,reminder_at,repeat_rule,repeat_next_id)
+                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET
                     title=excluded.title,category=excluded.category,completed=excluded.completed,status=excluded.status,
                     position=excluded.position,created_at=excluded.created_at,updated_at=excluded.updated_at,
                     deleted_at=excluded.deleted_at,revision=excluded.revision,parent_id=excluded.parent_id,
                     due_date=excluded.due_date,start_date=excluded.start_date,
-                    planned_day=excluded.planned_day,planned_week_start=excluded.planned_week_start
+                    planned_day=excluded.planned_day,planned_week_start=excluded.planned_week_start,
+                    reminder_at=excluded.reminder_at,repeat_rule=excluded.repeat_rule,repeat_next_id=excluded.repeat_next_id
                     """, arguments: [state.id, state.title, state.category, state.completed, state.status.rawValue, state.position,
                                       state.createdAt, state.updatedAt, state.deletedAt, revision, state.parentId, state.dueDate,
-                                      state.startDate, state.plannedDay, state.plannedWeekStart])
+                                      state.startDate, state.plannedDay, state.plannedWeekStart,
+                                      state.reminderAt, state.repeatRule, state.repeatNextId])
                 let restored = try Self.task(db, state.id, deleted: true)
                 let kind = state.deletedAt != nil ? "delete" : old == nil ? "create" : old?.deletedAt != nil ? "restore" : "update"
                 try Self.record(db, restored, kind: kind, base: old?.revision)

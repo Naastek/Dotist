@@ -82,10 +82,10 @@ public final class TaskStore: @unchecked Sendable {
                 }
             }
         }
-        // Add nullable plan columns in place. Existing due/start dates carry no plan intent.
+        // Add nullable plan, reminder, and recurrence columns in place. Existing due/start dates carry no plan intent.
         try database.write { db in
             let columns = try db.columns(in: "tasks").map(\.name)
-            for column in ["planned_day", "planned_week_start"] where !columns.contains(column) {
+            for column in ["planned_day", "planned_week_start", "reminder_at", "repeat_rule", "repeat_next_id"] where !columns.contains(column) {
                 try db.execute(sql: "ALTER TABLE tasks ADD COLUMN \(column) TEXT")
             }
             // Add the system Inbox by identity; existing groups and task history stay intact.
@@ -182,28 +182,48 @@ public final class TaskStore: @unchecked Sendable {
         public let parentId: String?
         public let dueDate: String?
         public let plan: TaskPlanScope?
+        public let reminderAt: String?
+        public let repeatRule: TaskRecurrence?
         public init(title: String, category: String = DotistGroup.inboxID, parentId: String? = nil,
-                    dueDate: String? = nil, plan: TaskPlanScope? = nil) {
+                    dueDate: String? = nil, plan: TaskPlanScope? = nil,
+                    reminderAt: String? = nil, repeatRule: TaskRecurrence? = nil) {
             self.title = title
             self.category = category
             self.parentId = parentId
             self.dueDate = dueDate
             self.plan = plan
+            self.reminderAt = reminderAt
+            self.repeatRule = repeatRule
         }
     }
 
     @discardableResult public func addTask(title: String, category: String = DotistGroup.inboxID, parentId: String? = nil,
-                                           dueDate: String? = nil, plan: TaskPlanScope? = nil) throws -> DotistTask {
-        try addTasks([NewTask(title: title, category: category, parentId: parentId, dueDate: dueDate, plan: plan)])[0]
+                                           dueDate: String? = nil, plan: TaskPlanScope? = nil,
+                                           reminderAt: String? = nil, repeatRule: TaskRecurrence? = nil) throws -> DotistTask {
+        try addTasks([NewTask(title: title, category: category, parentId: parentId, dueDate: dueDate, plan: plan,
+                              reminderAt: reminderAt, repeatRule: repeatRule)])[0]
     }
 
     /// A batch is one transaction: an invalid title, parent or date leaves no partial tasks.
     public func addTasks(_ values: [NewTask]) throws -> [DotistTask] {
         try write { db in
             let planningCalendar = values.contains { $0.plan != nil } ? TaskFiltering([]) : nil
+            let todayForRepeat = TaskRecurrence.civilDateString(for: Date(), calendar: .current)
             return try values.map { value in
                 let title = try Self.validated(value.title, limit: 500, empty: "任务内容不能为空", long: "任务内容不能超过 500 个字")
                 try Self.validateDate(value.dueDate)
+                try Self.validateReminder(value.reminderAt)
+                var effectiveDueDate = value.dueDate
+                let encodedRepeat: String?
+                if let repeatRule = value.repeatRule {
+                    guard value.parentId == nil else { throw TaskStoreError("暂不支持为子任务设置重复") }
+                    encodedRepeat = try repeatRule.encodedString()
+                    if repeatRule.anchor == .schedule && effectiveDueDate == nil {
+                        effectiveDueDate = todayForRepeat
+                    }
+                } else {
+                    encodedRepeat = nil
+                }
                 let group = try Self.resolveGroup(db, value.category)
                 let parent = try value.parentId.map { try Self.task(db, $0) }
                 if let parent, TaskHierarchy(try Self.tasks(db)).depth(of: parent.id) >= DotistTask.maxDepth {
@@ -216,10 +236,10 @@ public final class TaskStore: @unchecked Sendable {
                 let now = Self.timestamp()
                 let planDates = planningCalendar?.planDates(for: value.plan)
                 try db.execute(sql: """
-                    INSERT INTO tasks (id,title,category,completed,position,created_at,updated_at,revision,parent_id,due_date,status,planned_day,planned_week_start)
-                    VALUES (?,?,?,0,?,?,?,1,?,?,'todo',?,?)
-                    """, arguments: [id, title, category, position, now, now, value.parentId, value.dueDate,
-                                     planDates?.day, planDates?.weekStart])
+                    INSERT INTO tasks (id,title,category,completed,position,created_at,updated_at,revision,parent_id,due_date,status,planned_day,planned_week_start,reminder_at,repeat_rule)
+                    VALUES (?,?,?,0,?,?,?,1,?,?,'todo',?,?,?,?)
+                    """, arguments: [id, title, category, position, now, now, value.parentId, effectiveDueDate,
+                                     planDates?.day, planDates?.weekStart, value.reminderAt, encodedRepeat])
                 let task = try Self.task(db, id)
                 try Self.record(db, task, kind: "create", base: nil)
                 return task
@@ -227,7 +247,9 @@ public final class TaskStore: @unchecked Sendable {
         }
     }
 
-    @discardableResult public func patchTask(id: String, title: String? = nil, category: String? = nil, completed: Bool? = nil, status: TaskStatus? = nil) throws -> DotistTask {
+    @discardableResult public func patchTask(id: String, title: String? = nil, category: String? = nil,
+                                             completed: Bool? = nil, status: TaskStatus? = nil,
+                                             now: Date = Date(), calendar: Calendar = .current) throws -> DotistTask {
         if let completed, let status, completed != (status == .done) { throw TaskStoreError("完成标记与状态不一致") }
         return try write { db in
             let old = try Self.task(db, id)
@@ -237,22 +259,75 @@ public final class TaskStore: @unchecked Sendable {
             let status = status ?? completed.map { $0 ? .done : .todo } ?? old.status
             guard title != old.title || category != old.category || status != old.status else { return old }
             let position = old.category == category ? old.position : try Int64.fetchOne(db, sql: "SELECT COALESCE(MAX(position),-1)+1 FROM tasks WHERE category=? AND parent_id IS NULL AND deleted_at IS NULL", arguments: [category]) ?? 0
-            let now = Self.timestamp()
-            try db.execute(sql: "UPDATE tasks SET title=?,category=?,status=?,completed=?,position=?,updated_at=?,revision=revision+1 WHERE id=?",
-                           arguments: [title, category, status.rawValue, status == .done, position, now, id])
+            let nowStamp = Self.timestamp()
+            let completeChildren = status == .done && !old.completed
+
+            var spawnPlan: (newRootID: String, nextDue: String, encodedRule: String, delta: Int, descendants: [DotistTask])? = nil
+            if completeChildren, old.parentId == nil, old.repeatNextId == nil,
+               let rule = try TaskRecurrence.parse(old.repeatRule) {
+                let today = TaskRecurrence.civilDateString(for: now, calendar: calendar)
+                if let nextDue = rule.nextDueDate(currentDueDate: old.dueDate, completedOn: today, calendar: calendar) {
+                    let delta = old.dueDate.flatMap { TaskRecurrence.dayDelta(from: $0, to: nextDue) } ?? 0
+                    let encodedRule = try rule.encodedString()
+                    let descendants = TaskHierarchy(try Self.tasks(db)).descendants(of: id)
+                    spawnPlan = (UUID().uuidString.lowercased(), nextDue, encodedRule, delta, descendants)
+                }
+            }
+
+            let repeatNextId = spawnPlan?.newRootID ?? old.repeatNextId
+            try db.execute(sql: "UPDATE tasks SET title=?,category=?,status=?,completed=?,position=?,updated_at=?,repeat_next_id=?,revision=revision+1 WHERE id=?",
+                           arguments: [title, category, status.rawValue, status == .done, position, nowStamp, repeatNextId, id])
             let updated = try Self.task(db, id)
             try Self.record(db, updated, kind: "update", base: old.revision)
-            let completeChildren = status == .done && !old.completed
+
             if completeChildren || category != old.category {
                 for child in TaskHierarchy(try Self.tasks(db)).descendants(of: id) {
                     // The Today view uses updatedAt as completion history; keep unchanged completed children intact.
                     if child.completed && category == old.category { continue }
                     try db.execute(sql: "UPDATE tasks SET category=?,status=?,completed=?,updated_at=?,revision=revision+1 WHERE id=?",
-                                   arguments: [category, completeChildren ? "done" : child.status.rawValue, child.completed || completeChildren, now, child.id])
+                                   arguments: [category, completeChildren ? "done" : child.status.rawValue, child.completed || completeChildren, nowStamp, child.id])
                     try Self.record(db, Self.task(db, child.id), kind: "update", base: child.revision)
                 }
             }
+
+            if let spawn = spawnPlan {
+                let nextPosition = try Int64.fetchOne(db, sql: "SELECT COALESCE(MAX(position),-1)+1 FROM tasks WHERE category=? AND parent_id IS NULL AND deleted_at IS NULL",
+                                                      arguments: [category]) ?? 0
+                let shiftedStart = old.startDate.flatMap { TaskRecurrence.shiftDate($0, byDays: spawn.delta) }
+                let shiftedReminder = old.reminderAt.flatMap { TaskRecurrence.shiftReminder($0, byDays: spawn.delta) }
+                try db.execute(sql: """
+                    INSERT INTO tasks (id,title,category,completed,position,created_at,updated_at,revision,parent_id,due_date,start_date,status,reminder_at,repeat_rule)
+                    VALUES (?,?,?,0,?,?,?,1,NULL,?,?,'todo',?,?)
+                    """, arguments: [spawn.newRootID, title, category, nextPosition, nowStamp, nowStamp,
+                                     spawn.nextDue, shiftedStart, shiftedReminder, spawn.encodedRule])
+                let spawnedRoot = try Self.task(db, spawn.newRootID)
+                try Self.record(db, spawnedRoot, kind: "create", base: nil)
+
+                var idMap: [String: String] = [old.id: spawn.newRootID]
+                for child in spawn.descendants {
+                    guard let newParentID = child.parentId.flatMap({ idMap[$0] }) else { continue }
+                    let newChildID = UUID().uuidString.lowercased()
+                    idMap[child.id] = newChildID
+                    let childDue = child.dueDate.flatMap { TaskRecurrence.shiftDate($0, byDays: spawn.delta) }
+                    let childStart = child.startDate.flatMap { TaskRecurrence.shiftDate($0, byDays: spawn.delta) }
+                    let childReminder = child.reminderAt.flatMap { TaskRecurrence.shiftReminder($0, byDays: spawn.delta) }
+                    try db.execute(sql: """
+                        INSERT INTO tasks (id,title,category,completed,position,created_at,updated_at,revision,parent_id,due_date,start_date,status,reminder_at,repeat_rule)
+                        VALUES (?,?,?,0,?,?,?,1,?,?,?,'todo',?,NULL)
+                        """, arguments: [newChildID, child.title, category, child.position, nowStamp, nowStamp,
+                                         newParentID, childDue, childStart, childReminder])
+                    let clonedChild = try Self.task(db, newChildID)
+                    try Self.record(db, clonedChild, kind: "create", base: nil)
+                }
+            }
             return updated
+        }
+    }
+
+    public func spawnedNextTask(for task: DotistTask) throws -> DotistTask? {
+        guard let nextID = task.repeatNextId else { return nil }
+        return try read { db in
+            try DotistTask.fetchOne(db, sql: "SELECT * FROM tasks WHERE id=? AND deleted_at IS NULL", arguments: [nextID])
         }
     }
 
@@ -279,6 +354,87 @@ public final class TaskStore: @unchecked Sendable {
     }
     @discardableResult public func setDateRange(_ id: String, start: String?, due: String?) throws -> DotistTask {
         try write { try Self.dates($0, Self.task($0, id), start: start, due: due) }
+    }
+
+    @discardableResult public func setReminder(_ id: String, at reminderAt: String?) throws -> DotistTask {
+        try Self.validateReminder(reminderAt)
+        return try write { db in
+            let old = try Self.task(db, id)
+            guard reminderAt != old.reminderAt else { return old }
+            let updatedAt = old.completed ? old.updatedAt : Self.timestamp()
+            try db.execute(sql: "UPDATE tasks SET reminder_at=?,updated_at=?,revision=revision+1 WHERE id=?",
+                           arguments: [reminderAt, updatedAt, id])
+            let updated = try Self.task(db, id)
+            try Self.record(db, updated, kind: "update", base: old.revision)
+            return updated
+        }
+    }
+
+    @discardableResult public func setRepeat(_ id: String, rule: TaskRecurrence?,
+                                             now: Date = Date(), calendar: Calendar = .current) throws -> DotistTask {
+        try write { db in
+            let old = try Self.task(db, id)
+            var nextDueDate = old.dueDate
+            let encoded: String?
+            if let rule {
+                guard old.parentId == nil else { throw TaskStoreError("暂不支持为子任务设置重复") }
+                encoded = try rule.encodedString()
+                if rule.anchor == .schedule && nextDueDate == nil {
+                    nextDueDate = TaskRecurrence.civilDateString(for: now, calendar: calendar)
+                }
+            } else {
+                encoded = nil
+            }
+            if let start = old.startDate, let due = nextDueDate, start > due {
+                throw TaskStoreError("开始日不能晚于到期日")
+            }
+            guard encoded != old.repeatRule || nextDueDate != old.dueDate else { return old }
+            let updatedAt = old.completed ? old.updatedAt : Self.timestamp()
+            try db.execute(sql: "UPDATE tasks SET repeat_rule=?,due_date=?,updated_at=?,revision=revision+1 WHERE id=?",
+                           arguments: [encoded, nextDueDate, updatedAt, id])
+            let updated = try Self.task(db, id)
+            try Self.record(db, updated, kind: "update", base: old.revision)
+            return updated
+        }
+    }
+
+    @discardableResult public func setSchedule(_ id: String, dueDate: String?, reminderAt: String?, repeatRule: TaskRecurrence?,
+                                               now: Date = Date(), calendar: Calendar = .current) throws -> DotistTask {
+        try Self.validateDate(dueDate)
+        try Self.validateReminder(reminderAt)
+        return try write { db in
+            let old = try Self.task(db, id)
+            var effectiveDueDate = dueDate
+            let encodedRepeat: String?
+            if let repeatRule {
+                guard old.parentId == nil else { throw TaskStoreError("暂不支持为子任务设置重复") }
+                encodedRepeat = try repeatRule.encodedString()
+                if repeatRule.anchor == .schedule && effectiveDueDate == nil {
+                    effectiveDueDate = TaskRecurrence.civilDateString(for: now, calendar: calendar)
+                }
+            } else {
+                encodedRepeat = nil
+            }
+            if let start = old.startDate, let due = effectiveDueDate, start > due {
+                throw TaskStoreError("开始日不能晚于到期日")
+            }
+            guard effectiveDueDate != old.dueDate || reminderAt != old.reminderAt || encodedRepeat != old.repeatRule else {
+                return old
+            }
+            let updatedAt = old.completed ? old.updatedAt : Self.timestamp()
+            try db.execute(sql: "UPDATE tasks SET due_date=?,reminder_at=?,repeat_rule=?,updated_at=?,revision=revision+1 WHERE id=?",
+                           arguments: [effectiveDueDate, reminderAt, encodedRepeat, updatedAt, id])
+            let updated = try Self.task(db, id)
+            try Self.record(db, updated, kind: "update", base: old.revision)
+            return updated
+        }
+    }
+
+    @discardableResult public func snoozeReminder(_ id: String, minutes: Int,
+                                                  now: Date = Date(), calendar: Calendar = .current) throws -> DotistTask {
+        guard minutes > 0 else { throw TaskStoreError("推迟时间需大于 0 分钟") }
+        let snoozed = TaskReminder.snoozed(minutes: minutes, from: now, calendar: calendar)
+        return try setReminder(id, at: snoozed.rawValue)
     }
 
     public func deleteTask(_ id: String) throws {
@@ -491,6 +647,9 @@ public final class TaskStore: @unchecked Sendable {
 
     private static func validateParent(_ hierarchy: TaskHierarchy, id: String, parent: DotistTask?) throws {
         if let parent {
+            if hierarchy.task(id)?.repeatRule != nil {
+                throw TaskStoreError("重复任务不能作为子任务")
+            }
             guard parent.id != id, !hierarchy.descendants(of: id).contains(where: { $0.id == parent.id }) else {
                 throw TaskStoreError("不能将任务移到自己或自己的后代下面")
             }
@@ -644,6 +803,10 @@ public final class TaskStore: @unchecked Sendable {
         formatter.isLenient = false
         guard let date = formatter.date(from: value), formatter.string(from: date) == value else { throw TaskStoreError("日期格式应为 YYYY-MM-DD") }
     }
+    private static func validateReminder(_ value: String?) throws {
+        guard let value else { return }
+        guard TaskReminder(rawValue: value) != nil else { throw TaskStoreError("提醒时间格式应为 YYYY-MM-DDTHH:mm") }
+    }
     private static func dates(_ db: Database, _ old: DotistTask, start: String?, due: String?) throws -> DotistTask {
         try validateDate(start); try validateDate(due)
         if let start, let due, start > due { throw TaskStoreError("开始日不能晚于到期日") }
@@ -672,7 +835,8 @@ extension DotistTask: FetchableRecord {
         self.init(id: row["id"], title: row["title"], category: row["category"], completed: row["completed"], status: status,
                   position: row["position"], createdAt: row["created_at"], updatedAt: row["updated_at"], deletedAt: row["deleted_at"],
                   revision: row["revision"], parentId: row["parent_id"], dueDate: row["due_date"], startDate: row["start_date"],
-                  plannedDay: row["planned_day"], plannedWeekStart: row["planned_week_start"])
+                  plannedDay: row["planned_day"], plannedWeekStart: row["planned_week_start"],
+                  reminderAt: row["reminder_at"], repeatRule: row["repeat_rule"], repeatNextId: row["repeat_next_id"])
     }
 }
 extension DotistGroup: FetchableRecord {

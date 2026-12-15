@@ -19,6 +19,7 @@ public struct TaskHierarchy: Sendable {
     }
 
     public func children(of id: String) -> [DotistTask] { byParent[id] ?? [] }
+    func task(_ id: String) -> DotistTask? { byID[id] }
 
     public func ancestors(of id: String) -> [DotistTask] {
         var result: [DotistTask] = []

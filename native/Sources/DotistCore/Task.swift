@@ -22,6 +22,17 @@ public struct DotistTask: Codable, Identifiable, Equatable, Sendable {
     public let startDate: String?
     public internal(set) var plannedDay: String? = nil
     public internal(set) var plannedWeekStart: String? = nil
+    public internal(set) var reminderAt: String? = nil
+    public internal(set) var repeatRule: String? = nil
+    public internal(set) var repeatNextId: String? = nil
+
+    public var parsedReminder: TaskReminder? {
+        reminderAt.flatMap(TaskReminder.init(rawValue:))
+    }
+
+    public var parsedRepeat: TaskRecurrence? {
+        try? TaskRecurrence.parse(repeatRule)
+    }
 
     public func withTitle(_ title: String) -> DotistTask {
         var copy = DotistTask(
@@ -41,6 +52,9 @@ public struct DotistTask: Codable, Identifiable, Equatable, Sendable {
         )
         copy.plannedDay = plannedDay
         copy.plannedWeekStart = plannedWeekStart
+        copy.reminderAt = reminderAt
+        copy.repeatRule = repeatRule
+        copy.repeatNextId = repeatNextId
         return copy
     }
 }
@@ -206,6 +220,11 @@ public struct DotistSettings: Codable, Equatable, Sendable {
     public var skippedUpdateVersion: String
     public var lastUpdateError: String
     public var mcpEnabled: Bool
+    public var notificationsEnabled: Bool = false
+    public var notificationSound: Bool = true
+    public var notificationsAlwaysSystem: Bool = false
+    public var dailyDigestEnabled: Bool = false
+    public var dailyDigestTime: String = "09:00"
 }
 
 // Keep the memberwise initializer used by SettingsStore while decoding newly
@@ -221,6 +240,7 @@ extension DotistSettings {
         case trayFilter, trayGroup, groupColors, tagOrder, allColor, accentColor, filters, defaultFilter
         case autoCollapse, autoCollapseSecs, autoCheckUpdates, autoInstallUpdates
         case skippedUpdateVersion, lastUpdateError, mcpEnabled
+        case notificationsEnabled, notificationSound, notificationsAlwaysSystem, dailyDigestEnabled, dailyDigestTime
     }
 
     public init(from decoder: Decoder) throws {
@@ -271,6 +291,11 @@ extension DotistSettings {
         skippedUpdateVersion = try values.decode(String.self, forKey: .skippedUpdateVersion)
         lastUpdateError = try values.decode(String.self, forKey: .lastUpdateError)
         mcpEnabled = try values.decode(Bool.self, forKey: .mcpEnabled)
+        notificationsEnabled = try values.decodeIfPresent(Bool.self, forKey: .notificationsEnabled) ?? false
+        notificationSound = try values.decodeIfPresent(Bool.self, forKey: .notificationSound) ?? true
+        notificationsAlwaysSystem = try values.decodeIfPresent(Bool.self, forKey: .notificationsAlwaysSystem) ?? false
+        dailyDigestEnabled = try values.decodeIfPresent(Bool.self, forKey: .dailyDigestEnabled) ?? false
+        dailyDigestTime = try values.decodeIfPresent(String.self, forKey: .dailyDigestTime) ?? "09:00"
     }
 }
 
@@ -337,5 +362,10 @@ public struct DotistSettingsPatch: Encodable, Sendable {
     public var skippedUpdateVersion: String?
     public var lastUpdateError: String?
     public var mcpEnabled: Bool?
+    public var notificationsEnabled: Bool?
+    public var notificationSound: Bool?
+    public var notificationsAlwaysSystem: Bool?
+    public var dailyDigestEnabled: Bool?
+    public var dailyDigestTime: String?
     public init() {}
 }
