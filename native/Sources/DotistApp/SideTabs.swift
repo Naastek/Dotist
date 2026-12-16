@@ -8,6 +8,11 @@ import QuartzCore
 private final class SideTabPanel: NSPanel {
     @objc(_hasActiveAppearance)
     func dotistHasActiveGlassAppearance() -> Bool { true }
+
+    /// Preserve full transparent optical shadow padding even when the main panel sits flush against screen edges.
+    override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect {
+        frameRect
+    }
 }
 
 /// Script detection and vertical sizing for full group names displayed in the collapsed glass rail.
@@ -137,6 +142,9 @@ enum SideTabGeometry {
     static let expansionDuration = 0.28
     static let collapseDelay = 0.14
     static let shadowInset: CGFloat = 0
+    /// Transparent window margin around the floating glass capsule so macOS 26/27 NSGlassEffectView's
+    /// native ambient shadow & refraction aura never clips into a rectangular box at the window edges.
+    static let windowShadowPadding: CGFloat = 24
     static var stride: CGFloat { height + spacing }
 
     static let modeHysteresis: CGFloat = 80
@@ -822,10 +830,6 @@ final class SideTabsCanvasView: FlippedView {
 
     private let railGlassView = NSGlassEffectView()
     private let railFallbackLayer = CAShapeLayer()
-    private let railOuterBevelGradient = CAGradientLayer()
-    private let railOuterBevelMask = CAShapeLayer()
-    private let railInnerSpecularGradient = CAGradientLayer()
-    private let railInnerSpecularMask = CAShapeLayer()
     private let railContentHost = FlippedView()
     private let trackLayer = CALayer()
     private let selectionSliderLayer = CAGradientLayer()
@@ -848,28 +852,10 @@ final class SideTabsCanvasView: FlippedView {
         if #available(macOS 27.0, *) {
             let selector = NSSelectorFromString("setEffectIsInteractive:")
             if railGlassView.responds(to: selector) {
-                railGlassView.setValue(true, forKey: "effectIsInteractive")
+                railGlassView.setValue(false, forKey: "effectIsInteractive")
             }
         }
         addSubview(railGlassView)
-
-        railOuterBevelMask.fillColor = NSColor.clear.cgColor
-        railOuterBevelMask.strokeColor = NSColor.white.cgColor
-        railOuterBevelMask.lineWidth = 0.6
-        railOuterBevelGradient.startPoint = CGPoint(x: 0.5, y: 0.0)
-        railOuterBevelGradient.endPoint = CGPoint(x: 0.5, y: 1.0)
-        railOuterBevelGradient.mask = railOuterBevelMask
-        railOuterBevelGradient.isHidden = true
-        layer?.addSublayer(railOuterBevelGradient)
-
-        railInnerSpecularMask.fillColor = NSColor.clear.cgColor
-        railInnerSpecularMask.strokeColor = NSColor.white.cgColor
-        railInnerSpecularMask.lineWidth = 0.75
-        railInnerSpecularGradient.startPoint = CGPoint(x: 0.25, y: 0.0)
-        railInnerSpecularGradient.endPoint = CGPoint(x: 0.75, y: 1.0)
-        railInnerSpecularGradient.mask = railInnerSpecularMask
-        railInnerSpecularGradient.isHidden = true
-        layer?.addSublayer(railInnerSpecularGradient)
 
         railContentHost.wantsLayer = true
         railContentHost.layer?.masksToBounds = false
@@ -983,9 +969,6 @@ final class SideTabsCanvasView: FlippedView {
         var sliderInnerSpecularCG = NSColor.clear.cgColor
         var sliderShadowOpacity: Float = 0
 
-        var outerBevelColors: [CGColor] = []
-        var innerSpecColors: [CGColor] = []
-
         resolvedAppearance.performAsCurrentDrawingAppearance {
             if useLiveGlass {
                 // Continuous HDR/SDR crystal-gloss tinting matching FloatingSurfaceView & TransientGlassView.
@@ -996,32 +979,7 @@ final class SideTabsCanvasView: FlippedView {
                 }
                 trackFillCG = (isDark
                     ? NSColor.black.withAlphaComponent(profile.isHDRCapable ? 0.14 : 0.18)
-                    : NSColor(srgbRed: 0.08, green: 0.11, blue: 0.16, alpha: 0.026 + 0.016 * sdrBlend)).cgColor
-                if isDark {
-                    let ipsBoost: CGFloat = profile.isHDRCapable ? 0 : 0.06
-                    outerBevelColors = [
-                        NSColor.white.withAlphaComponent(0.20 + 0.10 * sdrBlend + ipsBoost).cgColor,
-                        NSColor.white.withAlphaComponent(0.06 + 0.04 * sdrBlend).cgColor,
-                        NSColor.black.withAlphaComponent(0.28).cgColor
-                    ]
-                    innerSpecColors = [
-                        NSColor.white.withAlphaComponent(0.22 + 0.08 * sdrBlend + ipsBoost).cgColor,
-                        NSColor.white.withAlphaComponent(0.03).cgColor,
-                        NSColor.white.withAlphaComponent(0.11 + 0.05 * sdrBlend).cgColor
-                    ]
-                } else {
-                    let slate = NSColor(srgbRed: 0.07, green: 0.105, blue: 0.165, alpha: 1)
-                    outerBevelColors = [
-                        slate.withAlphaComponent(0.035 + 0.055 * sdrBlend).cgColor,
-                        slate.withAlphaComponent(0.045 + 0.060 * sdrBlend).cgColor,
-                        slate.withAlphaComponent(0.060 + 0.075 * sdrBlend).cgColor
-                    ]
-                    innerSpecColors = [
-                        NSColor.white.withAlphaComponent(0.56 + 0.28 * sdrBlend).cgColor,
-                        NSColor.white.withAlphaComponent(0.12 + 0.08 * sdrBlend).cgColor,
-                        NSColor.white.withAlphaComponent(0.28 + 0.18 * sdrBlend).cgColor
-                    ]
-                }
+                    : NSColor(srgbRed: 0.08, green: 0.11, blue: 0.16, alpha: 0.024 + 0.014 * sdrBlend)).cgColor
             } else {
                 let base = DotistDesign.paper
                 let tinted = selectedColor == .none ? base : DotistTheme.mix(base, with: DotistTheme.swatch(selectedColor), by: isDark ? 0.14 : 0.08)
@@ -1073,35 +1031,9 @@ final class SideTabsCanvasView: FlippedView {
                 if trackLayer.frame != railContentHost.bounds { trackLayer.frame = railContentHost.bounds }
                 if abs(trackLayer.cornerRadius - outerR) > 0.01 { trackLayer.cornerRadius = outerR }
                 trackLayer.backgroundColor = trackFillCG
-
-                let showCrystalBevel = railOpacity > 0 && !outerBevelColors.isEmpty
-                if railOuterBevelGradient.isHidden != !showCrystalBevel { railOuterBevelGradient.isHidden = !showCrystalBevel }
-                if railInnerSpecularGradient.isHidden != !showCrystalBevel { railInnerSpecularGradient.isHidden = !showCrystalBevel }
-                if showCrystalBevel {
-                    let localRect = CGRect(origin: .zero, size: railRect.size)
-                    railOuterBevelGradient.frame = railRect
-                    railOuterBevelMask.frame = localRect
-                    railOuterBevelMask.path = DotistContinuousPath.roundedRect(
-                        in: localRect.insetBy(dx: 0.3, dy: 0.3),
-                        cornerRadius: max(1, outerR - 0.3)
-                    )
-                    railOuterBevelGradient.colors = outerBevelColors
-                    railOuterBevelGradient.opacity = railOpacity
-
-                    railInnerSpecularGradient.frame = railRect
-                    railInnerSpecularMask.frame = localRect
-                    railInnerSpecularMask.path = DotistContinuousPath.roundedRect(
-                        in: localRect.insetBy(dx: 0.95, dy: 0.95),
-                        cornerRadius: max(1, outerR - 0.95)
-                    )
-                    railInnerSpecularGradient.colors = innerSpecColors
-                    railInnerSpecularGradient.opacity = railOpacity
-                }
             } else {
                 if railContentHost.frame != railRect { railContentHost.frame = railRect }
                 if !trackLayer.isHidden { trackLayer.isHidden = true }
-                if !railOuterBevelGradient.isHidden { railOuterBevelGradient.isHidden = true }
-                if !railInnerSpecularGradient.isHidden { railInnerSpecularGradient.isHidden = true }
             }
 
             let hideFallback = useLiveGlass || railOpacity <= 0
@@ -1873,10 +1805,12 @@ final class SideTabsController: NSObject {
             collapsedHeights: maxCollapsedHeights
         )
         let entranceSlideDX: CGFloat = inward ? 0 : 6
+        let shadowPad = SideTabGeometry.windowShadowPadding
         let bounds = maxRestingSnapshot.window
             .union(expandedSnapshot.window)
             .union(expandedSnapshot.window.offsetBy(dx: entranceSlideDX, dy: 0))
             .union(maxRestingSnapshot.window.offsetBy(dx: entranceSlideDX, dy: 0))
+            .insetBy(dx: -shadowPad, dy: -shadowPad)
         renderedRailFrame = sample.window
         let frameSizeChanged = window.frame.size != bounds.size
         if window.frame != bounds {

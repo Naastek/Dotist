@@ -776,11 +776,12 @@ final class MainPanelView: FlippedView {
         }
         contentTransitionView.frame = listHostView.bounds
         syncEmptyStateFrame()
+        taskScrollView.layoutSubtreeIfNeeded()
         if let col = taskTableView.tableColumns.first {
-            let colW = max(100, w)
+            let contentW = taskScrollView.contentSize.width
+            let colW = max(100, contentW > 0 ? contentW : w)
             if abs(col.width - colW) > 0.5 { col.width = colW }
         }
-        taskScrollView.layoutSubtreeIfNeeded()
         taskTableView.layoutSubtreeIfNeeded()
         listViewport = convert(listHostView.bounds, from: listHostView)
 

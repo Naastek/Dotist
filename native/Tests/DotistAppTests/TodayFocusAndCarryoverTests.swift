@@ -219,5 +219,17 @@ final class TodayFocusAndCarryoverTests: XCTestCase {
         controller.synchronize()
         XCTAssertTrue(controller.renderedRows.allSatisfy { $0.opacity == 0 }, "Rail remains hidden at rest on All")
         XCTAssertEqual(controller.window.alphaValue, 0, "No stray edge bar or visible side-tab window when hidden on All")
+
+        // When expanded, the transparent SideTabPanel must preserve full optical shadow clearance
+        // on all four sides around the glass capsule so macOS Liquid Glass ambient shadows never clip.
+        state.groupID = "work"
+        controller.synchronize()
+        let rail = controller.renderedRailFrame
+        let win = controller.window.frame
+        let pad = SideTabGeometry.windowShadowPadding
+        XCTAssertLessThanOrEqual(win.minX, rail.minX - pad + 0.01)
+        XCTAssertLessThanOrEqual(win.minY, rail.minY - pad + 0.01)
+        XCTAssertGreaterThanOrEqual(win.maxX, rail.maxX + pad - 0.01)
+        XCTAssertGreaterThanOrEqual(win.maxY, rail.maxY + pad - 0.01)
     }
 }

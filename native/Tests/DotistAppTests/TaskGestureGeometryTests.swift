@@ -96,7 +96,11 @@ final class TaskGestureGeometryTests: XCTestCase {
         XCTAssertFalse(window.isVisible)
     }
 
-    private func checkDragPresentation(scope: String) async throws {
+    func testLegacyScrollerStyleDoesNotWidenRowsOnDragBegin() async throws {
+        try await checkDragPresentation(scope: "all", forceLegacyScroller: true)
+    }
+
+    private func checkDragPresentation(scope: String, forceLegacyScroller: Bool = false) async throws {
         _ = NSApplication.shared
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("dotist-wJ2-gesture-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -127,6 +131,13 @@ final class TaskGestureGeometryTests: XCTestCase {
         panel.refreshCachedFramesFromTable()
 
         let scroll = panel.taskScrollView
+        if forceLegacyScroller {
+            scroll.scrollerStyle = .legacy
+            scroll.autohidesScrollers = false
+            panel.layoutSubtreeIfNeeded()
+            panel.displayIfNeeded()
+            panel.refreshCachedFramesFromTable()
+        }
         XCTAssertGreaterThan(scroll.documentView?.frame.height ?? 0, 620)
         scroll.contentView.scroll(to: NSPoint(x: 0, y: 96))
         scroll.reflectScrolledClipView(scroll.contentView)
