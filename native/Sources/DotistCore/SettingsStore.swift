@@ -183,9 +183,10 @@ final class SettingsStore: @unchecked Sendable {
         var seenFocus: Set<String> = []
         next.todayFocusTaskIds = Array(next.todayFocusTaskIds.filter { !$0.isEmpty && seenFocus.insert($0).inserted }.prefix(3))
         guard ["system", "light", "dark"].contains(next.theme) else { throw TaskStoreError("无效的主题") }
-        // LEGACY-MIGRATION: normalize retired Japanese locale to system.
-        if next.language == "ja" { next.language = "system" } // Japanese was retired
-        guard ["system", "zh-CN", "zh-TW", "en", "fr", "de"].contains(next.language) else { throw TaskStoreError("无效的语言") }
+        // LEGACY-MIGRATION: normalize retired locales (ja, de, zh-TW) to supported languages.
+        if next.language == "ja" || next.language == "de" { next.language = "system" }
+        if next.language == "zh-TW" { next.language = "zh-CN" }
+        guard ["system", "zh-CN", "en", "fr"].contains(next.language) else { throw TaskStoreError("无效的语言") }
         guard ["icon", "count", "next", "next_date", "rotate"].contains(next.trayMode) else { throw TaskStoreError("无效的菜单栏显示方式") }
         let actions = ["toggle", "bubble", "quick", "settings", "show", "menu", "none"]
         guard actions.contains(next.trayLeftClick), actions.contains(next.trayRightClick) else { throw TaskStoreError("无效的点击操作") }

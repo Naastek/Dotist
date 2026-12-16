@@ -584,77 +584,6 @@ final class SettingsWindowView: FlippedView {
         ) { [weak self] value in self?.update { $0.theme = value } }
         list.append(makeGroup("外观", rows: [makeRow("主题", controls: [themePicker], last: true)], width: width))
 
-        // Material
-        let materialPicker = SettingsSegmentedControl(
-            options: [
-                (DotistPanelMaterial.clear.rawValue, model.text("清透水滴")),
-                (DotistPanelMaterial.regular.rawValue, model.text("柔和自适应")),
-            ],
-            selection: model.settings.resolvedPanelMaterial.rawValue,
-            label: model.text("玻璃材质"),
-            language: model.language,
-            width: 244
-        ) { [weak self] value in self?.update { $0.panelMaterial = value } }
-        list.append(makeGroup(
-            "主面板材质",
-            footer: "柔和自适应由系统按窗口背后明暗自动调节模糊与对比度，同步应用于主面板、悬浮球与悬浮横条。",
-            rows: [makeRow("玻璃材质", controls: [materialPicker], last: true)],
-            width: width
-        ))
-
-        // Side tabs preview (opacity slider retired — native Liquid Glass governs rail translucency)
-        let previewRow = SettingsSideTabPreviewView(
-            language: model.language,
-            text: model.text,
-            emphasized: emphasized == rowID("便签入场预览")
-        )
-        anchorViews[rowID("便签入场预览")] = previewRow
-        list.append(makeGroup("分组便签", rows: [previewRow], width: width))
-
-        // Fonts (sans-serif UI across the whole app)
-        var fontRows: [NSView] = DotistFontRole.visibleCases.map { role in
-            let selected = role.value(in: model.settings)
-            let available = DotistDesign.localFontAvailable(selected)
-            let preview = OpticalTextView()
-            preview.configure(
-                title: available ? model.text(DotistFontRole.previewText) : SettingsFontAvailability.status(language: model.language),
-                size: 13,
-                weight: .regular,
-                serif: role.isSerif,
-                language: role == .serifCjk && selected == "chiron-sung-hk" ? "zh-HK" : model.language,
-                color: DotistDesign.ink
-            )
-            preview.frame = CGRect(x: 0, y: 0, width: SettingsFontPopupButton.previewWidth, height: 22)
-            preview.setAccessibilityIdentifier("settings-font-preview-" + role.rawValue)
-
-            let popup = SettingsFontPopupButton(
-                options: SettingsFontAvailability.options(role: role, language: model.language, translate: model.text),
-                selection: selected,
-                label: model.text(role.title)
-            ) { [weak self] val in
-                self?.update { role.set(val, in: &$0) }
-            }
-            popup.setAccessibilityIdentifier("settings-font-" + role.rawValue)
-            return makeRow(role.title, stacked: true, controls: [preview, popup])
-        }
-        let restoreBtn = DotistPlainButton()
-        restoreBtn.onAction = { [weak self] in
-            self?.update { patch in
-                for role in DotistFontRole.allCases { role.set(role.defaultValue, in: &patch) }
-            }
-        }
-        let restoreLbl = OpticalTextView()
-        restoreLbl.configure(title: model.text(DotistFontRole.restoreDefaultsTitle), size: 13, weight: .regular, serif: false, language: model.language, color: DotistDesign.accent)
-        let rSize = restoreLbl.intrinsicContentSize
-        restoreLbl.frame = CGRect(x: 0, y: 0, width: ceil(rSize.width), height: ceil(rSize.height))
-        restoreBtn.addSubview(restoreLbl)
-        restoreBtn.frame = CGRect(x: 0, y: 0, width: ceil(rSize.width), height: max(22, ceil(rSize.height)))
-        fontRows.append(makeRow("恢复默认字体", controls: [restoreBtn], last: true))
-
-        let fontGroup = makeGroup("字体", rows: fontRows, width: width)
-        anchorViews[rowID("字体")] = fontGroup
-        list.append(fontGroup)
-
         // Accent color (native system accent or curated presets)
         let accentPalette = DotistAccentPaletteView(
             model: model,
@@ -664,7 +593,7 @@ final class SettingsWindowView: FlippedView {
         }
         let accentGroup = makeGroup(
             "强调色",
-            footer: "应用于光标、激活边框、勾选圆点、选项卡下划线与选中状态；选择「跟随系统」时自动同步 macOS 原生强调色。",
+            footer: "应用于光标、激活边框、勾选圆点与选中状态；选择「跟随系统」时自动同步 macOS 原生强调色。",
             rows: [makeRow("强调色", controls: [accentPalette], last: true)],
             width: width
         )
@@ -720,10 +649,8 @@ final class SettingsWindowView: FlippedView {
             options: [
                 ("system", model.text("跟随系统")),
                 ("zh-CN", "简体中文"),
-                ("zh-TW", "繁體中文"),
                 ("en", "English"),
                 ("fr", "Français"),
-                ("de", "Deutsch"),
             ]
         ) { [weak self] value in self?.update { $0.language = value } }
 

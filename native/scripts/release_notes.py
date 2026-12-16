@@ -3,7 +3,7 @@
 from pathlib import Path
 import re
 
-SUPPORTED_LANGUAGES = ('en', 'zh-CN', 'zh-TW', 'fr', 'de')
+SUPPORTED_LANGUAGES = ('en', 'zh-CN', 'fr')
 DEFAULT_LANGUAGE = 'en'
 _HEADING_RE = re.compile(r'^##\s+.+?<!--\s*lang:([A-Za-z0-9-]+)\s*-->\s*$')
 

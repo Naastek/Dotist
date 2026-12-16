@@ -7,7 +7,7 @@ final class NativeUpdater: NSObject, ObservableObject, SPUUserDriver, SPUUpdater
     enum State { case idle, unconfigured, checking, upToDate, available, downloaded, downloading, installing, error }
     static let defaultCheckInterval: TimeInterval = 4 * 60 * 60
     static let launchBackgroundCheckDelay: TimeInterval = 8.0
-    nonisolated static let supportedNoteLanguages = ["en", "zh-CN", "zh-TW", "fr", "de"]
+    nonisolated static let supportedNoteLanguages = ["en", "zh-CN", "fr"]
     @Published private(set) var state: State = .idle
     @Published private(set) var version = ""
     @Published private(set) var notes = ""
@@ -90,11 +90,8 @@ final class NativeUpdater: NSObject, ObservableObject, SPUUserDriver, SPUUpdater
 
     nonisolated static func canonicalNoteLanguage(_ code: String) -> String {
         let lower = code.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        if lower.hasPrefix("zh") {
-            return lower.contains("hant") || lower.contains("-tw") || lower.contains("-hk") || lower.contains("-mo") ? "zh-TW" : "zh-CN"
-        }
+        if lower.hasPrefix("zh") { return "zh-CN" }
         if lower.hasPrefix("fr") { return "fr" }
-        if lower.hasPrefix("de") { return "de" }
         return "en"
     }
 

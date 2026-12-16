@@ -30,7 +30,7 @@ final class LocalizationPunctuationTests: XCTestCase {
     // Protect technical syntax rather than changing shortcuts, URLs, versions,
     // decimals or the names of interpolation placeholders.
     private func prose(_ value: String) throws -> String {
-        let technicalTokens = #"⌘,|https?://[A-Za-z0-9\-._~:/?#\[\]@!$&'()*+,;=%]+|\{[A-Za-z_][A-Za-z0-9_]*\}|\b[vV]?\d+(?:\.\d+)+\b"#
+        let technicalTokens = #"⌘,|https?://[A-Za-z0-9\-._~:/?#\[\]@!$&'()*+,;=%]+|\{[A-Za-z_][A-Za-z0-9_]*\}|YYYY-MM-DD(?:THH:mm)?|HH:mm|\b[vV]?\d+(?:\.\d+)+\b"#
         let regex = try NSRegularExpression(pattern: technicalTokens)
         return regex.stringByReplacingMatches(in: value, range: NSRange(value.startIndex..., in: value), withTemplate: "TOKEN")
     }
@@ -39,10 +39,9 @@ final class LocalizationPunctuationTests: XCTestCase {
         try matches(#"[,.:;!?()]|\.\.\.|--"#, in: prose(value))
     }
 
-    func testChineseKeysAndTraditionalChineseUseFullwidthPunctuation() throws {
+    func testChineseKeysUseFullwidthPunctuation() throws {
         let locales = try dictionary("native-locales")
         let chinese = Set(locales.values.flatMap { $0.keys })
-            .union(try XCTUnwrap(locales["zh-TW"]).values)
         for value in chinese {
             XCTAssertFalse(try hasHalfwidthProsePunctuation(value), value)
             XCTAssertFalse(try matches(#"[‘’“”]"#, in: value), "Use corner quotes: \(value)")
@@ -51,16 +50,15 @@ final class LocalizationPunctuationTests: XCTestCase {
         }
     }
 
-    func testEnglishFrenchAndGermanUseTheirOwnPunctuation() throws {
+    func testEnglishAndFrenchUseTheirOwnPunctuation() throws {
         let locales = try dictionary("native-locales")
+        XCTAssertEqual(Set(locales.keys), ["en", "fr"])
         for value in try XCTUnwrap(locales["en"]).values {
             XCTAssertFalse(try matches("[，。：；！？（）]", in: value), value)
             XCTAssertFalse(value.contains("..."), value)
         }
-        for language in ["fr", "de"] {
-            for value in try XCTUnwrap(locales[language]).values {
-                XCTAssertFalse(try matches("[，。：；！？（）]", in: value), value)
-            }
+        for value in try XCTUnwrap(locales["fr"]).values {
+            XCTAssertFalse(try matches("[，。：；！？（）]", in: value), value)
         }
     }
 
@@ -77,10 +75,11 @@ final class LocalizationPunctuationTests: XCTestCase {
     func testNativeLanguagesHaveIdenticalKeysAndLiteralTranslationsRemainCovered() throws {
         let locales = try dictionary("native-locales")
         let englishKeys = Set(try XCTUnwrap(locales["en"]).keys)
-        for language in ["fr", "de", "zh-TW"] {
-            XCTAssertEqual(Set(try XCTUnwrap(locales[language]).keys), englishKeys, language)
-        }
-        let inheritedEnglishKeys = Set(try XCTUnwrap(dictionary("locales")["en"]).keys)
+        XCTAssertEqual(Set(locales.keys), ["en", "fr"])
+        XCTAssertEqual(Set(try XCTUnwrap(locales["fr"]).keys), englishKeys, "fr")
+        let baseLocales = try dictionary("locales")
+        XCTAssertEqual(Set(baseLocales.keys), ["en", "fr"])
+        let inheritedEnglishKeys = Set(try XCTUnwrap(baseLocales["en"]).keys)
         let translated = englishKeys.union(inheritedEnglishKeys)
         let literal = try NSRegularExpression(pattern: #"model\.text\(\s*"((?:\\.|[^"\\])*)""#)
         var missing = Set<String>()

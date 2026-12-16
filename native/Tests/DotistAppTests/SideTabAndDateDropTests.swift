@@ -34,7 +34,7 @@ final class SideTabAndDateDropTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: dir) }
 
         let keys = ["保持展开", "取消保持展开", "展开与收起", "开启「保持展开」时不会自动收起，也不会失焦淡出。"]
-        for language in ["en", "zh-TW", "fr", "de"] {
+        for language in ["en", "fr"] {
             var patch = DotistSettingsPatch()
             patch.language = language
             _ = try store.updateSettings(patch)
@@ -42,13 +42,11 @@ final class SideTabAndDateDropTests: XCTestCase {
             for key in keys {
                 let translated = model.text(key)
                 XCTAssertFalse(translated.isEmpty, "\(language) missing \(key)")
-                if language != "zh-TW" {
-                    XCTAssertNotEqual(translated, key, "\(language) untranslated \(key)")
-                }
+                XCTAssertNotEqual(translated, key, "\(language) untranslated \(key)")
             }
         }
 
-        for query in ["保持展开", "Keep expanded", "Garder déployé", "Ausgeklappt lassen", "固定窗口"] {
+        for query in ["保持展开", "Keep expanded", "Garder déployé", "固定窗口"] {
             let targets = Set(SettingsSearchIndex.matches(query).map(\.target))
             XCTAssertTrue(targets.contains("general.保持展开"), "query '\(query)' should match general.保持展开")
             XCTAssertTrue(targets.contains("toolbar.保持展开"), "query '\(query)' should match toolbar.保持展开")

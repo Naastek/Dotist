@@ -71,73 +71,17 @@ import XCTest
                 XCTAssertTrue(role.choices.contains(id))
                 XCTAssertFalse((role == .serifLatin ? DotistFontRole.sansLatin : .serifLatin).choices.contains(id))
                 var patch = DotistSettingsPatch()
-                role.set(id, in: &patch)
+                if role == .serifLatin { patch.fontSerifLatin = id } else { patch.fontSansLatin = id }
                 _ = try store.updateSettings(patch)
-                XCTAssertEqual(role.value(in: try store.settings()), id)
-                let preferences = try store.settings().fontPreferences
+                let stored = try store.settings()
+                XCTAssertEqual(role == .serifLatin ? stored.fontPreferences.serifLatin : stored.fontPreferences.sansLatin, id)
+                let preferences = stored.fontPreferences
                 for weight in [NSFont.Weight.regular, .semibold] {
-                    let font = DotistDesign.nativeFont(13, weight: weight, serif: role.isSerif, language: "en", preferences: preferences)
+                    let font = DotistDesign.nativeFont(13, weight: weight, serif: role == .serifLatin, language: "en", preferences: preferences)
                     XCTAssertEqual(font.familyName, family, "\(id) at \(weight)")
                     if id != "pt-serif" { XCTAssertEqual(try axis(0x77676874, of: font as CTFont), weight == .regular ? 400 : 600, accuracy: 0.01) }
                 }
-                if DotistFontRole.visibleCases.contains(role) {
-                    XCTAssertTrue(SettingsSearchIndex.entries.contains { $0.title == role.title && $0.keywords.joined(separator: " ").localizedCaseInsensitiveContains(family) })
-                }
             }
-        }
-    }
-
-    func testInstalledOnlyAvailabilityAndPersistence() throws {
-        let serif = [("zodiak", "Zodiak"), ("gambarino", "Gambarino")]
-        let sans = [("switzer", "Switzer"), ("satoshi", "Satoshi")]
-        let directory = try tempWorkDir("local-catalog")
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let store = try TaskStore(databasePath: directory.appendingPathComponent("tasks.sqlite").path)
-        for (role, entries) in [(DotistFontRole.serifLatin, serif), (.sansLatin, sans)] {
-            let unavailable = SettingsFontAvailability.options(role: role, language: "en", check: { _ in false })
-            let available = SettingsFontAvailability.options(role: role, language: "en", check: { _ in true })
-            for (id, family) in entries {
-                XCTAssertEqual(DotistDesign.localFontFamilies(id)?.first, family)
-                if id != "gambarino" { XCTAssertTrue(DotistDesign.localFontAvailable(id, check: { $0 == family + " Variable" })) }
-                XCTAssertTrue(role.choices.contains(id))
-                XCTAssertFalse((role == .serifLatin ? DotistFontRole.sansLatin : .serifLatin).choices.contains(id))
-                let absent = try XCTUnwrap(unavailable.first { $0.id == id })
-                XCTAssertFalse(absent.available)
-                XCTAssertTrue(absent.title.contains("Not installed"))
-                XCTAssertEqual(absent.explanation, "Not installed locally")
-                XCTAssertTrue(try XCTUnwrap(available.first { $0.id == id }).available)
-                XCTAssertFalse(DotistDesign.localFontAvailable(id, check: { _ in false }))
-                XCTAssertTrue(DotistDesign.localFontAvailable(id, check: { $0 == family }))
-                var patch = DotistSettingsPatch(); role.set(id, in: &patch)
-                _ = try store.updateSettings(patch)
-                XCTAssertEqual(role.value(in: try store.settings()), id)
-                if DotistFontRole.visibleCases.contains(role) {
-                    XCTAssertTrue(SettingsSearchIndex.matches(family).contains { $0.title == role.title })
-                }
-            }
-        }
-        XCTAssertTrue(SettingsFontAvailability.options(role: .sansLatin, language: "fr", check: { _ in false }).first { $0.id == "switzer" }!.title.contains("Non installée"))
-    }
-
-    func testUnavailablePickerIsDisabledAndKeepsSelection() async throws {
-        let options = SettingsFontAvailability.options(role: .sansLatin, language: "en", check: { _ in false })
-        let container = FlippedView(frame: NSRect(x: 0, y: 0, width: 300, height: 75))
-        let label = NSTextField(labelWithString: "Latin sans · Not installed locally")
-        label.frame = CGRect(x: 12, y: 12, width: 276, height: 18)
-        let popup = SettingsFontPopupButton(options: options, selection: "switzer", label: "Latin sans") { _ in }
-        popup.frame = CGRect(x: 12, y: 35, width: SettingsFontPopupButton.columnWidth, height: 28)
-        container.addSubview(label)
-        container.addSubview(popup)
-        let fixture = NativeRenderingFixture(container, size: CGSize(width: 300, height: 75), appearance: .aqua, backgroundColor: .white)
-        defer { fixture.close() }
-        let bitmap = try await fixture.capture(scale: 2)
-        let index = try XCTUnwrap(options.firstIndex { $0.id == "switzer" })
-        XCTAssertEqual(popup.indexOfSelectedItem, index)
-        XCTAssertFalse(try XCTUnwrap(popup.item(at: index)).isEnabled)
-        XCTAssertTrue(try XCTUnwrap(popup.selectedItem).title.contains("Not installed"))
-        XCTAssertEqual(popup.toolTip, "Not installed locally")
-        if let dir = TestArtifacts.optionalDirectory(subdir: "font-expansion") {
-            try XCTUnwrap(bitmap.representation(using: .png, properties: [:])).write(to: dir.appendingPathComponent("unavailable-picker.png"))
         }
     }
 
@@ -250,23 +194,18 @@ import XCTest
         var keys: Set<String> = []
         for role in DotistFontRole.allCases {
             for choice in role.choices {
-                var change = DotistSettingsPatch(); role.set(choice, in: &change)
+                var change = DotistSettingsPatch()
+                switch role {
+                case .serifLatin: change.fontSerifLatin = choice
+                case .sansLatin: change.fontSansLatin = choice
+                case .serifCjk: change.fontSerifCjk = choice
+                case .sansCjk: change.fontSansCjk = choice
+                }
                 let settings = try model.core.updateSettings(change)
                 keys.insert(settings.fontPreferences.cacheKey)
             }
         }
         XCTAssertGreaterThan(keys.count, 4)
-    }
-
-    func testFontSettingsSearchInFourLanguages() {
-        for (title, queries) in [
-            ("字体", ["字体", "Fonts", "フォント", "字體"]),
-            ("西文无衬线", ["西文无衬线", "Latin sans", "欧文サンセリフ", "西文無襯線", "Atkinson"]),
-            ("中文无衬线", ["中文无衬线", "CJK sans", "CJKサンセリフ", "中文無襯線", "PingFang"]),
-            ("恢复默认字体", ["恢复默认字体", "Restore default fonts", "フォントを初期設定に戻す", "恢復預設字體"])
-        ] {
-            for query in queries { XCTAssertTrue(SettingsSearchIndex.matches(query).contains { $0.target == "appearance." + title }, query) }
-        }
     }
 
     func testExistingNativeSearchAndSettingsControlsRefreshWithoutRecreation() async throws {
@@ -362,12 +301,13 @@ import XCTest
                     for size in sizes {
                         for weight in weights {
                             for script in OpticalMetrics.Script.allCases {
-                                let font = DotistDesign.nativeFont(size, weight: weight, serif: role.isSerif, language: language)
+                                let isSerif = role == .serifLatin || role == .serifCjk
+                                let font = DotistDesign.nativeFont(size, weight: weight, serif: isSerif, language: language)
                                 let dedupKey = "\(font.fontName)|\(size)|\(weight.rawValue)|\(script.rawValue)|\(language)"
                                 guard seenResolved.insert(dedupKey).inserted else { continue }
                                 let measurement = OpticalMetrics.text(font, script: script)
                                 report.append("\(preferences.cacheKey),\(font.familyName ?? ""),\(language),\(size),\(weight.rawValue),\(script.rawValue),\(measurement.inkOffset)")
-                                let label = OpticalTextView(title: script.sample, size: size, weight: weight, serif: role.isSerif, language: language, color: .white)
+                                let label = OpticalTextView(title: script.sample, size: size, weight: weight, serif: isSerif, language: language, color: .white)
                                 let rep = try XCTUnwrap(renderAppKitView(label, size: CGSize(width: 140, height: 32), scale: 2, appearance: .aqua))
                                 let bounds = try XCTUnwrap(OpticalMetrics.inkBounds(of: XCTUnwrap(rep.cgImage)))
                                 XCTAssertEqual(bounds.midY / 2, 16, accuracy: 0.5, "\(choice) \(language) \(script) \(weight)")

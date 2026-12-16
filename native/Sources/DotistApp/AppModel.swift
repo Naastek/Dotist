@@ -137,11 +137,9 @@ final class AppModel: ObservableObject {
         let setting = settings.language
         let code = setting == "system" ? (Locale.preferredLanguages.first ?? "en") : setting
         let lower = code.lowercased()
-        if lower.hasPrefix("zh") {
-            return lower.contains("hant") || lower.contains("-tw") || lower.contains("-hk") || lower.contains("-mo") ? "zh-TW" : "zh-CN"
-        }
+        if lower.hasPrefix("zh") { return "zh-CN" }
         if lower.hasPrefix("fr") { return "fr" }
-        return lower.hasPrefix("de") ? "de" : "en"
+        return "en"
     }
 
     func text(_ source: String) -> String { dictionary[language]?[source] ?? source }

@@ -17,21 +17,18 @@ final class SettingsSearchTests: XCTestCase {
             XCTAssertTrue(SettingsSearchIndex.matches(query).isEmpty)
         }
     }
-    func testTitlesMatchInAllFourLanguagesWithoutChangingInterfaceLanguage() {
-        for query in ["开机启动", "Launch at login", "開機啟動"] {
+    func testTitlesMatchInSupportedLanguagesWithoutChangingInterfaceLanguage() {
+        for query in ["开机启动", "Launch at login", "Ouvrir à la connexion"] {
             XCTAssertTrue(SettingsSearchIndex.matches(query).contains { $0.title == "开机启动" }, query)
         }
         for query in ["全部", "All", "Tout", "default color"] {
             XCTAssertTrue(SettingsSearchIndex.matches(query).contains { $0.target == "appearance.全部" && $0.title == "全部" }, query)
         }
-        for query in ["分组便签背景透明度", "Group tab background transparency", "群組便籤背景透明度"] {
-            XCTAssertFalse(SettingsSearchIndex.matches(query).contains { $0.target == "appearance.分组便签背景透明度" }, query)
+        for query in ["强调色", "Accent color", "Couleur d’accentuation", "bamboo", "graphite"] {
+            XCTAssertTrue(SettingsSearchIndex.matches(query).contains { $0.target == "appearance.强调色" && $0.title == "强调色" }, query)
         }
-        for query in ["便签入场预览", "Tab entrance preview", "便籤進場預覽"] {
-            XCTAssertTrue(SettingsSearchIndex.matches(query).contains { $0.target == "appearance.便签入场预览" }, query)
-        }
-        for query in ["玻璃材质", "Glass material", "清透水滴", "柔和自适应", "Soft Adaptive", "磨砂"] {
-            XCTAssertTrue(SettingsSearchIndex.matches(query).contains { $0.target == "appearance.玻璃材质" }, query)
+        for query in ["分组便签背景透明度", "便签入场预览", "玻璃材质", "Glass material", "字体", "西文无衬线", "中文无衬线"] {
+            XCTAssertFalse(SettingsSearchIndex.matches(query).contains { $0.module == .appearance }, query)
         }
     }
     func testTokensCanMatchAcrossModuleAndSettingTitle() {
@@ -54,7 +51,7 @@ final class SettingsSearchTests: XCTestCase {
         XCTAssertTrue(SettingsSearchIndex.matches("Projects", in: [home]).isEmpty)
     }
     func testToolbarColorAndVisibilityKeywordsAreDiscoverable() {
-        for query in ["Toolbar Color", "ツールバー カラー", "工具列 顏色", "toolbar hidden"] {
+        for query in ["Toolbar Color", "工具栏 颜色", "Barre d'outils Couleur", "toolbar hidden"] {
             XCTAssertTrue(SettingsSearchIndex.matches(query).contains { $0.target == "toolbar.颜色" }, query)
         }
     }

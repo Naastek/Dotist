@@ -60,6 +60,7 @@ final class MainPanelView: FlippedView {
 
     // MARK: - Panel State
     var panelHovered = false { didSet { if panelHovered != oldValue { updateToolbarVisibility(animated: true) } } }
+    var toolbarRevealGeneration: UInt64 = 0
     var composerHovered = false { didSet { if composerHovered != oldValue { updateComposerBar(); updateComposerGlassState(animated: true) } } }
     var composerFocused = false { didSet { if composerFocused != oldValue { handleComposerFocusChanged() } } }
     var composerCueVisible = false { didSet { updateComposerCue() } }

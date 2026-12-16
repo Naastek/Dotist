@@ -18,26 +18,24 @@ final class UpdateReleaseNotesTests: XCTestCase {
         XCTAssertEqual(Set(extracted.keys), Set(NativeUpdater.supportedNoteLanguages))
         XCTAssertEqual(extracted["en"], "English notes")
         XCTAssertEqual(extracted["zh-CN"], "简体中文说明")
-        XCTAssertEqual(extracted["zh-TW"], "繁體中文說明")
+        XCTAssertNil(extracted["zh-TW"])
         XCTAssertEqual(extracted["fr"], "Notes en français")
-        XCTAssertEqual(extracted["de"], "Deutsche Hinweise")
+        XCTAssertNil(extracted["de"])
     }
 
     func testResolveNotesFollowsInAppLanguageAndFallsBackSafely() {
         let localized: [String: String] = [
             "en": "English release notes",
             "zh-CN": "简体中文更新说明",
-            "zh-TW": "繁體中文更新說明",
-            "fr": "Notes de version en français",
-            "de": "Versionshinweise auf Deutsch"
+            "fr": "Notes de version en français"
         ]
 
         XCTAssertEqual(NativeUpdater.resolveNotes(localized: localized, fallback: "Fallback", language: "zh-CN"), "简体中文更新说明")
         XCTAssertEqual(NativeUpdater.resolveNotes(localized: localized, fallback: "Fallback", language: "zh-Hans-CN"), "简体中文更新说明")
-        XCTAssertEqual(NativeUpdater.resolveNotes(localized: localized, fallback: "Fallback", language: "zh-TW"), "繁體中文更新說明")
-        XCTAssertEqual(NativeUpdater.resolveNotes(localized: localized, fallback: "Fallback", language: "zh-Hant-HK"), "繁體中文更新說明")
+        XCTAssertEqual(NativeUpdater.resolveNotes(localized: localized, fallback: "Fallback", language: "zh-TW"), "简体中文更新说明")
+        XCTAssertEqual(NativeUpdater.resolveNotes(localized: localized, fallback: "Fallback", language: "zh-Hant-HK"), "简体中文更新说明")
         XCTAssertEqual(NativeUpdater.resolveNotes(localized: localized, fallback: "Fallback", language: "fr-FR"), "Notes de version en français")
-        XCTAssertEqual(NativeUpdater.resolveNotes(localized: localized, fallback: "Fallback", language: "de-DE"), "Versionshinweise auf Deutsch")
+        XCTAssertEqual(NativeUpdater.resolveNotes(localized: localized, fallback: "Fallback", language: "de-DE"), "English release notes")
         XCTAssertEqual(NativeUpdater.resolveNotes(localized: localized, fallback: "Fallback", language: "en-US"), "English release notes")
         XCTAssertEqual(NativeUpdater.resolveNotes(localized: localized, fallback: "Fallback", language: "ja-JP"), "English release notes")
 

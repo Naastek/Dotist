@@ -374,34 +374,85 @@ extension MainPanelView {
             || isToolbarItemActive(item, filterOpenOverride: filterOpenOverride)
     }
 
+    private static let toolbarSilkTiming = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
+    private static let toolbarRevealDuration: TimeInterval = 0.28
+    private static let toolbarHideDuration: TimeInterval = 0.22
+    private static let toolbarStaggerStep: TimeInterval = 0.018
+    private static let toolbarHiddenDriftX: CGFloat = 6
+
     func updateToolbarVisibility(animated: Bool, filterOpenOverride: Bool? = nil) {
-        let apply = {
-            let revealHoverItems = self.isToolbarHoverRevealed()
-            for item in self.sortableToolbarItems {
-                guard let view = self.toolbarItemViews[item] else { continue }
-                let visible = self.isToolbarItemVisible(item, revealHoverItems: revealHoverItems, filterOpenOverride: filterOpenOverride)
-                let alpha: CGFloat = visible ? 1 : 0
-                if animated && !DotistMotion.shouldReduceMotion {
-                    view.animator().alphaValue = alpha
-                } else {
-                    view.alphaValue = alpha
+        toolbarRevealGeneration &+= 1
+        let generation = toolbarRevealGeneration
+        let revealHoverItems = isToolbarHoverRevealed()
+        let shouldAnimate = animated && !DotistMotion.shouldReduceMotion
+        let duration = revealHoverItems ? Self.toolbarRevealDuration : Self.toolbarHideDuration
+
+        // Precompute revealed slot X for every item so hidden buttons fade in smoothly
+        // from just 6pt beside their final slot rather than shooting across the header.
+        let layout = computeToolbarLayout(revealHoverItems: revealHoverItems, filterOpenOverride: filterOpenOverride)
+        let items = sortableToolbarItems
+
+        // Count newly appearing items right-to-left for a gentle, unhurried cascade.
+        var revealOrder = 0
+        var staggerDelays: [ToolbarItem: TimeInterval] = [:]
+        if shouldAnimate && revealHoverItems {
+            for item in items.reversed() {
+                guard let view = toolbarItemViews[item] else { continue }
+                let visible = isToolbarItemVisible(item, revealHoverItems: revealHoverItems, filterOpenOverride: filterOpenOverride)
+                if visible && view.alphaValue < 0.95 {
+                    staggerDelays[item] = Double(revealOrder) * Self.toolbarStaggerStep
+                    revealOrder += 1
                 }
-                view.setAccessibilityHidden(!visible)
-                (view as? ToolbarIconButton)?.isInteractable = visible
             }
-            self.layoutToolbar(animated: animated, filterOpenOverride: filterOpenOverride)
         }
-        if animated && !DotistMotion.shouldReduceMotion {
-            DotistMotion.animate(duration: 0.16, timing: .easeOut, changes: apply)
-        } else {
-            apply()
+
+        let applyItem: (ToolbarItem, Bool) -> Void = { [weak self] item, useAnim in
+            guard let self, let view = self.toolbarItemViews[item] else { return }
+            let visible = self.isToolbarItemVisible(item, revealHoverItems: revealHoverItems, filterOpenOverride: filterOpenOverride)
+            let targetAlpha: CGFloat = visible ? 1 : 0
+            let targetFrame = layout.frames[item] ?? view.frame
+            view.setAccessibilityHidden(!visible)
+            (view as? ToolbarIconButton)?.isInteractable = visible
+            if useAnim {
+                NSAnimationContext.runAnimationGroup { ctx in
+                    ctx.duration = duration
+                    ctx.timingFunction = Self.toolbarSilkTiming
+                    ctx.allowsImplicitAnimation = true
+                    view.animator().alphaValue = targetAlpha
+                    view.animator().frame = targetFrame
+                }
+            } else {
+                view.alphaValue = targetAlpha
+                view.frame = targetFrame
+            }
+        }
+
+        // Apply static chrome (collapse, close) and active filter title immediately in the main group.
+        applyToolbarStaticLayout(layout, animated: shouldAnimate, duration: duration)
+
+        for item in items {
+            if let delay = staggerDelays[item], delay > 0 {
+                DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+                    guard let self, self.toolbarRevealGeneration == generation else { return }
+                    applyItem(item, true)
+                }
+            } else {
+                applyItem(item, shouldAnimate)
+            }
         }
     }
 
-    func layoutToolbar(animatedNeighbors: Bool = false, animated: Bool = false, filterOpenOverride: Bool? = nil) {
+    private struct ToolbarComputedLayout {
+        var collapseFrame: CGRect?
+        var closeFrame: CGRect?
+        var frames: [ToolbarItem: CGRect] = [:]
+        var baseFrames: [ToolbarItem: CGRect] = [:]
+        var leftmostVisibleX: CGFloat = 0
+    }
+
+    private func computeToolbarLayout(revealHoverItems: Bool, filterOpenOverride: Bool? = nil) -> ToolbarComputedLayout {
         let w = headerContainer.bounds.width
-        headerDragBackground.frame = headerContainer.bounds
-        toolbarFrames.removeAll()
+        var result = ToolbarComputedLayout()
 
         // Keep the top-right collapse button strictly inside the curved corner resize bezel
         // (corner center (w-20, 20), innerCornerRadius 12.5 -> top-right corner (w-13, 10) is 12.2pt < 12.5pt).
@@ -409,28 +460,31 @@ extension MainPanelView {
         let btnSize: CGFloat = 28
         let spacing: CGFloat = 4
         let y: CGFloat = 10
-        let revealHoverItems = isToolbarHoverRevealed()
-        let shouldAnimateFrames = animated && !DotistMotion.shouldReduceMotion
 
-        if let collapseView = toolbarItemViews[.collapse] {
+        if toolbarItemViews[.collapse] != nil {
             let f = CGRect(x: right - btnSize, y: y, width: btnSize, height: btnSize)
-            collapseView.frame = f
-            toolbarFrames[.collapse] = convert(f, from: headerContainer)
+            result.collapseFrame = f
             right -= btnSize + spacing
         }
-        if let closeBtn = closePanelButton {
-            closeBtn.frame = CGRect(x: right - btnSize, y: y, width: btnSize, height: btnSize)
+        if closePanelButton != nil {
+            result.closeFrame = CGRect(x: right - btnSize, y: y, width: btnSize, height: btnSize)
             right -= btnSize + spacing
         }
 
         let items = sortableToolbarItems
+        // Compute each item's full expanded slot first so hidden buttons can rest 6pt to the right
+        // of their true slot and fade in gently instead of flying from the far right edge.
+        var expandedSlots: [ToolbarItem: CGFloat] = [:]
+        var expandedRight = right
+        for item in items.reversed() {
+            expandedSlots[item] = expandedRight - btnSize
+            expandedRight -= btnSize + spacing
+        }
+
         var leftmostVisibleX = right + spacing
         for item in items.reversed() {
-            guard let view = toolbarItemViews[item] else { continue }
             let visible = isToolbarItemVisible(item, revealHoverItems: revealHoverItems, filterOpenOverride: filterOpenOverride)
             let dx = toolbarDrag?.offset(for: item) ?? 0
-            // Compact visible active buttons rightward next to collapse at rest so the top-left
-            // view title gets generous width without an empty gap; hover expands all buttons smoothly.
             let targetX: CGFloat
             if revealHoverItems || visible {
                 targetX = right - btnSize
@@ -439,22 +493,67 @@ extension MainPanelView {
                     leftmostVisibleX = min(leftmostVisibleX, targetX)
                 }
             } else {
-                targetX = right - btnSize
+                targetX = (expandedSlots[item] ?? (right - btnSize)) + Self.toolbarHiddenDriftX
             }
             let baseFrame = CGRect(x: targetX, y: y, width: btnSize, height: btnSize)
-            let shifted = baseFrame.offsetBy(dx: dx, dy: 0)
-            view.layer?.zPosition = toolbarDrag?.item == item ? 1 : 0
+            result.baseFrames[item] = baseFrame
+            result.frames[item] = baseFrame.offsetBy(dx: dx, dy: 0)
+        }
+        result.leftmostVisibleX = leftmostVisibleX
+        return result
+    }
+
+    private func applyToolbarStaticLayout(_ layout: ToolbarComputedLayout, animated: Bool, duration: TimeInterval) {
+        headerDragBackground.frame = headerContainer.bounds
+        toolbarFrames.removeAll()
+
+        if let collapseView = toolbarItemViews[.collapse], let f = layout.collapseFrame {
+            collapseView.frame = f
+            toolbarFrames[.collapse] = convert(f, from: headerContainer)
+        }
+        if let closeBtn = closePanelButton, let f = layout.closeFrame {
+            closeBtn.frame = f
+        }
+        for (item, baseFrame) in layout.baseFrames {
+            if let view = toolbarItemViews[item] {
+                view.layer?.zPosition = toolbarDrag?.item == item ? 1 : 0
+            }
+            toolbarFrames[item] = convert(baseFrame, from: headerContainer)
+        }
+
+        if animated && !DotistMotion.shouldReduceMotion {
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = duration
+                ctx.timingFunction = Self.toolbarSilkTiming
+                ctx.allowsImplicitAnimation = true
+                layoutActiveFilterLine(leftmostButtonX: layout.leftmostVisibleX, animated: true)
+            }
+        } else {
+            layoutActiveFilterLine(leftmostButtonX: layout.leftmostVisibleX, animated: false)
+        }
+    }
+
+    func layoutToolbar(animatedNeighbors: Bool = false, animated: Bool = false, filterOpenOverride: Bool? = nil) {
+        let revealHoverItems = isToolbarHoverRevealed()
+        let shouldAnimateFrames = animated && !DotistMotion.shouldReduceMotion
+        let duration = revealHoverItems ? Self.toolbarRevealDuration : Self.toolbarHideDuration
+        let layout = computeToolbarLayout(revealHoverItems: revealHoverItems, filterOpenOverride: filterOpenOverride)
+
+        applyToolbarStaticLayout(layout, animated: shouldAnimateFrames, duration: duration)
+
+        for item in sortableToolbarItems {
+            guard let view = toolbarItemViews[item], let shifted = layout.frames[item] else { continue }
             if (shouldAnimateFrames || (animatedNeighbors && toolbarDrag?.item != item)) && !DotistMotion.shouldReduceMotion {
-                DotistMotion.animate(duration: 0.16, timing: .easeOut) {
+                NSAnimationContext.runAnimationGroup { ctx in
+                    ctx.duration = animatedNeighbors ? 0.16 : duration
+                    ctx.timingFunction = Self.toolbarSilkTiming
+                    ctx.allowsImplicitAnimation = true
                     view.animator().frame = shifted
                 }
             } else {
                 view.frame = shifted
             }
-            toolbarFrames[item] = convert(baseFrame, from: headerContainer)
         }
-
-        layoutActiveFilterLine(leftmostButtonX: leftmostVisibleX, animated: shouldAnimateFrames)
     }
 
     var currentScopeLabel: String {
