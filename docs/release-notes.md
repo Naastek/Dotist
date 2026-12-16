@@ -1,39 +1,39 @@
 ## English <!-- lang:en -->
 
-- **Pure AppKit + Core Animation architecture**: Rewrote the entire Dotist macOS UI layer on native AppKit and Core Animation with zero SwiftUI overhead, delivering instant clicks, crisp native `NSMenu` / `NSPopover` controls, and fluid 120Hz ProMotion frame pacing.
-- **Crystal Liquid Glass calibrated for HDR & SDR**: Upgraded floating surfaces to continuous EDR headroom calibration with Display P3 group tints, optical nested lens controls (eliminating glass-on-glass white blowout), and balanced highlights across both XDR HDR and IPS SDR monitors in Light and Dark modes.
-- **Redesigned floating side-tab rail**: Unified group tabs into a concentric Liquid Glass pill rail with silky 120Hz zero-jitter morphing, upright vertical labels for the active group when collapsed, and clean auto-hide when viewing All tasks.
-- **Refined typography, optical alignment & calendar range picker**: Added 2D icon centering and cap-height baseline alignment across headers and editors, fixed the calendar popover layout during Shift-range selection with connected range bands, and formatted date-range summaries cleanly via native locale intervals.
-- **Reliable top-right toolbar & smoother interactions**: Fixed double-click popover bounce, collapse-button corner hit clearance, active-state visibility retention, command-drag recovery, borderless window resize cursors, and animated row deletion and drag reordering.
+- **Full-bleed Liquid Glass focus band & hover Focus trigger**: Focus any task via the new hover “Focus” button, `F` shortcut, or context menu to pin a translucent edge-to-edge focus bookmark band at the top of the panel—synced in real time with the floating bubble (with quick-complete) and menu bar text modes.
+- **Task reminders, recurrence & 3-state reminder bubble**: Added due-time reminders, recurring schedules (daily, weekdays, weekly, monthly, yearly, and custom—including subtasks), daily digest notifications, a dedicated Notifications settings page, and a 3-state reminder bubble.
+- **Pure Today view, Today’s Top 3 & overdue quick defer**: Added up to 3 daily priorities with automatic midnight rollover, subtle yesterday-priority cues with one-click Move All to Today in Overdue, and a cleaner Today view with a centered completed toggle.
+- **Staggered group collapse & clearer visual hierarchy**: Replaced clipped row shrinking with staggered bottom-up fade collapse, indented grouped tasks beneath their group headers for clear parent–child hierarchy, added auto-collapse interaction guards, IME-safe hierarchical `Esc`, and Markdown `- [ ]` prefix stripping on new tasks.
+- **Unified sans-serif typography & cleaner Settings**: Unified group headers and labels onto crisp sans-serif typography, retired unused serif font pickers and the ineffective side-tab opacity slider, and upgraded task-row hover actions with unified Liquid Glass button feedback.
 
 ## 简体中文 <!-- lang:zh-CN -->
 
-- **纯原生 AppKit + Core Animation 架构重写**：界面层全面转向原生 AppKit 与 Core Animation（零 SwiftUI 依赖），响应更跟手，右键菜单与弹窗全面回归 macOS 原生质感，并支持 120Hz ProMotion 高刷平滑驱动。
-- **HDR / SDR 自适应水晶液态玻璃**：引入连续动态余量（EDR Headroom）光学模型与 Display P3 广色域染色，并将内嵌筛选条与底部输入栏升级为光学镜片层，彻底消除“玻璃叠玻璃”白底过曝与断边，在 XDR 与普通 SDR 显示器的浅/深色下都通透立体。
-- **全新浮动玻璃侧边分组条**：左侧分组升级为同心药丸液态玻璃胶囊条，支持 120Hz 零抖动展开收起、折叠态展示当前分组竖排名称，选择「全部」时自动隐藏保持极简。
-- **全界面光学对齐与日历区间优化**：补齐图标水平与竖直双向油墨居中、英文帽高基线统一对齐；修复日历弹窗按 Shift 选范围时的偏移裁切，改为连续色带与清晰区间日期显示，并移除冗余提示与按钮。
-- **右上角工具栏与交互细节打磨**：修复弹窗二次点击误重开、收起按钮右上角误触缩放、激活态离场隐身与 `⌘` 拖动卡死问题，同时完善无边框缩放光标、行删除过渡与拖拽重排动画。
+- **通栏液态玻璃专注带与悬停「专注」入口**：悬停任意任务点击「专注」、按 `F` 键或右键即可将其置顶为贴边通栏的淡绿液态玻璃专注带，并与桌面悬浮球（支持一键完成）和菜单栏文字模式实时联动。
+- **任务提醒、重复周期与三态悬浮球提醒**：新增定时提醒、灵活重复周期（每天、工作日、每周、每月、每年及自定义，支持子任务重复）、每日待办摘要、独立「通知」设置模块以及三态悬浮球到点提醒。
+- **纯净「今天」视图、今日重点与逾期一键顺延**：支持每日最多 3 条「今日重点」及跨日自动重置，昨日未完重点在「已逾期」中以轻标提示并支持单条或一键顺延今天；「今天」视图底部精简为居中的「显示今日已完成」轻开关。
+- **分组错峰折叠、层级缩进与防误触保护**：分组折叠升级为逐行阶梯错峰渐隐（告别切字断层），分组下任务新增 8 pt 父子缩进；新增草稿/编辑/弹窗期间防自动收起保护、安全分层 `Esc` 返回以及新建任务自动剥离 Markdown `- [ ]` 前缀。
+- **全界面无衬线字体统一与设置精简**：主面板分组标题、输入栏、悬浮条与任务视图全面统一为无衬线字体，移除失效的衬线字选与侧边分组便签透明度滑块，并升级任务行操作按钮的液态玻璃点按反馈。
 
 ## 繁體中文 <!-- lang:zh-TW -->
 
-- **純原生 AppKit + Core Animation 架構重寫**：介面層全面轉向原生 AppKit 與 Core Animation（零 SwiftUI 依賴），操作更跟手，右鍵選單與彈窗全面回歸 macOS 原生質感，並支援 120Hz ProMotion 高刷新率平滑驅動。
-- **HDR / SDR 自適應水晶液態玻璃**：導入連續動態餘量（EDR Headroom）光學模型與 Display P3 廣色域染色，並將內嵌篩選條與底部輸入欄升級為光學鏡片層，徹底消除「玻璃疊玻璃」白底過曝與斷邊，在 XDR 與一般 SDR 顯示器的淺／深色下皆通透立體。
-- **全新浮動玻璃側邊分組條**：左側分組升級為同心藥丸液態玻璃膠囊條，支援 120Hz 零抖動展開收合、收合態顯示目前分組直排名稱，選擇「全部」時自動隱藏保持極簡。
-- **全介面光學對齊與日曆區間最佳化**：補齊圖示水平與垂直雙向油墨置中、英文帽高基線統一對齊；修復日曆彈窗按 Shift 選取範圍時的偏移裁切，改為連續色帶與清晰區間日期顯示，並移除多餘提示與按鈕。
-- **右上角工具列與互動細節打磨**：修復彈窗二次點擊誤重開、收合按鈕右上角誤觸縮放、啟用態離場隱藏與 `⌘` 拖曳卡死問題，同時完善無邊框縮放游標、項目刪除過渡與拖曳重排動畫。
+- **通欄液態玻璃專注帶與懸停「專注」入口**：懸停任意任務點擊「專注」、按 `F` 鍵或右鍵即可將其置頂為貼邊通欄的淡綠液態玻璃專注帶，並與桌面懸浮球（支援一鍵完成）和選單列文字模式即時聯動。
+- **任務提醒、重複週期與三態懸浮球提醒**：新增定時提醒、靈活重複週期（每天、工作日、每週、每月、每年及自訂，支援子任務重複）、每日待辦摘要、獨立「通知」設定模組以及三態懸浮球到點提醒。
+- **純淨「今天」檢視、今日重點與逾期一鍵順延**：支援每日最多 3 條「今日重點」及跨日自動重設，昨日未完重點在「已逾期」中以輕標提示並支援單條或一鍵順延今天；「今天」檢視底部精簡為置中的「顯示今日已完成」輕開關。
+- **分組錯峰摺疊、層級縮排與防誤觸保護**：分組摺疊升級為逐行階梯錯峰漸隱（告別切字斷層），分組下任務新增 8 pt 父子縮排；新增草稿／編輯／彈窗期間防自動收合保護、安全分層 `Esc` 返回以及新建任務自動剝離 Markdown `- [ ]` 前綴。
+- **全介面無襯線字體統一與設定精簡**：主面板分組標題、輸入欄、懸浮條與任務檢視全面統一為無襯線字體，移除失效的襯線字選與側邊分組便籤透明度滑桿，並升級任務列操作按鈕的液態玻璃點按回饋。
 
 ## Français <!-- lang:fr -->
 
-- **Architecture 100 % AppKit + Core Animation** : Réécriture complète de l'interface macOS en AppKit et Core Animation natifs (sans SwiftUI), offrant une réactivité immédiate, des menus et popovers natifs fluides ainsi qu'une cadence ProMotion 120 Hz.
-- **Liquid Glass cristallin calibré HDR et SDR** : Calibration continue selon la réserve lumineuse EDR avec teintes Display P3 et lentilles optiques intégrées pour supprimer la surexposition verre-sur-verre, aussi bien sur écrans XDR HDR que sur moniteurs IPS SDR en mode clair et sombre.
-- **Barre latérale flottante en verre repensée** : Les groupes adoptent une pilule Liquid Glass concentrique avec morphing 120 Hz sans tremblement, libellé vertical du groupe actif à l'état réduit et masquage automatique sur « Tout ».
-- **Alignement optique et sélecteur de plage affinés** : Centrage optique 2D des icônes, alignement homogène des lignes de base typographiques, correction du décalage du calendrier lors de la sélection Maj-clic avec bande continue et plages de dates localisées.
-- **Barre d'outils supérieure et interactions fiabilisées** : Correction de la réouverture involontaire des popovers au second clic, dégagement du coin de redimensionnement sur le bouton Réduire, maintien visible des états actifs, récupération du glisser-déposer ⌘ et animations fluides.
+- **Bandeau de focus Liquid Glass et bouton « Focus » au survol** : Mettez n’importe quelle tâche au premier plan via le bouton « Focus » au survol, la touche `F` ou le menu contextuel pour afficher un bandeau translucide bord à bord synchronisé avec la bulle flottante (avec achèvement rapide) et la barre des menus.
+- **Rappels, récurrence et bulle d’alerte à 3 états** : Ajout des rappels horaires, des tâches récurrentes (quotidiennes, jours ouvrés, hebdomadaires, mensuelles, annuelles et personnalisées, y compris pour les sous-tâches), du résumé quotidien, d’une section Notifications dédiée et de la bulle de rappel à 3 états.
+- **Vue Aujourd’hui épurée, Priorités du jour et report rapide** : Jusqu’à 3 priorités quotidiennes réinitialisées automatiquement à minuit, repère discret des priorités de la veille avec report en un clic dans En retard, et bascule centrée pour afficher les tâches terminées aujourd’hui.
+- **Repli de groupe en cascade et hiérarchie clarifiée** : Remplacement du rognage ligne par ligne par un fondu échelonné fluide, retrait visuel des tâches sous leur intitulé de groupe, protection contre la réduction automatique pendant l’édition, touche `Échap` hiérarchique sûre pour les IME et nettoyage du préfixe Markdown `- [ ]`.
+- **Typographie sans empattement unifiée et réglages allégés** : Passage complet à une typographie sans empattement homogène, retrait des sélecteurs de polices à empattement inutilisés et du curseur d’opacité inefficace des onglets latéraux, avec retour lumineux Liquid Glass affiné.
 
 ## Deutsch <!-- lang:de -->
 
-- **Reine AppKit- + Core-Animation-Architektur**: Vollständige Neuentwicklung der macOS-Oberfläche auf nativem AppKit und Core Animation ohne SwiftUI-Overhead – für sofortige Reaktion, native Menüs/Popovers und flüssiges 120-Hz-ProMotion-Rendering.
-- **Kristallines Liquid Glass für HDR & SDR**: Kontinuierliche EDR-Headroom-Kalibrierung mit Display-P3-Gruppentönen und optischen Innenlinsen verhindert Weiß-Überbelichtung bei Glas-auf-Glas und sorgt auf XDR-HDR- wie auch IPS-SDR-Monitoren im Hell- und Dunkelmodus für klare Kanten.
-- **Neu gestaltete schwebende Seitenleiste**: Gruppentabs verschmelzen zu einer konzentrischen Liquid-Glass-Kapsel mit zitterfreiem 120-Hz-Morphing, vertikalem Namen der aktiven Gruppe im eingeklappten Zustand und automatischem Ausblenden in der Ansicht „Alle“.
-- **Optische Ausrichtung & Kalender-Zeitraumwahl**: 2D-Tintenzentrierung für Symbole, einheitliche Versalhöhen-Grundlinie für Texte, korrigiertes Kalender-Popover bei Umschalt-Klick mit durchgehendem Auswahlband sowie klare lokalisierte Datumsintervalle.
-- **Zuverlässige obere Werkzeugleiste & flüssigere Bedienung**: Behobenes erneutes Öffnen von Popovers beim zweiten Klick, saubere Klickfläche für den Einklapp-Button, dauerhaft sichtbare Aktivzustände, ⌘-Drag-Absicherung sowie flüssige Lösch- und Sortieranimationen.
+- **Durchgehendes Liquid-Glass-Fokusband & „Fokus“-Schaltfläche beim Überfahren**: Fokussiere jede Aufgabe über die neue „Fokus“-Schaltfläche beim Überfahren, die Taste `F` oder das Kontextmenü als randloses, transparentes Fokusband – live synchronisiert mit der schwebenden Blase (samt Schnellabschluss) und der Menüleiste.
+- **Erinnerungen, Wiederholungen & dreistufige Erinnerungsblase**: Neu hinzugekommen sind zeitgesteuerte Erinnerungen, flexible Wiederholungsregeln (täglich, werktags, wöchentlich, monatlich, jährlich und benutzerdefiniert – auch für Unteraufgaben), tägliche Zusammenfassungen, ein eigener Bereich „Mitteilungen“ sowie die dreistufige Erinnerungsblase.
+- **Aufgeräumte Heute-Ansicht, Heutige Top 3 & schnelles Verschieben**: Bis zu 3 Tagesprioritäten mit automatischem Mitternachts-Reset, dezenter Kennzeichnung gestriger Prioritäten samt Ein-Klick-Verschieben auf heute unter „Überfällig“ und einem zentrierten Umschalter für heute erledigte Aufgaben.
+- **Gestaffeltes Einklappen & klare Hierarchie**: Sanftes, zeilenweise gestaffeltes Ausblenden statt abgeschnittener Zeilen beim Gruppeneinklappen, klarer Einzug für Aufgaben unter Gruppentiteln, Schutz vor automatischem Einklappen beim Bearbeiten, IME-sicheres schrittweises `Esc` sowie automatisches Entfernen von Markdown-`- [ ]`-Präfixen.
+- **Einheitliche serifenlose Typografie & schlankere Einstellungen**: Einheitliche serifenlose Schrift in der gesamten App, Entfernung ungenutzter Serif-Schriftauswahlen und des wirkungslosen Seitenleisten-Transparenzreglers sowie verfeinertes Liquid-Glass-Tastenfeedback.
