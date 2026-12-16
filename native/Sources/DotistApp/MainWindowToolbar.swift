@@ -32,12 +32,14 @@ extension MainPanelView {
         headerDragBackground.onClick = { [weak self] in self?.dismissActiveFocus() }
         headerContainer.addSubview(headerDragBackground)
 
-        activeFilterLabel.alignment = .right
+        activeFilterLabel.alignment = .left
         activeFilterLabel.setAccessibilityIdentifier("active-filter-line")
         todayCountLabel.monospacedDigits = true
         todayCountLabel.setAccessibilityIdentifier("today-agenda-count")
+        activeFilterLineView.wantsLayer = true
         activeFilterLineView.addSubview(activeFilterLabel)
         activeFilterLineView.addSubview(todayCountLabel)
+        headerContainer.addSubview(activeFilterLineView)
 
         contentClickObserver.dismiss = { [weak self] in self?.filterPresentation.contentClicked() }
         composerClickObserver.dismiss = { [weak self] in self?.filterPresentation.contentClicked() }
@@ -362,14 +364,22 @@ extension MainPanelView {
         }
     }
 
+    private func isToolbarHoverRevealed() -> Bool {
+        panelHovered || hasToolbarPopoverOpen || toolbarDrag != nil
+    }
+
+    private func isToolbarItemVisible(_ item: ToolbarItem, revealHoverItems: Bool, filterOpenOverride: Bool? = nil) -> Bool {
+        toolbarConfig.visibility(of: item) == .always
+            || revealHoverItems
+            || isToolbarItemActive(item, filterOpenOverride: filterOpenOverride)
+    }
+
     func updateToolbarVisibility(animated: Bool, filterOpenOverride: Bool? = nil) {
         let apply = {
-            let revealHoverItems = self.panelHovered || self.hasToolbarPopoverOpen || self.toolbarDrag != nil
+            let revealHoverItems = self.isToolbarHoverRevealed()
             for item in self.sortableToolbarItems {
                 guard let view = self.toolbarItemViews[item] else { continue }
-                let visible = self.toolbarConfig.visibility(of: item) == .always
-                    || revealHoverItems
-                    || self.isToolbarItemActive(item, filterOpenOverride: filterOpenOverride)
+                let visible = self.isToolbarItemVisible(item, revealHoverItems: revealHoverItems, filterOpenOverride: filterOpenOverride)
                 let alpha: CGFloat = visible ? 1 : 0
                 if animated && !DotistMotion.shouldReduceMotion {
                     view.animator().alphaValue = alpha
@@ -379,6 +389,7 @@ extension MainPanelView {
                 view.setAccessibilityHidden(!visible)
                 (view as? ToolbarIconButton)?.isInteractable = visible
             }
+            self.layoutToolbar(animated: animated, filterOpenOverride: filterOpenOverride)
         }
         if animated && !DotistMotion.shouldReduceMotion {
             DotistMotion.animate(duration: 0.16, timing: .easeOut, changes: apply)
@@ -387,7 +398,7 @@ extension MainPanelView {
         }
     }
 
-    func layoutToolbar(animatedNeighbors: Bool = false) {
+    func layoutToolbar(animatedNeighbors: Bool = false, animated: Bool = false, filterOpenOverride: Bool? = nil) {
         let w = headerContainer.bounds.width
         headerDragBackground.frame = headerContainer.bounds
         toolbarFrames.removeAll()
@@ -398,6 +409,8 @@ extension MainPanelView {
         let btnSize: CGFloat = 28
         let spacing: CGFloat = 4
         let y: CGFloat = 10
+        let revealHoverItems = isToolbarHoverRevealed()
+        let shouldAnimateFrames = animated && !DotistMotion.shouldReduceMotion
 
         if let collapseView = toolbarItemViews[.collapse] {
             let f = CGRect(x: right - btnSize, y: y, width: btnSize, height: btnSize)
@@ -411,13 +424,27 @@ extension MainPanelView {
         }
 
         let items = sortableToolbarItems
+        var leftmostVisibleX = right + spacing
         for item in items.reversed() {
             guard let view = toolbarItemViews[item] else { continue }
+            let visible = isToolbarItemVisible(item, revealHoverItems: revealHoverItems, filterOpenOverride: filterOpenOverride)
             let dx = toolbarDrag?.offset(for: item) ?? 0
-            let baseFrame = CGRect(x: right - btnSize, y: y, width: btnSize, height: btnSize)
+            // Compact visible active buttons rightward next to collapse at rest so the top-left
+            // view title gets generous width without an empty gap; hover expands all buttons smoothly.
+            let targetX: CGFloat
+            if revealHoverItems || visible {
+                targetX = right - btnSize
+                right -= btnSize + spacing
+                if visible {
+                    leftmostVisibleX = min(leftmostVisibleX, targetX)
+                }
+            } else {
+                targetX = right - btnSize
+            }
+            let baseFrame = CGRect(x: targetX, y: y, width: btnSize, height: btnSize)
             let shifted = baseFrame.offsetBy(dx: dx, dy: 0)
             view.layer?.zPosition = toolbarDrag?.item == item ? 1 : 0
-            if animatedNeighbors && toolbarDrag?.item != item && !DotistMotion.shouldReduceMotion {
+            if (shouldAnimateFrames || (animatedNeighbors && toolbarDrag?.item != item)) && !DotistMotion.shouldReduceMotion {
                 DotistMotion.animate(duration: 0.16, timing: .easeOut) {
                     view.animator().frame = shifted
                 }
@@ -425,8 +452,9 @@ extension MainPanelView {
                 view.frame = shifted
             }
             toolbarFrames[item] = convert(baseFrame, from: headerContainer)
-            right -= btnSize + spacing
         }
+
+        layoutActiveFilterLine(leftmostButtonX: leftmostVisibleX, animated: shouldAnimateFrames)
     }
 
     var currentScopeLabel: String {
@@ -438,9 +466,7 @@ extension MainPanelView {
     }
 
     func rebuildFilterStripButtons() {
-        var filters = model.settings.filters
-        let planIndex = min(3, filters.count)
-        filters.insert(contentsOf: TaskPlanScope.allCases.map(\.rawValue), at: planIndex)
+        let filters = model.settings.filters.filter { $0 != "done" }
 
         if filterButtons.map(\.filterID) == filters {
             for (index, id) in filters.enumerated() {
@@ -521,18 +547,34 @@ extension MainPanelView {
         } else {
             todayCountLabel.isHidden = true
         }
-        layoutActiveFilterLine()
+        layoutToolbar()
     }
 
-    func layoutActiveFilterLine() {
-        let w = activeFilterLineView.bounds.width
-        var right = w - 16
+    func layoutActiveFilterLine(leftmostButtonX: CGFloat? = nil, animated: Bool = false) {
+        let w = headerContainer.bounds.width
+        let rightLimit = (leftmostButtonX ?? (w - 13)) - 10
+        let leftX: CGFloat = TaskRowMetrics.inset
+        let availableW = max(0, rightLimit - leftX)
+        let hasText = !activeFilterLabel.title.isEmpty
+        // Yield gracefully when hovering expands all 8 toolbar buttons on a narrow panel.
+        let showTitle = hasText && availableW >= 44
+        activeFilterLineView.frame = CGRect(x: leftX, y: 10, width: availableW, height: 28)
+
+        let countW = todayCountLabel.isHidden ? 0 : ceil(todayCountLabel.intrinsicContentSize.width)
+        let countGap: CGFloat = countW > 0 ? 5 : 0
+        let maxLabelW = max(0, availableW - countW - countGap)
+        let labelW = min(maxLabelW, ceil(activeFilterLabel.intrinsicContentSize.width))
+        activeFilterLabel.frame = CGRect(x: 0, y: 3, width: labelW, height: 22)
         if !todayCountLabel.isHidden {
-            let cw = ceil(todayCountLabel.intrinsicContentSize.width)
-            todayCountLabel.frame = CGRect(x: right - cw, y: 0, width: cw, height: 22)
-            right -= cw + 5
+            todayCountLabel.frame = CGRect(x: labelW + countGap, y: 3, width: countW, height: 22)
         }
-        activeFilterLabel.frame = CGRect(x: 16, y: 0, width: max(0, right - 16), height: 22)
+
+        let targetAlpha: CGFloat = showTitle ? 1 : 0
+        if animated && !DotistMotion.shouldReduceMotion {
+            activeFilterLineView.animator().alphaValue = targetAlpha
+        } else {
+            activeFilterLineView.alphaValue = targetAlpha
+        }
     }
 
     func rebuildTagBar() {

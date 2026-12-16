@@ -75,7 +75,7 @@ final class CompletedSubtaskVisibilityTests: XCTestCase {
         window.contentView = panel
         defer { window.close() }
 
-        for (index, hidden) in [false, true, false].enumerated() {
+        for (index, viewingArchive) in [false, true, false].enumerated() {
             if index > 0 {
                 let toggle = try XCTUnwrap(allSubviews(in: panel).first {
                     $0.accessibilityIdentifier() == "completion-filter"
@@ -86,7 +86,7 @@ final class CompletedSubtaskVisibilityTests: XCTestCase {
             _ = try render(panel, scale: 2)
             panel.refreshCachedFramesFromTable()
             let orderedIDs = panel.rowFrames.map(\.task.id)
-            let expectedIDs = hidden ? [parent.id, open.id] : [parent.id, done.id, open.id]
+            let expectedIDs = viewingArchive ? [parent.id, done.id] : [parent.id, open.id]
             XCTAssertEqual(orderedIDs.count, expectedIDs.count, "Task tree must not render duplicate rows: \(orderedIDs)")
             XCTAssertEqual(Set(orderedIDs), Set(expectedIDs))
             let progress = try XCTUnwrap(allSubviews(in: panel).first {
@@ -96,7 +96,7 @@ final class CompletedSubtaskVisibilityTests: XCTestCase {
                 .replacingOccurrences(of: "{done}", with: "1")
                 .replacingOccurrences(of: "{total}", with: "2")
             XCTAssertEqual(progress.accessibilityLabel(), expected,
-                           "The real parent badge must stay 1/2, including while its completed child is hidden")
+                           "The real parent badge must stay 1/2, including while its completed child is archived")
             XCTAssertEqual(progress.accessibilityValue() as? String, "1/2")
             XCTAssertFalse(window.isVisible)
         }

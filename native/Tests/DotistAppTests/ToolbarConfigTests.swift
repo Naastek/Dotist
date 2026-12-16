@@ -144,6 +144,34 @@ final class ToolbarConfigTests: XCTestCase {
         XCTAssertEqual(state.scope, "today", "Toggling completion archive off must restore previous scope")
         XCTAssertEqual(panel.customStart, "2026-12-01", "Toggling completion archive off must restore previous custom range")
 
+        // Header title sits in the top-left of headerContainer, never collides with toolbar buttons,
+        // and enjoys generous width when toolbar buttons compact at rest.
+        panel.customStart = nil
+        panel.customEnd = nil
+        state.scope = "tomorrow"
+        panel.panelHovered = false
+        panel.updateActiveFilterLine()
+        panel.updateToolbarVisibility(animated: false)
+        panel.layoutSubtreeIfNeeded()
+        XCTAssertTrue(panel.activeFilterLineView.superview === panel.headerContainer)
+        XCTAssertEqual(panel.activeFilterLineView.alphaValue, 1.0, accuracy: 0.01)
+        XCTAssertGreaterThan(panel.activeFilterLineView.frame.width, 180, "Compacted toolbar at rest must leave generous room for top-left title")
+        let filterBtnAtRest = try XCTUnwrap(panel.toolbarItemViews[.filter])
+        XCTAssertLessThanOrEqual(panel.activeFilterLineView.frame.maxX, filterBtnAtRest.frame.minX)
+
+        // Hover-expanding all 8 buttons must keep title strictly left of the leftmost button (no overlap).
+        panel.panelHovered = true
+        panel.updateToolbarVisibility(animated: false)
+        panel.layoutSubtreeIfNeeded()
+        let leftmostHoveredX = panel.toolbarItemViews.values.map(\.frame.minX).min() ?? 0
+        XCTAssertLessThanOrEqual(panel.activeFilterLineView.frame.maxX, leftmostHoveredX)
+
+        // Filter strip excludes removed plan scopes and duplicate done scope.
+        let stripIDs = panel.filterButtons.map(\.filterID)
+        XCTAssertFalse(stripIDs.contains("plan-today"))
+        XCTAssertFalse(stripIDs.contains("plan-week"))
+        XCTAssertFalse(stripIDs.contains("done"))
+
         // 3. Transient popover auto-close on mouseDown must prevent mouseUp from immediately reopening it.
         let anchor = try XCTUnwrap(panel.toolbarItemViews[.color])
         panel.clearPopoverState(closedKind: .color, recordRecentClose: true)

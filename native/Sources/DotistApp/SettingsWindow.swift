@@ -870,7 +870,7 @@ final class SettingsWindowView: FlippedView {
         )
         filterOrderRow.setAccessibilityIdentifier("settings-filter-order")
 
-        let allIDs = ["today", "all", "tomorrow", "week", "nextweek", "next7", "overdue", "undated", "done"]
+        let allIDs = ["today", "all", "tomorrow", "week", "nextweek", "next7", "overdue", "undated"]
         let disabledIDs = allIDs.filter { !model.settings.filters.contains($0) }
         var filterRows: [NSView] = [filterOrderRow]
         for id in disabledIDs {

@@ -729,7 +729,6 @@ extension MainPanelView: NSTextFieldDelegate {
         let submittedReminderAt = composerReminderAt
         let submittedRepeatRule = composerRepeatRule
         let shouldAutoEnableNotifications = submittedReminderAt != nil && !model.settings.notificationsEnabled
-        let plan = state.planScope
         let selectedCategory = dropGroupIDs.contains(category) ? category : DotistGroup.inboxID
         composerSubmitting = true
         model.change(completed: { [weak self] in
@@ -757,7 +756,6 @@ extension MainPanelView: NSTextFieldDelegate {
                 title: entry.title,
                 category: selectedCategory,
                 dueDate: entry.day,
-                plan: plan,
                 reminderAt: submittedReminderAt,
                 repeatRule: submittedRepeatRule
             )
@@ -783,7 +781,7 @@ extension MainPanelView: NSTextFieldDelegate {
         guard let title = TaskDraftFlow.newTaskTitleToSave(rawTitle) else { clearInputs(); reloadListEntries(); return }
         let sessionToken = draftSessionToken
         savingGroupDraftSessionToken = sessionToken
-        let snapshot = FailedDraftSnapshot(sessionToken: sessionToken, anchorID: nil, groupID: group.id, title: rawTitle, parentID: nil, plan: nil, height: 32)
+        let snapshot = FailedDraftSnapshot(sessionToken: sessionToken, anchorID: nil, groupID: group.id, title: rawTitle, parentID: nil, height: 32)
         var created: DotistTask?
         model.change(completed: { [weak self] in
             guard let self else { return }
@@ -882,7 +880,6 @@ extension MainPanelView: NSTextFieldDelegate {
             draftAfterTaskID = anchorID
             draftTitle = snapshot.title
             draftParentID = snapshot.parentID
-            draftPlan = snapshot.plan
             draftHeight = snapshot.height
             reloadListEntries()
         } else if let groupID = snapshot.groupID, model.groups.contains(where: { $0.id == groupID }) {
@@ -907,11 +904,10 @@ extension MainPanelView: NSTextFieldDelegate {
         let rawDraft = draftTitle
         let titleToSave = TaskDraftFlow.newTaskTitleToSave(rawDraft)
         let parent = draftParentID
-        let plan = draftPlan
         let savedHeight = draftHeight
         let task = model.tasks.first(where: { $0.id == anchorID })
         let sessionToken = draftSessionToken
-        let snapshot = FailedDraftSnapshot(sessionToken: sessionToken, anchorID: anchorID, groupID: nil, title: rawDraft, parentID: parent, plan: plan, height: savedHeight)
+        let snapshot = FailedDraftSnapshot(sessionToken: sessionToken, anchorID: anchorID, groupID: nil, title: rawDraft, parentID: parent, height: savedHeight)
         clearDraft()
         reloadListEntries()
         if let task, let titleToSave {
@@ -921,7 +917,7 @@ extension MainPanelView: NSTextFieldDelegate {
                 self?.preserveFailedDraft(snapshot)
             }) { store in
                 let newTask = try store.addTask(title: titleToSave, category: task.category, parentId: parent,
-                                                dueDate: plan == nil ? task.dueDate : nil, plan: plan)
+                                                dueDate: task.dueDate)
                 let hierarchy = TaskHierarchy(try store.listTasks())
                 let anchor = ([task] + hierarchy.ancestors(of: task.id)).first { $0.parentId == parent }
                 if let anchor { try store.reorder(newTask.id, relativeTo: anchor.id, after: true, allTasks: false) }
@@ -942,7 +938,7 @@ extension MainPanelView: NSTextFieldDelegate {
         let rawTitle = groupTitles[groupID] ?? ""
         let titleToSave = TaskDraftFlow.newTaskTitleToSave(rawTitle)
         let sessionToken = draftSessionToken
-        let snapshot = FailedDraftSnapshot(sessionToken: sessionToken, anchorID: nil, groupID: groupID, title: rawTitle, parentID: nil, plan: nil, height: 32)
+        let snapshot = FailedDraftSnapshot(sessionToken: sessionToken, anchorID: nil, groupID: groupID, title: rawTitle, parentID: nil, height: 32)
         addingToGroup = nil
         groupTitles.removeValue(forKey: groupID)
         reloadListEntries()
@@ -1038,7 +1034,7 @@ extension MainPanelView: NSTextFieldDelegate {
     }
 
     func clearEditing() { editingTaskID = nil; editedTitle = ""; editHeight = 32; editClickWindowPoint = nil; pendingEdit = nil }
-    func clearDraft() { draftAfterTaskID = nil; draftTitle = ""; draftParentID = nil; draftHeight = 32; draftPlan = nil }
+    func clearDraft() { draftAfterTaskID = nil; draftTitle = ""; draftParentID = nil; draftHeight = 32 }
     func clearInputs() {
         clearDraft(); clearEditing(); addingToGroup = nil; groupTitles.removeAll()
     }
@@ -1048,7 +1044,6 @@ extension MainPanelView: NSTextFieldDelegate {
         draftSessionToken &+= 1
         draftAfterTaskID = task.id
         draftParentID = asChild && model.depth(of: task) < 4 ? task.id : task.parentId
-        draftPlan = state.planScope
         let depth = draftParentID.flatMap { id in model.tasks.first { $0.id == id } }.map { model.depth(of: $0) + 1 } ?? 0
         draftHeight = TaskRowMetrics.height(depth, titleHeight: 20)
         reloadListEntries()
@@ -1061,9 +1056,8 @@ extension MainPanelView: NSTextFieldDelegate {
         let sessionToken = draftSessionToken
         savingDraftSessionToken = sessionToken
         let parent = draftParentID
-        let plan = draftPlan
         let savedHeight = draftHeight
-        let snapshot = FailedDraftSnapshot(sessionToken: sessionToken, anchorID: task.id, groupID: nil, title: rawDraft, parentID: parent, plan: plan, height: savedHeight)
+        let snapshot = FailedDraftSnapshot(sessionToken: sessionToken, anchorID: task.id, groupID: nil, title: rawDraft, parentID: parent, height: savedHeight)
         var created: DotistTask?
         model.change(completed: { [weak self] in
             guard let self else { return }
@@ -1088,7 +1082,7 @@ extension MainPanelView: NSTextFieldDelegate {
             self.model.error = nil
         }) { store in
             let newTask = try store.addTask(title: title, category: task.category, parentId: parent,
-                                            dueDate: plan == nil ? task.dueDate : nil, plan: plan)
+                                            dueDate: task.dueDate)
             let hierarchy = TaskHierarchy(try store.listTasks())
             let anchor = ([task] + hierarchy.ancestors(of: task.id)).first { $0.parentId == parent }
             if let anchor { try store.reorder(newTask.id, relativeTo: anchor.id, after: true, allTasks: false) }

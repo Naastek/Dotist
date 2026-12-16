@@ -1,7 +1,7 @@
 import Foundation
 
 final class SettingsStore: @unchecked Sendable {
-    static let filterIDs = ["today", "all", "tomorrow", "week", "nextweek", "next7", "overdue", "undated", "done"]
+    static let filterIDs = ["today", "all", "tomorrow", "week", "nextweek", "next7", "overdue", "undated"]
     private let path: URL
     private let lock = NSLock()
     private var value: DotistSettings

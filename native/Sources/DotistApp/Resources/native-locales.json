@@ -1,11 +1,5 @@
 {
   "en": {
-    "计划": "Plan",
-    "今日计划": "Today’s plan",
-    "本周计划": "This week’s plan",
-    "移出计划": "Remove from plan",
-    "没有今日计划": "No tasks planned for today",
-    "没有本周计划": "No tasks in this week’s plan",
     "请先恢复任务再安排计划": "Reopen the task before planning it",
     "今天还有 {n} 件未完成任务（含逾期）": "{n} unfinished tasks for today, including overdue tasks",
     "设为当前聚焦": "Focus This Task",
@@ -272,12 +266,6 @@
     "更早": "Earlier"
   },
   "zh-TW": {
-    "计划": "計畫",
-    "今日计划": "今日計畫",
-    "本周计划": "本週計畫",
-    "移出计划": "移出計畫",
-    "没有今日计划": "沒有今日計畫",
-    "没有本周计划": "沒有本週計畫",
     "请先恢复任务再安排计划": "請先恢復任務再安排計畫",
     "今天还有 {n} 件未完成任务（含逾期）": "今天還有 {n} 件未完成任務（含逾期）",
     "设为当前聚焦": "設為目前聚焦",
@@ -544,12 +532,6 @@
     "更早": "更早"
   },
   "fr": {
-    "计划": "Planifier",
-    "今日计划": "Plan du jour",
-    "本周计划": "Plan de la semaine",
-    "移出计划": "Retirer du plan",
-    "没有今日计划": "Aucune tâche prévue aujourd’hui",
-    "没有本周计划": "Aucune tâche dans le plan de la semaine",
     "请先恢复任务再安排计划": "Rouvrez la tâche avant de la planifier",
     "今天还有 {n} 件未完成任务（含逾期）": "{n} tâches restantes pour aujourd’hui, y compris les tâches en retard",
     "设为当前聚焦": "Mettre au premier plan",
@@ -816,12 +798,6 @@
     "更早": "Plus ancien"
   },
   "de": {
-    "计划": "Planen",
-    "今日计划": "Tagesplan",
-    "本周计划": "Wochenplan",
-    "移出计划": "Aus dem Plan entfernen",
-    "没有今日计划": "Heute sind keine Aufgaben geplant",
-    "没有本周计划": "Keine Aufgaben im Wochenplan",
     "请先恢复任务再安排计划": "Öffne die Aufgabe erneut, bevor du sie einplanst",
     "今天还有 {n} 件未完成任务（含逾期）": "{n} offene Aufgaben für heute, einschließlich überfälliger Aufgaben",
     "设为当前聚焦": "Auf diese Aufgabe fokussieren",

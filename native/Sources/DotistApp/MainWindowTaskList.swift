@@ -761,8 +761,6 @@ extension MainPanelView: NSTableViewDataSource, NSTableViewDelegate {
             if upcomingOpen && !values.upcoming.matches.isEmpty {
                 addDisclosure("接下来 {n} 天".replacingOccurrences(of: "{n}", with: "7"), result: values.upcoming, upcoming: true, gap: hasSection ? 20 : 0)
             }
-        } else if let plan = state.planScope {
-            addFlat(dateFilterResult(), section: plan.rawValue)
         } else {
             let result = dateFilterResult()
             if customDateRange == nil && state.scope == "overdue" {

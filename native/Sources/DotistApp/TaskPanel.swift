@@ -98,7 +98,6 @@ final class TaskPanelState: ObservableObject {
     @Published var folded: Set<String> = []
 
     static func scopeLabel(_ id: String) -> String {
-        if let plan = TaskPlanScope(rawValue: id) { return plan.title }
         switch id {
         case "today": return "今天"
         case "tomorrow": return "明天"
@@ -114,7 +113,6 @@ final class TaskPanelState: ObservableObject {
 
     var dateFilterActive: Bool { customStart != nil || scope != "all" }
     var isTodayAgenda: Bool { customStart == nil && scope == "today" }
-    var planScope: TaskPlanScope? { customStart == nil ? TaskPlanScope(rawValue: scope) : nil }
 
     func todayAgenda(in model: AppModel, now: Date = Date(), calendar: Calendar = .current) -> TaskTodaySections? {
         guard isTodayAgenda else { return nil }
@@ -161,10 +159,6 @@ final class TaskPanelState: ObservableObject {
         self.collapseStore = store
         collapseObservation = store.$ids.sink { [weak self] in self?.collapsedGroups = $0 }
     }
-}
-
-extension TaskPlanScope {
-    var title: String { self == .today ? "今日计划" : "本周计划" }
 }
 
 /// Pure AppKit independent group panel window controller.

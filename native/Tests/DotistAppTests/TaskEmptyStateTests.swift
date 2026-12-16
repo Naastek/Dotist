@@ -237,7 +237,7 @@ final class TaskEmptyStateTests: XCTestCase {
         let model = try AppModel(store: store)
         let expectedHintKey = try XCTUnwrap(TaskEmptyState(scope: "all", groupID: "work").hint)
 
-        for scope in ["all", "tomorrow", "week", "undated", TaskPlanScope.today.rawValue, TaskPlanScope.week.rawValue] {
+        for scope in ["all", "tomorrow", "week", "undated"] {
             let state = TaskPanelState(groupID: "work", scope: scope, collapseStore: TaskGroupCollapseStore(defaults: defaults))
             let panel = MainPanelView(
                 model: model,
@@ -304,12 +304,6 @@ final class TaskEmptyStateTests: XCTestCase {
             XCTAssertEqual(created.title, "Keep this draft")
             XCTAssertEqual(created.category, "work")
             XCTAssertEqual(created.dueDate, TaskEmptyState(scope: scope, groupID: "work").dueDate)
-            if let plan = TaskPlanScope(rawValue: scope) {
-                XCTAssertNil(created.dueDate)
-                XCTAssertEqual(created.plannedDay != nil, plan == .today)
-                XCTAssertNotNil(created.plannedWeekStart)
-                XCTAssertEqual(model.filteredTasks(scope: scope, groupID: "work").matches.map(\.id), [created.id])
-            }
             try store.deleteTask(created.id)
             try await Task.sleep(for: .milliseconds(80))
         }

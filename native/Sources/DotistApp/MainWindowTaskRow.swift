@@ -1633,31 +1633,8 @@ extension MainPanelView {
             })
         }
 
-        // Section 2: Plan, Due Date & Group
+        // Section 2: Due Date & Group
         menu.addItem(.separator())
-
-        if !task.completed {
-            let planItem = NSMenuItem(title: model.text("计划"), action: nil, keyEquivalent: "")
-            planItem.image = ContextMenuActionItem.menuSymbol("sun.max")
-            let planMenu = NSMenu()
-            let active = TaskFiltering([]).planScope(for: task)
-            for scope in TaskPlanScope.allCases {
-                let sym = scope == .today ? "sun.max" : "calendar.badge.clock"
-                let item = ContextMenuActionItem(title: model.text(scope.title), symbol: sym) { [weak self] in
-                    self?.model.change { _ = try $0.setPlan(task.id, scope: scope) }
-                }
-                item.state = active == scope ? .on : .off
-                planMenu.addItem(item)
-            }
-            if active != nil {
-                planMenu.addItem(.separator())
-                planMenu.addItem(ContextMenuActionItem(title: model.text("移出计划"), symbol: "xmark.circle") { [weak self] in
-                    self?.model.change { _ = try $0.setPlan(task.id, scope: nil) }
-                })
-            }
-            planItem.submenu = planMenu
-            menu.addItem(planItem)
-        }
 
         if !task.completed, let due = task.dueDate, due < Date().dotistDay {
             menu.addItem(ContextMenuActionItem(title: model.text("顺延到今天"), symbol: "sun.max") { [weak self] in

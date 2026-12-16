@@ -208,7 +208,7 @@ final class DateFilterAnimationTests: XCTestCase {
                 let bottom = panel.filterStripClipView.frame.maxY
                 XCTAssertGreaterThanOrEqual(headerY, bottom - 0.5, "The first group HEADER must clear the strip")
                 if phase == "before" { initialY = headerY }
-                if phase == "expanded" { XCTAssertEqual(headerY - initialY, 34, accuracy: 0.5) }
+                if phase == "expanded" { XCTAssertEqual(headerY - initialY, 42, accuracy: 0.5) }
                 if phase == "after" { XCTAssertEqual(headerY, initialY, accuracy: 0.5) }
                 let frame = panel.convert(horizontal.bounds, from: horizontal)
                 XCTAssertEqual(frame.minX, 16, accuracy: 0.5)
@@ -318,7 +318,7 @@ final class DateFilterAnimationTests: XCTestCase {
         panel.refreshCachedFramesFromTable()
         let expanded = try XCTUnwrap(panel.rowFrames.first).frame
         print("PUSHDOWN regression before=\(before) expanded=\(expanded)")
-        XCTAssertEqual(expanded.minY - before.minY, 34, accuracy: 0.5,
+        XCTAssertEqual(expanded.minY - before.minY, 42, accuracy: 0.5,
                        "Expansion must reserve a real row and move content, rather than cover it")
         XCTAssertEqual(expanded.height, before.height)
         XCTAssertEqual(fixture.window.frame, window)
@@ -412,12 +412,14 @@ final class DateFilterAnimationTests: XCTestCase {
             let expanded = try await snapshot("expanded")
             XCTAssertNotEqual(rendered["opening-middle"], rendered["collapsed"], "Opening must render a real middle frame")
             XCTAssertNotEqual(rendered["opening-middle"], rendered["expanded"])
-            for index in 0...2 {
+            for index in [0, 2] {
                 XCTAssertGreaterThan(middle[index], before[index], "Content must move during expansion")
                 XCTAssertLessThan(middle[index], expanded[index])
-                XCTAssertEqual(expanded[index] - before[index], 34, accuracy: 0.5)
+                XCTAssertEqual(expanded[index] - before[index], 42, accuracy: 0.5)
             }
-            XCTAssertEqual(expanded[5], before[5] - 34, accuracy: 0.5, "Only the list viewport gives up space")
+            // Active filter summary lives in the top header bar and stays fixed while content pushes down.
+            XCTAssertEqual(expanded[1], before[1], accuracy: 0.5)
+            XCTAssertEqual(expanded[5], before[5] - 42, accuracy: 0.5, "Only the list viewport gives up space")
             for sample in [middle, expanded] {
                 XCTAssertEqual(sample[3], before[3], accuracy: 0.5, "Opening must preserve scroll position")
                 XCTAssertEqual(sample[4], before[4], accuracy: 0.5, "Composer remains at the bottom")
@@ -640,7 +642,7 @@ final class DateFilterAnimationTests: XCTestCase {
         presentation.toggle()
         _ = try await fixture.capture(scale: 2)
         panel.refreshCachedFramesFromTable()
-        XCTAssertEqual(try XCTUnwrap(panel.rowFrames.first).frame.minY - initial.minY, 34, accuracy: 0.5)
+        XCTAssertEqual(try XCTUnwrap(panel.rowFrames.first).frame.minY - initial.minY, 42, accuracy: 0.5)
         presentation.dismiss()
         _ = try await fixture.capture(scale: 2)
         panel.refreshCachedFramesFromTable()

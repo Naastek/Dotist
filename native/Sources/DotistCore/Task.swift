@@ -20,8 +20,6 @@ public struct DotistTask: Codable, Identifiable, Equatable, Sendable {
     public let parentId: String?
     public let dueDate: String?
     public let startDate: String?
-    public internal(set) var plannedDay: String? = nil
-    public internal(set) var plannedWeekStart: String? = nil
     public internal(set) var reminderAt: String? = nil
     public internal(set) var repeatRule: String? = nil
     public internal(set) var repeatNextId: String? = nil
@@ -50,8 +48,6 @@ public struct DotistTask: Codable, Identifiable, Equatable, Sendable {
             dueDate: dueDate,
             startDate: startDate
         )
-        copy.plannedDay = plannedDay
-        copy.plannedWeekStart = plannedWeekStart
         copy.reminderAt = reminderAt
         copy.repeatRule = repeatRule
         copy.repeatNextId = repeatNextId
@@ -78,12 +74,6 @@ public enum TaskTitleInput {
         let stripped = String(trimmed[range.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
         return stripped.isEmpty ? trimmed : stripped
     }
-}
-
-/// The user's intended work window, independent of the task's schedule.
-public enum TaskPlanScope: String, CaseIterable, Sendable {
-    case today = "plan-today"
-    case week = "plan-week"
 }
 
 public struct DotistGroup: Codable, Identifiable, Equatable, Sendable {

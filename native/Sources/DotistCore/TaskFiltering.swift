@@ -121,27 +121,6 @@ public struct TaskFiltering {
         }
     }
 
-    func planDates(for scope: TaskPlanScope?) -> (day: String?, weekStart: String?) {
-        guard let scope else { return (nil, nil) }
-        return (scope == .today ? day(now) : nil, range(scope: "week").start)
-    }
-
-    public func planScope(for task: DotistTask) -> TaskPlanScope? {
-        planScope(for: task, today: day(now), earliestWeekStart: earliestActiveWeekStart)
-    }
-
-    private var earliestActiveWeekStart: String { day(calendar.date(byAdding: .day, value: -6, to: now)!) }
-
-    private func planScope(for task: DotistTask, today: String, earliestWeekStart: String) -> TaskPlanScope? {
-        guard !task.completed, task.deletedAt == nil else { return nil }
-        if task.plannedDay == today { return .today }
-        // Evaluate on read so a missed midnight, sleep or restart needs no write.
-        // The stored start anchors the selected week even if system preferences change.
-        guard let start = task.plannedWeekStart, start >= earliestWeekStart, start <= today,
-              task.plannedDay.map({ $0 < today }) ?? true else { return nil }
-        return .week
-    }
-
     private func candidates(groupID: String?, tag: String?) -> [DotistTask] {
         let family = tag.map { TaskTags.filter(tasks, tag: $0) } ?? tasks
         return family.filter { groupID == nil || $0.category == groupID }
@@ -178,11 +157,6 @@ public struct TaskFiltering {
                        customRange: TaskDateRange? = nil, completed: Bool = false) -> TaskFilterResult {
         let candidates = candidates(groupID: groupID, tag: tag)
         let today = day(now)
-        if customRange == nil, let plan = TaskPlanScope(rawValue: scope) {
-            let earliest = earliestActiveWeekStart
-            let matches = completed ? [] : candidates.filter { planScope(for: $0, today: today, earliestWeekStart: earliest) == plan }
-            return result(matches, within: candidates)
-        }
         let bounds = customRange ?? range(scope: scope)
         let matches = candidates.filter { task in
             // An explicit calendar range always takes precedence over a preset.

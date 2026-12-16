@@ -24,16 +24,15 @@ final class DateFilterModelTests: XCTestCase {
         }
     }
 
-    func testPlanCacheDistinguishesDashTagFromNoTag() throws {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("dotist-plan-tag-\(UUID().uuidString)")
+    func testFilterCacheDistinguishesDashTagFromNoTag() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("dotist-dash-tag-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: directory) }
         let store = try TaskStore(databasePath: directory.appendingPathComponent("tasks.sqlite").path)
-        let tagged = try store.addTask(title: "Tagged #-", plan: .today)
-        _ = try store.addTask(title: "Not tagged", plan: .today)
+        let tagged = try store.addTask(title: "Tagged #-")
+        _ = try store.addTask(title: "Not tagged")
         let model = try AppModel(store: store)
-        let scope = TaskPlanScope.today.rawValue
-        XCTAssertEqual(model.filteredTasks(scope: scope).matches.count, 2)
-        XCTAssertEqual(model.filteredTasks(scope: scope, tag: "-").matches.map(\.id), [tagged.id])
+        XCTAssertEqual(model.filteredTasks(scope: "all").matches.count, 2)
+        XCTAssertEqual(model.filteredTasks(scope: "all", tag: "-").matches.map(\.id), [tagged.id])
     }
 
     func testPanelQueryKeepsDeepUngroupedMatchUnderCompletedAncestorAndIsolatesPanelTags() throws {

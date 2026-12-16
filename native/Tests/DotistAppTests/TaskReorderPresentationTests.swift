@@ -714,7 +714,7 @@ final class TaskReorderPresentationTests: XCTestCase {
                 XCTAssertEqual(scene.panel.contentTransitionView.outgoingOpacity, 0)
                 scene.assertNoInFlowHeaderOverlap()
             }
-            XCTAssertEqual(try XCTUnwrap(scene.runtime.pickupViewportFrame).minY - oldViewport.minY, -34, accuracy: 0.5)
+            XCTAssertEqual(try XCTUnwrap(scene.runtime.pickupViewportFrame).minY - oldViewport.minY, -42, accuracy: 0.5)
             let point = CGPoint(x: start.x, y: scene.headers()[1].maxY + 17)
             scene.runtime.send(.move(source.task.id, point))
             let target = try XCTUnwrap(scene.runtime.drag?.target)

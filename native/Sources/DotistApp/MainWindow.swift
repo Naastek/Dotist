@@ -95,7 +95,6 @@ final class MainPanelView: FlippedView {
     var draftAfterTaskID: String?
     var draftTitle = ""
     var draftParentID: String?
-    var draftPlan: TaskPlanScope?
     var draftHeight: CGFloat = 32
     var savingDraftSessionToken: UInt64?
     var draftSaving: Bool { savingDraftSessionToken == draftSessionToken }
@@ -110,7 +109,6 @@ final class MainPanelView: FlippedView {
         let groupID: String?
         let title: String
         let parentID: String?
-        let plan: TaskPlanScope?
         let height: CGFloat
     }
     var failedDraftRecoveryQueue: [FailedDraftSnapshot] = []
@@ -187,8 +185,8 @@ final class MainPanelView: FlippedView {
     let contentBelowFilterView = FlippedView()
     let contentClickObserver = DateFilterContentClickView()
     let composerClickObserver = DateFilterContentClickView()
-    let activeFilterLineView = FlippedView()
-    let activeFilterLabel = OpticalTextView(title: "", size: 12, language: "en", color: DotistDesign.faint)
+    let activeFilterLineView = HeaderTitleContainerView()
+    let activeFilterLabel = OpticalTextView(title: "", size: 13, weight: .medium, language: "en", color: DotistDesign.muted)
     let todayCountLabel = OpticalTextView(title: "", size: 12, language: "en", color: DotistDesign.faint)
 
     let focusBarContainer = FlippedView()
@@ -364,7 +362,6 @@ final class MainPanelView: FlippedView {
         addSubview(filterStripClipView)
 
         contentBelowFilterView.addSubview(contentClickObserver)
-        contentBelowFilterView.addSubview(activeFilterLineView)
         contentBelowFilterView.addSubview(tagBarView)
         contentBelowFilterView.addSubview(focusBarContainer)
         contentBelowFilterView.addSubview(listHostView)
@@ -760,11 +757,12 @@ final class MainPanelView: FlippedView {
 
         let filterFraction = filterPushdownMotion.fraction
         let filterH = (TaskDateFilterMetrics.rowHeight * filterFraction).rounded()
+        let filterBottomGap = (8 * filterFraction).rounded()
         filterStripClipView.frame = CGRect(x: 0, y: y, width: w, height: filterH)
         filterStripClipView.alphaValue = filterFraction
         filterStripClipView.isHidden = filterFraction <= 0.001
         layoutFilterStrip(width: w)
-        y += filterH
+        y += filterH + filterBottomGap
 
         let composerH = ComposerMetrics.barHeight
         let belowH = max(0, h - y - composerH)
@@ -773,9 +771,6 @@ final class MainPanelView: FlippedView {
         composerClickObserver.frame = composerAreaView.bounds
 
         var by: CGFloat = 0
-        activeFilterLineView.frame = CGRect(x: 0, y: by, width: w, height: 22)
-        layoutActiveFilterLine()
-        by += 22
 
         let hasTags = state.activeTag != nil && model.tagCounts.contains { $0.open > 0 }
         tagBarView.isHidden = !hasTags
@@ -828,17 +823,18 @@ final class MainPanelView: FlippedView {
         var y: CGFloat = errorLabel.isHidden ? 44 : 66
         let filterFraction = filterPushdownMotion.fraction
         let filterH = (TaskDateFilterMetrics.rowHeight * filterFraction).rounded()
+        let filterBottomGap = (8 * filterFraction).rounded()
         filterStripClipView.frame = CGRect(x: 0, y: y, width: w, height: filterH)
         filterStripClipView.alphaValue = filterFraction
         filterStripClipView.isHidden = filterFraction <= 0.001
-        y += filterH
+        y += filterH + filterBottomGap
 
         let composerH = ComposerMetrics.barHeight
         let belowH = max(0, h - y - composerH)
         contentBelowFilterView.frame = CGRect(x: 0, y: y, width: w, height: belowH)
         contentClickObserver.frame = contentBelowFilterView.bounds
 
-        var by: CGFloat = tagBarView.isHidden ? 22 : 46
+        var by: CGFloat = tagBarView.isHidden ? 0 : 24
         if !focusBarContainer.isHidden {
             focusBarContainer.frame = CGRect(x: 0, y: by, width: w, height: 48)
             by += 48
@@ -1063,4 +1059,10 @@ final class MainPanelView: FlippedView {
         interactionGuardView.rowFrames = clippedRows + Array(toolbarFrames.values)
         interactionGuardView.dragging = drag != nil
     }
+}
+
+/// Pass-through container for the top-left view title so dragging over the title still moves the window.
+@MainActor
+final class HeaderTitleContainerView: FlippedView {
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
 }
