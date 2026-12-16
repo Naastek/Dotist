@@ -189,7 +189,8 @@ final class DotistDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, N
             primary: true,
             isCompactOrAnimating: { [weak self] in self.map { $0.bubble || $0.animationInProgress } ?? false },
             sideTabDropTarget: { [weak self] point in self?.sideTabs?.updateTaskDrop(at: point) },
-            endSideTabDrop: { [weak self] in self?.sideTabs?.endTaskDrop() }
+            endSideTabDrop: { [weak self] in self?.sideTabs?.endTaskDrop() },
+            updater: updater
         )
         let hostView = FloatingPanelHostView(
             model: model,
@@ -225,7 +226,7 @@ final class DotistDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, N
         sideTabs = SideTabsController(parent: panel, model: model, state: mainState, motion: motion)
         installMenu()
         appliedLanguage = model.settings.language
-        menuBar = MenuBarController(model: model) { [weak self] action in self?.performMenuAction(action) }
+        menuBar = MenuBarController(model: model, updater: updater) { [weak self] action in self?.performMenuAction(action) }
         do {
             let manager = try GlobalShortcuts { [weak self] id in self?.performShortcut(id) }
             shortcuts = manager
@@ -674,6 +675,7 @@ final class DotistDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, N
         case "views": showViews()
         case "quick": showQuick()
         case "settings": showSettings()
+        case "update": updater.install()
         case "quit": NSApp.terminate(nil)
         default: break
         }

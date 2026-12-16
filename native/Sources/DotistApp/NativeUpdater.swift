@@ -5,6 +5,8 @@ import Sparkle
 @MainActor
 final class NativeUpdater: NSObject, ObservableObject, SPUUserDriver, SPUUpdaterDelegate {
     enum State { case idle, unconfigured, checking, upToDate, available, downloaded, downloading, installing, error }
+    static let defaultCheckInterval: TimeInterval = 4 * 60 * 60
+    static let launchBackgroundCheckDelay: TimeInterval = 8.0
     nonisolated static let supportedNoteLanguages = ["en", "zh-CN", "zh-TW", "fr", "de"]
     @Published private(set) var state: State = .idle
     @Published private(set) var version = ""
@@ -53,18 +55,38 @@ final class NativeUpdater: NSObject, ObservableObject, SPUUserDriver, SPUUpdater
         guard url.scheme == "https" || localTest else { return }
         let instance = SPUUpdater(hostBundle: .main, applicationBundle: .main, userDriver: self, delegate: self)
         updater = instance
-        instance.updateCheckInterval = 24 * 60 * 60
+        instance.updateCheckInterval = Self.defaultCheckInterval
         apply(model.settings)
         do {
             try instance.start()
             if localTest && Bundle.main.object(forInfoDictionaryKey: "DotistQATestCheckOnLaunch") as? Bool == true {
                 instance.checkForUpdatesInBackground()
+            } else if !localTest {
+                DispatchQueue.main.asyncAfter(deadline: .now() + Self.launchBackgroundCheckDelay) { [weak self] in
+                    guard let self,
+                          self.model.settings.autoCheckUpdates,
+                          self.state == .idle,
+                          let updater = self.updater,
+                          updater.canCheckForUpdates else { return }
+                    updater.checkForUpdatesInBackground()
+                }
             }
         }
         catch { state = .error; message = error.localizedDescription }
     }
 
     var busy: Bool { state == .checking || state == .downloading || state == .installing }
+    var hasPromptableUpdate: Bool {
+        state == .available || state == .downloading || state == .downloaded || state == .installing
+    }
+
+    #if DEBUG
+    func setPresentationForTesting(state: State, version: String = "", progress: Double? = nil) {
+        self.state = state
+        self.version = version
+        self.progress = progress
+    }
+    #endif
 
     nonisolated static func canonicalNoteLanguage(_ code: String) -> String {
         let lower = code.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()

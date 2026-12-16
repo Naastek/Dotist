@@ -38,6 +38,7 @@ final class OnDemandTimerDriver: ObservableObject {
 final class MainPanelView: FlippedView {
     let model: AppModel
     let state: TaskPanelState
+    let updater: NativeUpdater?
     let showViews: () -> Void
     let showSearch: () -> Void
     let showSettings: () -> Void
@@ -233,6 +234,7 @@ final class MainPanelView: FlippedView {
     let toastSecondaryButton = DotistPlainButton()
     let toastSecondaryLabel = OpticalTextView(title: "", size: 13, weight: .medium, language: "en", color: DotistDesign.muted)
     let toastCloseButton = DotistPlainButton()
+    let updatePillButton = UpdatePillButton()
     var toastTrackingArea: NSTrackingArea?
 
     let ghostConnectorView = TaskGhostConnectorView()
@@ -286,10 +288,12 @@ final class MainPanelView: FlippedView {
         isCompactOrAnimating: @escaping () -> Bool = { false },
         sideTabDropTarget: ((CGPoint) -> String?)? = nil,
         endSideTabDrop: (() -> Void)? = nil,
-        initialUpcomingOpen: Bool = false
+        initialUpcomingOpen: Bool = false,
+        updater: NativeUpdater? = nil
     ) {
         self.model = model
         self.state = state
+        self.updater = updater
         self.showViews = showViews
         self.showSearch = showSearch
         self.showSettings = showSettings
@@ -373,6 +377,12 @@ final class MainPanelView: FlippedView {
         addSubview(liftedBlockView)
         addSubview(toastContainer)
         addSubview(tagSuggestionsPopup)
+        updatePillButton.isHidden = true
+        updatePillButton.alphaValue = 0
+        updatePillButton.onAction = { [weak self] in
+            self?.updater?.install()
+        }
+        addSubview(updatePillButton)
     }
 
     private func setupOverlaysAndGuard() {
@@ -437,8 +447,15 @@ final class MainPanelView: FlippedView {
         }.store(in: &subscriptions)
 
         model.$settings.dropFirst().sink { [weak self] _ in
+            self?.updateUpdatePill(animated: false)
             self?.scheduleReload()
         }.store(in: &subscriptions)
+
+        updater?.objectWillChange
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                self?.updateUpdatePill(animated: true)
+            }.store(in: &subscriptions)
 
         model.$tagDescription.dropFirst().sink { [weak self] _ in
             DispatchQueue.main.async { [weak self] in
@@ -663,6 +680,7 @@ final class MainPanelView: FlippedView {
         contentBelowFilterView.isHidden = showingManager
         updateFocusBar()
         composerAreaView.isHidden = showingManager
+        updateUpdatePill(animated: false)
 
         if manageTags {
             let view = TagManagerView(
@@ -811,6 +829,7 @@ final class MainPanelView: FlippedView {
 
         ghostConnectorView.frame = bounds
         layoutToastAndSuggestions()
+        layoutUpdatePill()
         updateGuardRowFrames()
     }
 
@@ -1048,6 +1067,54 @@ final class MainPanelView: FlippedView {
         reloadListEntries()
         updateToolbarButtonStates()
         updateToolbarVisibility(animated: true)
+    }
+
+    func updateUpdatePill(animated: Bool = true) {
+        guard let updater, primary else {
+            updatePillButton.isHidden = true
+            updatePillButton.alphaValue = 0
+            return
+        }
+        let blockedByOverlay = manageGroups || manageTags || !toastContainer.isHidden || !tagSuggestionsPopup.isHidden
+        let shouldShow = updater.hasPromptableUpdate && !blockedByOverlay
+        if shouldShow {
+            updatePillButton.update(state: updater.state, version: updater.version, progress: updater.progress, model: model)
+            layoutUpdatePill()
+            if updatePillButton.isHidden {
+                updatePillButton.isHidden = false
+                if animated && !DotistMotion.shouldReduceMotion && window?.isVisible == true {
+                    DotistMotion.animate(duration: 0.16, timing: .easeOut) {
+                        self.updatePillButton.animator().alphaValue = 1
+                    }
+                } else {
+                    updatePillButton.alphaValue = 1
+                }
+            } else {
+                updatePillButton.alphaValue = 1
+            }
+        } else if !updatePillButton.isHidden {
+            if animated && !DotistMotion.shouldReduceMotion && window?.isVisible == true {
+                DotistMotion.animate(duration: 0.14, timing: .easeOut, changes: {
+                    self.updatePillButton.animator().alphaValue = 0
+                }, completion: { [weak self] in
+                    guard let self, self.updatePillButton.alphaValue < 0.01 else { return }
+                    self.updatePillButton.isHidden = true
+                })
+            } else {
+                updatePillButton.alphaValue = 0
+                updatePillButton.isHidden = true
+            }
+        }
+    }
+
+    func layoutUpdatePill() {
+        let w = bounds.width
+        let h = bounds.height
+        guard w > 0, h > 0 else { return }
+        let size = updatePillButton.intrinsicContentSize
+        let x = max(TaskRowMetrics.inset, w - TaskRowMetrics.inset - size.width)
+        let y = h - ComposerMetrics.barHeight - size.height - 8
+        updatePillButton.frame = CGRect(x: x, y: y, width: size.width, height: size.height)
     }
 
     func updateGuardRowFrames() {

@@ -6,6 +6,7 @@ import Foundation
 @MainActor
 final class MenuBarController: NSObject {
     private let model: AppModel
+    private let updater: NativeUpdater?
     private let perform: (String) -> Void
     private let now: () -> Date
     private(set) var item: NSStatusItem?
@@ -17,8 +18,9 @@ final class MenuBarController: NSObject {
     var rotateIntervalOverride: TimeInterval?
     #endif
 
-    init(model: AppModel, now: @escaping () -> Date = Date.init, perform: @escaping (String) -> Void) {
+    init(model: AppModel, updater: NativeUpdater? = nil, now: @escaping () -> Date = Date.init, perform: @escaping (String) -> Void) {
         self.model = model
+        self.updater = updater
         self.perform = perform
         self.now = now
         super.init()
@@ -93,6 +95,13 @@ final class MenuBarController: NSObject {
             entry.keyEquivalentModifierMask = modifiers
             if indented { entry.indentationLevel = 2 }
             menu.addItem(entry)
+        }
+        if let updater, updater.state == .available || updater.state == .downloaded {
+            let title = updater.version.isEmpty
+                ? model.text("立即更新")
+                : model.text("更新到 {version}").replacingOccurrences(of: "{version}", with: updater.version)
+            add(title, "update", translate: false)
+            menu.addItem(.separator())
         }
         add("显示窗口", "show")
         add("收起为悬浮球", "collapse")

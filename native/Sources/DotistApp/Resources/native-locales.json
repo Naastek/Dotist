@@ -263,7 +263,11 @@
     "返回待办": "Back to tasks",
     "已打开已完成": "Viewing completed",
     "待办列表": "Active tasks",
-    "更早": "Earlier"
+    "更早": "Earlier",
+    "更新": "Update",
+    "重启更新": "Restart",
+    "安装中…": "Installing…",
+    "更新到 {version}": "Update to {version}"
   },
   "zh-TW": {
     "请先恢复任务再安排计划": "請先恢復任務再安排計畫",
@@ -529,7 +533,11 @@
     "返回待办": "返回待辦",
     "已打开已完成": "已開啟已完成",
     "待办列表": "待辦清單",
-    "更早": "更早"
+    "更早": "更早",
+    "更新": "更新",
+    "重启更新": "重新啟動更新",
+    "安装中…": "安裝中…",
+    "更新到 {version}": "更新至 {version}"
   },
   "fr": {
     "请先恢复任务再安排计划": "Rouvrez la tâche avant de la planifier",
@@ -795,7 +803,11 @@
     "返回待办": "Retour aux tâches",
     "已打开已完成": "Tâches terminées ouvertes",
     "待办列表": "Tâches actives",
-    "更早": "Plus ancien"
+    "更早": "Plus ancien",
+    "更新": "Mettre à jour",
+    "重启更新": "Redémarrer",
+    "安装中…": "Installation…",
+    "更新到 {version}": "Mettre à jour vers {version}"
   },
   "de": {
     "请先恢复任务再安排计划": "Öffne die Aufgabe erneut, bevor du sie einplanst",
@@ -1061,6 +1073,10 @@
     "返回待办": "Zurück zu Aufgaben",
     "已打开已完成": "Erledigte geöffnet",
     "待办列表": "Offene Aufgaben",
-    "更早": "Früher"
+    "更早": "Früher",
+    "更新": "Aktualisieren",
+    "重启更新": "Neu starten",
+    "安装中…": "Installieren…",
+    "更新到 {version}": "Auf {version} aktualisieren"
   }
 }

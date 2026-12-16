@@ -537,10 +537,12 @@ extension MainPanelView: NSTextFieldDelegate {
                     }, completion: { [weak self] in
                         guard let self, self.toastVisibilityToken == token else { return }
                         self.toastContainer.isHidden = true
+                        self.updateUpdatePill(animated: true)
                     })
                 } else {
                     toastContainer.alphaValue = 0
                     toastContainer.isHidden = true
+                    updateUpdatePill(animated: false)
                 }
             }
             return
@@ -637,6 +639,7 @@ extension MainPanelView: NSTextFieldDelegate {
     }
 
     func layoutToastAndSuggestions() {
+        updateUpdatePill(animated: false)
         if !toastContainer.isHidden {
             let maxW = max(120, bounds.width - 32)
             let undoW: CGFloat = toastUndoButton.isHidden ? 0 : ceil(toastUndoLabel.intrinsicContentSize.width)
