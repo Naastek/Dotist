@@ -389,6 +389,7 @@ final class MainPanelView: FlippedView {
         interactionGuardView.cancel = { [weak self] in self?.cancelReorder() }
         interactionGuardView.undoRedo = { [weak self] redo in self?.handleUndoShortcut(redo: redo) ?? false }
         interactionGuardView.dismissEditor = { [weak self] in self?.dismissEditorFromOutsideClick() }
+        interactionGuardView.dismissEditorAfterControlClick = { [weak self] in self?.dismissEditorAfterControlClick() }
         interactionGuardView.onPointerDown = { [weak self] hitEditor in
             self?.hold.pointerInsideEditor = hitEditor
             self?.hold.dismissedEditingTaskID = nil

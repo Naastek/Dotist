@@ -976,4 +976,235 @@ final class EditDragAndInteractionRegressionTests: XCTestCase {
         XCTAssertEqual(try store.listTasks().first { $0.id == taskA.id }?.title, "任务一已修改 #alpha")
         XCTAssertEqual(model.undoEntries.count, 1, "Filtered-out edit must persist exactly once")
     }
+
+    /// Clicking the hover delete button (×) on another task while an inline editor is active
+    /// must not hide the button before hitTest or drop the click into editing that row;
+    /// it must delete the clicked task and cleanly commit/dismiss the previous editor.
+    func testClickingRowDeleteButtonWhileEditingDeletesTargetInsteadOfEnteringEdit() async throws {
+        let clock = LayoutMotionTestClock(reduceMotion: true)
+        defer { clock.restore() }
+        let (dir, store) = try makeStore()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let group = try store.addGroup(name: "测试组H")
+        let taskA = try store.addTask(title: "正在编辑的任务", category: group.id)
+        let taskB = try store.addTask(title: "要删除的任务", category: group.id)
+        let model = try AppModel(store: store)
+
+        let state = TaskPanelState(groupID: group.id)
+        let panel = MainPanelView(
+            model: model,
+            state: state,
+            showViews: {},
+            showSearch: {},
+            showSettings: {},
+            showGroupPanel: { _ in },
+            collapse: {}
+        )
+        let window = mountPanel(panel)
+        defer { window.makeFirstResponder(nil); window.close() }
+
+        panel.beginEditing(taskA)
+        panel.editedTitle = "正在编辑的任务-已改"
+        panel.reloadListEntries()
+        try await pumpPanel(panel)
+
+        let editor = try XCTUnwrap(firstView(of: TaskTextView.self, in: panel))
+        window.makeFirstResponder(editor)
+
+        let cellB = try XCTUnwrap(
+            allSubviews(in: panel).compactMap { $0 as? TaskRowCellView }.first {
+                $0.accessibilityIdentifier() == "task-row:\(taskB.id)"
+            }
+        )
+        let enterEvent = try XCTUnwrap(NSEvent.enterExitEvent(
+            with: .mouseEntered,
+            location: .zero,
+            modifierFlags: [],
+            timestamp: 0,
+            windowNumber: window.windowNumber,
+            context: nil,
+            eventNumber: 0,
+            trackingNumber: 0,
+            userData: nil
+        ))
+        cellB.mouseEntered(with: enterEvent)
+        cellB.layoutSubtreeIfNeeded()
+
+        let deleteBtn = try XCTUnwrap(
+            allSubviews(in: cellB).compactMap { $0 as? DotistPlainButton }.first {
+                $0.toolTip == model.text("删除")
+            }
+        )
+        let deleteCenterInWindow = deleteBtn.convert(NSPoint(x: deleteBtn.bounds.midX, y: deleteBtn.bounds.midY), to: nil)
+        let hitBefore = window.contentView?.hitTest(deleteCenterInWindow)
+        XCTAssertTrue(hitBefore === deleteBtn, "Hovered delete button must be the hit-test target before mouseDown")
+
+        // Route leftMouseDown through the interaction guard (exactly as AppKit's local monitor does).
+        let downEvent = try makeMouseEvent(type: .leftMouseDown, windowPoint: deleteCenterInWindow, window: window)
+        _ = panel.interactionGuardView.handleLocalEvent(downEvent)
+
+        // Immediately after the guard handles leftMouseDown (before AppKit dispatches mouseDown),
+        // the delete button must STILL be visible and hit-testable (not torn down by a synchronous reload).
+        let hitAfterGuard = window.contentView?.hitTest(deleteCenterInWindow)
+        XCTAssertTrue(
+            hitAfterGuard === deleteBtn,
+            "Delete button must remain hit-testable after interaction guard processes leftMouseDown"
+        )
+
+        // Fire the button press (simulating NSButtonCell completing mouse tracking).
+        XCTAssertTrue(deleteBtn.accessibilityPerformPress())
+        let upEvent = try makeMouseEvent(type: .leftMouseUp, windowPoint: deleteCenterInWindow, window: window)
+        _ = panel.interactionGuardView.handleLocalEvent(upEvent)
+
+        for _ in 0..<60 where model.busy || model.tasks.contains(where: { $0.id == taskB.id }) || panel.editingTaskID != nil {
+            try await Task.sleep(for: .milliseconds(15))
+        }
+
+        XCTAssertFalse(model.tasks.contains(where: { $0.id == taskB.id }), "Target task B must be deleted")
+        XCTAssertNil(panel.editingTaskID, "Previous inline editor on task A must be dismissed after control click")
+        XCTAssertEqual(try store.listTasks().first { $0.id == taskA.id }?.title, "正在编辑的任务-已改")
+    }
+
+    /// Clicking the hover add-subtask button (+) on another task while an inline editor is active
+    /// must open the new subtask draft and not let the deferred outside-click dismissal clobber it.
+    func testClickingRowAddSubtaskWhileEditingPreservesNewDraft() async throws {
+        let clock = LayoutMotionTestClock(reduceMotion: true)
+        defer { clock.restore() }
+        let (dir, store) = try makeStore()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let group = try store.addGroup(name: "测试组I")
+        let taskA = try store.addTask(title: "任务 A", category: group.id)
+        let taskB = try store.addTask(title: "任务 B", category: group.id)
+        let model = try AppModel(store: store)
+
+        let state = TaskPanelState(groupID: group.id)
+        let panel = MainPanelView(
+            model: model,
+            state: state,
+            showViews: {},
+            showSearch: {},
+            showSettings: {},
+            showGroupPanel: { _ in },
+            collapse: {}
+        )
+        let window = mountPanel(panel)
+        defer { window.makeFirstResponder(nil); window.close() }
+
+        panel.beginEditing(taskA)
+        panel.reloadListEntries()
+        try await pumpPanel(panel)
+
+        let cellB = try XCTUnwrap(
+            allSubviews(in: panel).compactMap { $0 as? TaskRowCellView }.first {
+                $0.accessibilityIdentifier() == "task-row:\(taskB.id)"
+            }
+        )
+        let enterEvent = try XCTUnwrap(NSEvent.enterExitEvent(
+            with: .mouseEntered,
+            location: .zero,
+            modifierFlags: [],
+            timestamp: 0,
+            windowNumber: window.windowNumber,
+            context: nil,
+            eventNumber: 0,
+            trackingNumber: 0,
+            userData: nil
+        ))
+        cellB.mouseEntered(with: enterEvent)
+        cellB.layoutSubtreeIfNeeded()
+
+        let addBtn = try XCTUnwrap(
+            allSubviews(in: cellB).compactMap { $0 as? DotistPlainButton }.first {
+                $0.toolTip == model.text("添加子任务")
+            }
+        )
+        let addCenterInWindow = addBtn.convert(NSPoint(x: addBtn.bounds.midX, y: addBtn.bounds.midY), to: nil)
+        _ = panel.interactionGuardView.handleLocalEvent(try makeMouseEvent(type: .leftMouseDown, windowPoint: addCenterInWindow, window: window))
+        XCTAssertTrue(window.contentView?.hitTest(addCenterInWindow) === addBtn)
+        XCTAssertTrue(addBtn.accessibilityPerformPress())
+        _ = panel.interactionGuardView.handleLocalEvent(try makeMouseEvent(type: .leftMouseUp, windowPoint: addCenterInWindow, window: window))
+
+        try await pumpPanel(panel)
+        XCTAssertEqual(panel.draftAfterTaskID, taskB.id, "Newly opened subtask draft must remain active after deferred dismissal tick")
+        XCTAssertNil(panel.editingTaskID)
+    }
+
+    /// In-place reloads with unchanged row IDs must preserve TaskRowCellView hover visibility,
+    /// and row/group tracking areas must use .activeAlways for the floating non-activating panel.
+    func testInPlaceReloadPreservesRowHoverAndUsesActiveAlwaysTrackingAreas() async throws {
+        let clock = LayoutMotionTestClock(reduceMotion: true)
+        defer { clock.restore() }
+        let (dir, store) = try makeStore()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let group = try store.addGroup(name: "测试组J")
+        let task = try store.addTask(title: "悬停保活任务", category: group.id)
+        let model = try AppModel(store: store)
+
+        let state = TaskPanelState(groupID: group.id)
+        let panel = MainPanelView(
+            model: model,
+            state: state,
+            showViews: {},
+            showSearch: {},
+            showSettings: {},
+            showGroupPanel: { _ in },
+            collapse: {}
+        )
+        let window = mountPanel(panel)
+        defer { window.makeFirstResponder(nil); window.close() }
+        try await pumpPanel(panel)
+
+        let cell = try XCTUnwrap(
+            allSubviews(in: panel).compactMap { $0 as? TaskRowCellView }.first {
+                $0.accessibilityIdentifier() == "task-row:\(task.id)"
+            }
+        )
+        cell.updateTrackingAreas()
+        XCTAssertTrue(
+            cell.trackingAreas.contains { $0.options.contains(.activeAlways) },
+            "TaskRowCellView tracking area must use .activeAlways so hover works on non-activating floating panels"
+        )
+
+        let enterEvent = try XCTUnwrap(NSEvent.enterExitEvent(
+            with: .mouseEntered,
+            location: .zero,
+            modifierFlags: [],
+            timestamp: 0,
+            windowNumber: window.windowNumber,
+            context: nil,
+            eventNumber: 0,
+            trackingNumber: 0,
+            userData: nil
+        ))
+        cell.mouseEntered(with: enterEvent)
+        cell.layoutSubtreeIfNeeded()
+
+        let deleteBtn = try XCTUnwrap(
+            allSubviews(in: cell).compactMap { $0 as? DotistPlainButton }.first {
+                $0.toolTip == model.text("删除")
+            }
+        )
+        let ptBefore = deleteBtn.convert(NSPoint(x: deleteBtn.bounds.midX, y: deleteBtn.bounds.midY), to: nil)
+        XCTAssertTrue(window.contentView?.hitTest(ptBefore) === deleteBtn)
+
+        // Trigger an unchanged-IDs reload (as happens on focus/due/reminder updates).
+        panel.reloadListEntries()
+        panel.layoutSubtreeIfNeeded()
+
+        let ptAfter = deleteBtn.convert(NSPoint(x: deleteBtn.bounds.midX, y: deleteBtn.bounds.midY), to: nil)
+        XCTAssertTrue(
+            window.contentView?.hitTest(ptAfter) === deleteBtn,
+            "In-place reload with unchanged row IDs must keep hovered row action buttons visible and hit-testable"
+        )
+    }
+
+    private func allSubviews(in root: NSView) -> [NSView] {
+        var result: [NSView] = []
+        var stack: [NSView] = [root]
+        while let current = stack.popLast() {
+            result.append(current)
+            stack.append(contentsOf: current.subviews)
+        }
+        return result
+    }
 }

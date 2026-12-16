@@ -987,6 +987,23 @@ extension MainPanelView: NSTextFieldDelegate {
         flushInputsOptimistically()
     }
 
+    func dismissEditorAfterControlClick() {
+        let initialEditing = editingTaskID
+        let initialDraft = draftAfterTaskID
+        let initialGroup = addingToGroup
+        guard initialEditing != nil || initialDraft != nil || initialGroup != nil else { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            guard self.editingTaskID == initialEditing,
+                  self.draftAfterTaskID == initialDraft,
+                  self.addingToGroup == initialGroup else { return }
+            self.dismissEditorFromOutsideClick()
+            if self.window?.firstResponder is TaskTextView {
+                self.window?.makeFirstResponder(nil)
+            }
+        }
+    }
+
     func dismissActiveFocus() {
         flushInputsOptimistically()
         NSApp.keyWindow?.makeFirstResponder(nil)

@@ -8,6 +8,7 @@ final class TaskReorderInteractionGuardView: NSView {
     var cancel: () -> Void = {}
     var undoRedo: (Bool) -> Bool = { _ in false }
     var dismissEditor: () -> Void = {}
+    var dismissEditorAfterControlClick: () -> Void = {}
     var onPointerDown: (Bool) -> Void = { _ in }
     var onPointerDragged: (NSEvent) -> Void = { _ in }
     var onPointerEnded: (NSEvent) -> Void = { _ in }
@@ -101,11 +102,19 @@ final class TaskReorderInteractionGuardView: NSView {
             let hit = hitTestWindowPoint(event.locationInWindow)
             let activeEditor = self.window?.firstResponder as? TaskTextView
             let hitTaskEditor = (hit is TaskTextView) || (activeEditor.map { hit === $0 || hit?.isDescendant(of: $0) == true } ?? false)
+            let hitInteractiveControl = (hit is NSButton) || (hit is TaskCheckmarkView)
             onPointerDown(hitTaskEditor)
             if !hitTaskEditor {
-                dismissEditor()
-                if activeEditor != nil, !(hit is NSTextField), !(hit is NSTextView) {
-                    self.window?.makeFirstResponder(nil)
+                if hitInteractiveControl {
+                    // Defer editor/draft dismissal until after the button/checkmark tracks and fires
+                    // its own click action; synchronous table reload here would hide hover actions
+                    // or shift rows before AppKit's hitTest dispatches mouseDown to the control.
+                    dismissEditorAfterControlClick()
+                } else {
+                    dismissEditor()
+                    if activeEditor != nil, !(hit is NSTextField), !(hit is NSTextView) {
+                        self.window?.makeFirstResponder(nil)
+                    }
                 }
             }
             if rowFrames.contains(where: { $0.contains(self.convert(event.locationInWindow, from: nil)) }) {
