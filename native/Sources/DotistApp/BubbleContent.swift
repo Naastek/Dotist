@@ -14,9 +14,11 @@ struct BubbleContent {
     let overdueCount: Int
     let repeatSummary: String?
     let remaining: Int
+    let isFocusedTask: Bool
     let isReminder: Bool
     let reminderTimeLabel: String?
     let extraPendingReminders: Int
+    private let focusPrefixLabel: String?
     private let overduePrefixLabel: String
     private let overdueCountLabel: String?
     var subtitle: String { [group, due].compactMap { $0 }.joined(separator: " · ") }
@@ -39,12 +41,16 @@ struct BubbleContent {
             next = matches.first
             filteredEmpty = matches.isEmpty
         }
-        if let id = model.settings.hoverPreviewTaskId,
-           let selected = open.first(where: { $0.id == id && $0.parentId == nil }) {
-            next = selected
+        var focused = false
+        if let activeFocus = model.focusedTask {
+            next = activeFocus
+            focused = true
+            filteredEmpty = false
         }
         task = next
         remaining = open.count
+        isFocusedTask = focused
+        focusPrefixLabel = focused ? model.text("聚焦中") : nil
         let overdueTotal = open.filter { !$0.completed && ($0.dueDate.map { $0 < todayISO } ?? false) }.count
         overdueCount = overdueTotal
         let nextIsOverdue = next.map { !$0.completed && ($0.dueDate.map { $0 < todayISO } ?? false) } ?? false
@@ -79,6 +85,8 @@ struct BubbleContent {
         }
         task = remindedTask
         remaining = open.count
+        isFocusedTask = false
+        focusPrefixLabel = nil
         overdueCount = open.filter { !$0.completed && ($0.dueDate.map { $0 < todayISO } ?? false) }.count
         dueIsOverdue = false
         repeatSummary = remindedTask.parsedRepeat.map { model.repeatSummary(for: $0) }
@@ -111,8 +119,11 @@ struct BubbleContent {
 
     func textWidth(language: String) -> CGFloat {
         let titleWidth = (title as NSString).size(withAttributes: [.font: DotistDesign.nativeFont(13, weight: .medium, language: language)]).width
-        let groupWidth = ((group ?? "") as NSString).size(withAttributes: [.font: DotistDesign.nativeFont(12, weight: .semibold, serif: true, language: language)]).width
+        let groupWidth = ((group ?? "") as NSString).size(withAttributes: [.font: DotistDesign.nativeFont(12, weight: .semibold, serif: false, language: language)]).width
         var detailParts: [String] = []
+        if !isReminder, let focusPrefixLabel {
+            detailParts.append(focusPrefixLabel)
+        }
         if let due {
             detailParts.append(dueIsOverdue ? "\(overduePrefixLabel) · \(due)" : due)
         }

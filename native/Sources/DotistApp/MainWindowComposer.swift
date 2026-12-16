@@ -309,7 +309,7 @@ extension MainPanelView: NSTextFieldDelegate {
                 title: model.groupDisplayName(id),
                 size: 14,
                 weight: shelfTarget == id ? .semibold : .regular,
-                serif: true,
+                serif: false,
                 language: model.language,
                 color: shelfTarget == id ? DotistDesign.ink : DotistDesign.faint
             )
@@ -780,7 +780,7 @@ extension MainPanelView: NSTextFieldDelegate {
     func saveGroupDraft(_ group: DotistGroup, continuing: Bool) {
         guard addingToGroup == group.id, !groupSubmitting else { return }
         let rawTitle = groupTitles[group.id] ?? ""
-        guard let title = TaskDraftFlow.titleToSave(rawTitle) else { clearInputs(); reloadListEntries(); return }
+        guard let title = TaskDraftFlow.newTaskTitleToSave(rawTitle) else { clearInputs(); reloadListEntries(); return }
         let sessionToken = draftSessionToken
         savingGroupDraftSessionToken = sessionToken
         let snapshot = FailedDraftSnapshot(sessionToken: sessionToken, anchorID: nil, groupID: group.id, title: rawTitle, parentID: nil, plan: nil, height: 32)
@@ -905,7 +905,7 @@ extension MainPanelView: NSTextFieldDelegate {
             return false
         }
         let rawDraft = draftTitle
-        let titleToSave = TaskDraftFlow.titleToSave(rawDraft)
+        let titleToSave = TaskDraftFlow.newTaskTitleToSave(rawDraft)
         let parent = draftParentID
         let plan = draftPlan
         let savedHeight = draftHeight
@@ -940,7 +940,7 @@ extension MainPanelView: NSTextFieldDelegate {
             return false
         }
         let rawTitle = groupTitles[groupID] ?? ""
-        let titleToSave = TaskDraftFlow.titleToSave(rawTitle)
+        let titleToSave = TaskDraftFlow.newTaskTitleToSave(rawTitle)
         let sessionToken = draftSessionToken
         let snapshot = FailedDraftSnapshot(sessionToken: sessionToken, anchorID: nil, groupID: groupID, title: rawTitle, parentID: nil, plan: nil, height: 32)
         addingToGroup = nil
@@ -1040,7 +1040,7 @@ extension MainPanelView: NSTextFieldDelegate {
     func saveDraft(after task: DotistTask, continueEditing: Bool) {
         guard draftAfterTaskID == task.id, !draftSaving else { return }
         let rawDraft = draftTitle
-        guard let title = TaskDraftFlow.titleToSave(rawDraft) else { clearDraft(); reloadListEntries(); return }
+        guard let title = TaskDraftFlow.newTaskTitleToSave(rawDraft) else { clearDraft(); reloadListEntries(); return }
         let sessionToken = draftSessionToken
         savingDraftSessionToken = sessionToken
         let parent = draftParentID

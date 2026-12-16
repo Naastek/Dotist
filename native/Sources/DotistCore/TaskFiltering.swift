@@ -40,6 +40,24 @@ public struct TaskFilterResult: Sendable {
         let nextMatches = matches.contains(where: { $0.id == pinnedID }) ? matches : matches + [target]
         return TaskFilterResult(matches: nextMatches, tasks: nextTasks, contextIDs: nextContext)
     }
+
+    /// Removes promoted task IDs (e.g. Today's Top 3) while preserving ancestor context for remaining matches.
+    public func excluding(_ excludedIDs: Set<String>) -> TaskFilterResult {
+        guard !excludedIDs.isEmpty else { return self }
+        let remainingMatches = matches.filter { !excludedIDs.contains($0.id) }
+        guard remainingMatches.count != matches.count else { return self }
+        guard !remainingMatches.isEmpty else {
+            return TaskFilterResult(matches: [], tasks: [], contextIDs: [])
+        }
+        let hierarchy = TaskHierarchy(tasks)
+        let matchIDs = Set(remainingMatches.map(\.id))
+        var included = matchIDs
+        for task in remainingMatches {
+            included.formUnion(hierarchy.ancestors(of: task.id).map(\.id))
+        }
+        let remainingTasks = tasks.filter { included.contains($0.id) }
+        return TaskFilterResult(matches: remainingMatches, tasks: remainingTasks, contextIDs: included.subtracting(matchIDs))
+    }
 }
 
 public struct TaskTodaySections: Sendable {
@@ -195,5 +213,137 @@ public struct TaskFiltering {
                                  today: result(dueToday, within: candidates),
                                  upcoming: result(dueUpcoming, within: candidates),
                                  completed: result(done, within: candidates, newestFirst: true))
+    }
+}
+
+public struct MorningCarryoverItem: Identifiable, Equatable, Sendable {
+    public var id: String { task.id }
+    public let task: DotistTask
+    public let fromYesterdayFocus: Bool
+
+    public init(task: DotistTask, fromYesterdayFocus: Bool) {
+        self.task = task
+        self.fromYesterdayFocus = fromYesterdayFocus
+    }
+}
+
+/// Deterministic rules for today's top priorities (max 3, no empty slots, midnight rollover)
+/// and gentle morning carryover triage for unfinished yesterday priorities & overdue tasks.
+public enum TodayFocusPolicy {
+    public static let maxCount = 3
+
+    public static func todayDateKey(now: Date = Date(), calendar: Calendar = .current) -> String {
+        TaskRecurrence.civilDateString(for: now, calendar: calendar)
+    }
+
+    public static func activeFocusIDs(
+        in tasks: [DotistTask],
+        settings: DotistSettings,
+        now: Date = Date(),
+        calendar: Calendar = .current
+    ) -> [String] {
+        let today = todayDateKey(now: now, calendar: calendar)
+        guard settings.todayFocusDate == today else { return [] }
+        let openByID = Dictionary(
+            uniqueKeysWithValues: tasks
+                .filter { !$0.completed && $0.deletedAt == nil }
+                .map { ($0.id, $0) }
+        )
+        var seen: Set<String> = []
+        var ids: [String] = []
+        for id in settings.todayFocusTaskIds where openByID[id] != nil && seen.insert(id).inserted {
+            ids.append(id)
+            if ids.count >= maxCount { break }
+        }
+        return ids
+    }
+
+    public static func activeFocusTasks(
+        in tasks: [DotistTask],
+        settings: DotistSettings,
+        groupID: String? = nil,
+        tag: String? = nil,
+        now: Date = Date(),
+        calendar: Calendar = .current
+    ) -> [DotistTask] {
+        let ids = activeFocusIDs(in: tasks, settings: settings, now: now, calendar: calendar)
+        guard !ids.isEmpty else { return [] }
+        let scoped: [DotistTask]
+        if let tag {
+            scoped = TaskTags.filter(tasks, tag: tag)
+        } else {
+            scoped = tasks
+        }
+        let allowedByID = Dictionary(
+            uniqueKeysWithValues: scoped
+                .filter { !$0.completed && $0.deletedAt == nil && (groupID == nil || $0.category == groupID) }
+                .map { ($0.id, $0) }
+        )
+        return ids.compactMap { allowedByID[$0] }
+    }
+
+    public static func yesterdayFocusTaskIDs(
+        in tasks: [DotistTask],
+        settings: DotistSettings,
+        now: Date = Date(),
+        calendar: Calendar = .current
+    ) -> [String] {
+        let today = todayDateKey(now: now, calendar: calendar)
+        guard let storedDate = settings.todayFocusDate, !storedDate.isEmpty, storedDate < today else { return [] }
+        let openIDs = Set(tasks.filter { !$0.completed && $0.deletedAt == nil }.map(\.id))
+        var seen: Set<String> = []
+        return settings.todayFocusTaskIds.filter { openIDs.contains($0) && seen.insert($0).inserted }
+    }
+
+    public static func morningCarryoverItems(
+        in tasks: [DotistTask],
+        settings: DotistSettings,
+        retainedYesterdayFocusIDs: [String]? = nil,
+        groupID: String? = nil,
+        tag: String? = nil,
+        now: Date = Date(),
+        calendar: Calendar = .current
+    ) -> [MorningCarryoverItem] {
+        let today = todayDateKey(now: now, calendar: calendar)
+        guard settings.morningCarryoverHandledDate != today else { return [] }
+
+        let activeFocusSet = Set(activeFocusIDs(in: tasks, settings: settings, now: now, calendar: calendar))
+        let scoped = tag.map { TaskTags.filter(tasks, tag: $0) } ?? tasks
+        let eligible = scoped.filter {
+            !$0.completed && $0.deletedAt == nil && (groupID == nil || $0.category == groupID)
+        }
+        let eligibleByID = Dictionary(uniqueKeysWithValues: eligible.map { ($0.id, $0) })
+
+        let yesterdayIDs = retainedYesterdayFocusIDs
+            ?? yesterdayFocusTaskIDs(in: tasks, settings: settings, now: now, calendar: calendar)
+
+        var seen: Set<String> = []
+        var items: [MorningCarryoverItem] = []
+
+        for id in yesterdayIDs where !activeFocusSet.contains(id) {
+            guard let task = eligibleByID[id] else { continue }
+            // Once rescheduled to today or later, it has already been triaged out of carryover.
+            if let due = task.dueDate, due >= today { continue }
+            if seen.insert(id).inserted {
+                items.append(MorningCarryoverItem(task: task, fromYesterdayFocus: true))
+            }
+        }
+
+        let overdue = eligible
+            .filter { task in
+                guard !activeFocusSet.contains(task.id), !seen.contains(task.id) else { return false }
+                return task.dueDate.map { $0 < today } == true
+            }
+            .sorted { a, b in
+                let ad = a.dueDate ?? ""
+                let bd = b.dueDate ?? ""
+                if ad != bd { return ad < bd }
+                return a.position == b.position ? a.id < b.id : a.position < b.position
+            }
+
+        for task in overdue where seen.insert(task.id).inserted {
+            items.append(MorningCarryoverItem(task: task, fromYesterdayFocus: false))
+        }
+        return items
     }
 }

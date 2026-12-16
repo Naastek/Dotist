@@ -60,7 +60,7 @@ final class GroupHeaderRenderingTests: XCTestCase {
                         let empty = !model.tasks.contains { $0.category == group.id }
                         refView.configure(
                             title: group.name,
-                            font: DotistDesign.nativeFont(15, weight: .semibold, serif: true, language: model.language),
+                            font: DotistDesign.nativeFont(15, weight: .semibold, serif: false, language: model.language),
                             symbol: "chevron.down",
                             showsChevron: false,
                             titleColor: empty ? DotistDesign.faint : DotistDesign.ink

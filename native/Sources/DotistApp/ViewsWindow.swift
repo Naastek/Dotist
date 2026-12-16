@@ -1051,7 +1051,7 @@ final class ViewsWindowView: FlippedView {
                 toggleBtn.addSubview(chev)
 
                 let gName = OpticalTextView()
-                gName.configure(title: model.groupDisplayName(group.id), size: 13, weight: .semibold, serif: true, language: model.language, color: DotistDesign.ink)
+                gName.configure(title: model.groupDisplayName(group.id), size: 13, weight: .semibold, serif: false, language: model.language, color: DotistDesign.ink)
                 let gnSize = gName.intrinsicContentSize
                 gName.frame = CGRect(x: 26, y: (38 - ceil(gnSize.height)) / 2, width: min(155, ceil(gnSize.width)), height: ceil(gnSize.height))
                 toggleBtn.addSubview(gName)
@@ -1091,7 +1091,7 @@ final class ViewsWindowView: FlippedView {
                 for group in model.groups {
                     let values = undated.filter { $0.category == group.id }
                     guard !values.isEmpty else { continue }
-                    let gLbl = makeLabel(model.groupDisplayName(group.id), size: 12, weight: .semibold, serif: true, color: DotistDesign.ink)
+                    let gLbl = makeLabel(model.groupDisplayName(group.id), size: 12, weight: .semibold, serif: false, color: DotistDesign.ink)
                     gLbl.frame = CGRect(x: 0, y: y + 8, width: cardW, height: 18)
                     root.addSubview(gLbl)
                     y += 30
@@ -1867,7 +1867,7 @@ private final class ViewTaskCardView: ViewReorderDropZoneView {
             let metaW = max(10, innerW - checkSize - 26)
             var metaY = y
             let gName = OpticalTextView()
-            gName.configure(title: model.group(for: task)?.name ?? "", size: 10, weight: .regular, serif: true, language: model.language, color: DotistDesign.muted)
+            gName.configure(title: model.group(for: task)?.name ?? "", size: 10, weight: .regular, serif: false, language: model.language, color: DotistDesign.muted)
             let gnSize = gName.intrinsicContentSize
             gName.frame = CGRect(x: metaX, y: metaY, width: min(metaW, ceil(gnSize.width)), height: ceil(gnSize.height))
             addSubview(gName)
@@ -1931,7 +1931,7 @@ private final class ViewTaskCardView: ViewReorderDropZoneView {
         y += 28
 
         let gName = OpticalTextView()
-        gName.configure(title: model.group(for: task)?.name ?? "", size: 11, weight: .regular, serif: true, language: model.language, color: DotistDesign.muted)
+        gName.configure(title: model.group(for: task)?.name ?? "", size: 11, weight: .regular, serif: false, language: model.language, color: DotistDesign.muted)
         let gnSize = gName.intrinsicContentSize
         gName.frame = CGRect(x: pad, y: y, width: min(innerW, ceil(gnSize.width)), height: ceil(gnSize.height))
         addSubview(gName)

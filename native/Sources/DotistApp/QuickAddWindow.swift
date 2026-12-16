@@ -208,7 +208,7 @@ final class QuickAddView: FlippedView, NSTextFieldDelegate {
                 title: model.groupDisplayName(group.id),
                 size: 12,
                 weight: .semibold,
-                serif: true,
+                serif: false,
                 language: model.language,
                 color: DotistDesign.ink
             )

@@ -155,7 +155,7 @@ enum DotistDesign {
 
     /// Names alone use the serif family; all other interface text uses sans.
     static func nameFont(_ size: CGFloat, weight: NSFont.Weight = .regular, language: String) -> NSFont {
-        nativeFont(size, weight: weight, serif: true, language: language)
+        nativeFont(size, weight: weight, serif: false, language: language)
     }
 
     static func textFont(_ size: CGFloat, weight: NSFont.Weight = .regular, language: String) -> NSFont {

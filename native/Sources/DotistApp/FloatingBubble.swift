@@ -55,6 +55,7 @@ final class FloatingBubbleView: FlippedView {
     var extra: CGFloat = 0 { didSet { if abs(extra - oldValue) > 0.0001 { updateLayout() } } }
     var filter: [String] = [] { didSet { if filter != oldValue { updateContent() } } }
     var onPressChanged: ((Bool) -> Void)?
+    var onCompleteFocusedTask: ((DotistTask) -> Void)?
     var onCompleteReminder: ((DotistTask) -> Void)?
     var onSnoozeReminder: ((DotistTask, Int) -> Void)?
     var onDismissReminder: ((DotistTask) -> Void)?
@@ -66,6 +67,7 @@ final class FloatingBubbleView: FlippedView {
     let countTextView = BubbleTextView()
     let reminderBellView = OpticalSymbolView(name: "bell.fill", size: 16, weight: .medium, color: DotistDesign.accent)
     let pointerView = BubblePointerView()
+    let focusCompleteBtn = DotistPlainButton()
     let reminderCompleteBtn = DotistPlainButton()
     let reminderSnoozeBtn = ReminderSnoozeButton()
     private var typographyObserver: AnyCancellable?
@@ -108,6 +110,7 @@ final class FloatingBubbleView: FlippedView {
         addSubview(pointerView)
 
         configureReminderActionButtons()
+        addSubview(focusCompleteBtn)
         addSubview(reminderCompleteBtn)
         addSubview(reminderSnoozeBtn)
 
@@ -135,6 +138,21 @@ final class FloatingBubbleView: FlippedView {
     }
 
     private func configureReminderActionButtons() {
+        focusCompleteBtn.title = ""
+        focusCompleteBtn.pressedCornerRadius = 12
+        focusCompleteBtn.pressScale = DotistButtonFeedback.defaultPressScale
+        focusCompleteBtn.feedbackStyle = .luminous
+        let focusCheckSym = OpticalSymbolView(name: "checkmark", size: 11, weight: .semibold, color: DotistDesign.accent)
+        focusCheckSym.autoresizingMask = [.width, .height]
+        focusCompleteBtn.addSubview(focusCheckSym)
+        focusCompleteBtn.setAccessibilityIdentifier("bubble-focus-complete")
+        focusCompleteBtn.isHidden = true
+        focusCompleteBtn.alphaValue = 0
+        focusCompleteBtn.onAction = { [weak self] in
+            guard let self, let task = self.details.task else { return }
+            self.onCompleteFocusedTask?(task)
+        }
+
         reminderCompleteBtn.title = ""
         reminderCompleteBtn.pressedCornerRadius = 12
         reminderCompleteBtn.pressScale = DotistButtonFeedback.defaultPressScale
@@ -281,7 +299,7 @@ final class FloatingBubbleView: FlippedView {
             guard visibleGroup != nil || visibleDue != nil else { return [title] }
             let metadata = NSMutableAttributedString(string: "")
             if let group = visibleGroup {
-                metadata.append(label(group, size: 12, weight: .semibold, serif: true, color: DotistDesign.muted))
+                metadata.append(label(group, size: 12, weight: .semibold, serif: false, color: DotistDesign.muted))
             }
             if visibleGroup != nil && visibleDue != nil {
                 metadata.append(label(" · ", size: 12, color: DotistDesign.muted))
@@ -292,17 +310,25 @@ final class FloatingBubbleView: FlippedView {
             return [title, metadata]
         }
 
+        let visibleFocusLabel: String? = details.isFocusedTask ? model.text("聚焦中") : nil
         let visibleRepeat = details.repeatSummary
         let visibleOverdueCount: String? = (!details.dueIsOverdue && details.overdueCount > 0)
             ? model.text("有 {n} 件已逾期任务").replacingOccurrences(of: "{n}", with: "\(details.overdueCount)")
             : nil
-        guard visibleGroup != nil || visibleDue != nil || visibleRepeat != nil || visibleOverdueCount != nil else {
+        guard visibleFocusLabel != nil || visibleGroup != nil || visibleDue != nil || visibleRepeat != nil || visibleOverdueCount != nil else {
             return [title]
         }
         let metadata = NSMutableAttributedString(string: "")
         var hasSegment = false
+        if let focusText = visibleFocusLabel {
+            metadata.append(label(focusText, size: 12, weight: .medium, color: DotistDesign.accent))
+            hasSegment = true
+        }
         if let group = visibleGroup {
-            metadata.append(label(group, size: 12, weight: .semibold, serif: true, color: DotistDesign.muted))
+            if hasSegment {
+                metadata.append(label(" · ", size: 12, color: DotistDesign.muted))
+            }
+            metadata.append(label(group, size: 12, weight: .semibold, serif: false, color: DotistDesign.muted))
             hasSegment = true
         }
         if let due = visibleDue {
@@ -384,6 +410,8 @@ final class FloatingBubbleView: FlippedView {
         syncReminderBallState(animated: false)
         pointerView.isHidden = !motion.environment.pointerEventsEnabled
 
+        focusCompleteBtn.toolTip = model.text("完成聚焦任务")
+        focusCompleteBtn.setAccessibilityLabel(model.text("完成聚焦任务"))
         reminderCompleteBtn.toolTip = model.text("完成")
         reminderCompleteBtn.setAccessibilityLabel(model.text("完成提醒任务"))
         reminderSnoozeBtn.toolTip = model.text("推迟 15 分钟")
@@ -419,14 +447,15 @@ final class FloatingBubbleView: FlippedView {
         detailClipView.frame = CGRect(x: onRight ? 0 : 48, y: 0, width: clipWidth, height: height)
 
         let effectiveExtra: CGFloat = details.isReminder ? 0 : extra
-        let reminderActionReserve: CGFloat = details.isReminder ? 64 : 0
-        let textWidth = max(0, width - 78 - effectiveExtra - reminderActionReserve)
+        let showsFocusComplete = !details.isReminder && details.isFocusedTask && details.task != nil
+        let actionReserve: CGFloat = details.isReminder ? 64 : (showsFocusComplete ? 34 : 0)
+        let textWidth = max(0, width - 78 - effectiveExtra - actionReserve)
         let rawFade = min(1, max(0, (clampedReveal - 0.24) / 0.62))
         let smoothFade = rawFade * rawFade * (3 - 2 * rawFade)
         let slideOffset = (1 - smoothFade) * 18 * (onRight ? 1 : -1)
         let baseX: CGFloat
-        if details.isReminder {
-            baseX = onRight ? (12 + reminderActionReserve) : 18
+        if details.isReminder || showsFocusComplete {
+            baseX = onRight ? (12 + actionReserve) : (18 + effectiveExtra)
         } else {
             baseX = onRight ? 12 : (18 + effectiveExtra)
         }
@@ -452,6 +481,8 @@ final class FloatingBubbleView: FlippedView {
         pointerView.frame = bounds
 
         if details.isReminder && clampedReveal > 0.55 {
+            focusCompleteBtn.isHidden = true
+            focusCompleteBtn.alphaValue = 0
             reminderCompleteBtn.isHidden = false
             reminderSnoozeBtn.isHidden = false
             reminderCompleteBtn.alphaValue = smoothFade
@@ -463,7 +494,21 @@ final class FloatingBubbleView: FlippedView {
                 reminderCompleteBtn.frame = CGRect(x: max(48, width - 64), y: 12, width: 24, height: 24)
                 reminderSnoozeBtn.frame = CGRect(x: max(78, width - 34), y: 12, width: 24, height: 24)
             }
+        } else if showsFocusComplete && clampedReveal > 0.55 {
+            reminderCompleteBtn.isHidden = true
+            reminderSnoozeBtn.isHidden = true
+            reminderCompleteBtn.alphaValue = 0
+            reminderSnoozeBtn.alphaValue = 0
+            focusCompleteBtn.isHidden = false
+            focusCompleteBtn.alphaValue = smoothFade
+            if onRight {
+                focusCompleteBtn.frame = CGRect(x: 10, y: 12, width: 24, height: 24)
+            } else {
+                focusCompleteBtn.frame = CGRect(x: max(48, width - 34), y: 12, width: 24, height: 24)
+            }
         } else {
+            focusCompleteBtn.isHidden = true
+            focusCompleteBtn.alphaValue = 0
             reminderCompleteBtn.isHidden = true
             reminderSnoozeBtn.isHidden = true
             reminderCompleteBtn.alphaValue = 0

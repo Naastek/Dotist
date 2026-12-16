@@ -102,15 +102,15 @@ final class GroupHeaderDeviceScaleTests: XCTestCase {
             )
             defer { fixture.close() }
             let original = try XCTUnwrap(fixture.descendants(GroupHeaderInkView.self).first)
-            for (step, choice) in ["newsreader", "source-serif-4", "pt-serif", "system", "source-serif-4", "newsreader"].enumerated() {
-                DotistDesign.fontPreferences = .init(serifLatin: choice)
+            for (step, choice) in ["atkinson-next", "source-sans-3", "figtree", "system", "source-sans-3", "atkinson-next"].enumerated() {
+                DotistDesign.fontPreferences = .init(sansLatin: choice)
                 await Task.yield()
                 fixture.host.layoutSubtreeIfNeeded()
                 fixture.host.displayIfNeeded()
                 let header = try XCTUnwrap(fixture.descendants(GroupHeaderInkView.self).first)
                 XCTAssertTrue(header === original, "Font publication must refresh the existing native view")
                 let actualFont = try XCTUnwrap(Mirror(reflecting: header).children.first { $0.label == "titleFont" }?.value as? NSFont)
-                XCTAssertEqual(actualFont, DotistDesign.nativeFont(15, weight: .semibold, serif: true, language: "zh-CN"))
+                XCTAssertEqual(actualFont, DotistDesign.nativeFont(15, weight: .semibold, serif: false, language: "zh-CN"))
                 // Start at the previous destination scale too: otherwise a
                 // scale change alone could hide missing font invalidation.
                 for scale: CGFloat in [2, 2, 1, 2] {

@@ -240,6 +240,12 @@ final class GroupPanelController: NSWindowController, NSWindowDelegate, Observab
                 return self.compact || self.motion.animationInProgress
             }
         )
+        motion.preventsAutoCollapse = { [weak mainContent] in
+            mainContent?.hasActiveInteractionPreventingAutoCollapse == true
+        }
+        panel.onEscapeKey = { [weak mainContent] in
+            mainContent?.handleEscapeKey() ?? false
+        }
         let host = FloatingPanelHostView(
             model: model,
             motion: motion,

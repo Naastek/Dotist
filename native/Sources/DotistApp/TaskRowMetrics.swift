@@ -4,6 +4,9 @@ import DotistCore
 /// Panel coordinates, shared by live rows, editors and drag placeholders.
 enum TaskRowMetrics {
     static let inset: CGFloat = 16
+    /// Subtle hierarchy indent applied to tasks rendered beneath a visible group header
+    /// so group titles clearly lead their child tasks instead of sitting flush or inset.
+    static let groupChildIndent: CGFloat = 8
     static let indent: CGFloat = 22
     static func textX(_ depth: Int) -> CGFloat { 42 + indent * CGFloat(depth) }
     static func circleX(_ depth: Int) -> CGFloat { depth == 0 ? inset : textX(depth - 1) }

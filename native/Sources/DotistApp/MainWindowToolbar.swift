@@ -540,7 +540,7 @@ extension MainPanelView {
     }
 
     func rebuildTagBar() {
-        let tags = model.tagCounts.filter { $0.open > 0 }
+        let tags = state.activeTag != nil ? model.tagCounts.filter { $0.open > 0 } : []
         let key = tags.map { "\($0.tag):\($0.open)" }.joined(separator: ",")
             + "|active:\(state.activeTag ?? "")|lang:\(model.language)|font:\(DotistDesign.fontCacheKey)"
         if key == lastTagBarKey {

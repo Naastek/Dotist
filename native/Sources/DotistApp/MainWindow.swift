@@ -68,6 +68,7 @@ final class MainPanelView: FlippedView {
     var toolbarFrames: [ToolbarItem: CGRect] = [:]
     var activePopover: NSPopover?
     var activePopoverKind: PopoverKind?
+    var isContextMenuOpen = false
     var lastClosedPopover: (kind: PopoverKind, at: TimeInterval)?
     enum PopoverKind: Equatable { case color, calendar, composerDue, taskDue(String) }
 
@@ -185,6 +186,9 @@ final class MainPanelView: FlippedView {
     let activeFilterLineView = FlippedView()
     let activeFilterLabel = OpticalTextView(title: "", size: 12, language: "en", color: DotistDesign.faint)
     let todayCountLabel = OpticalTextView(title: "", size: 12, language: "en", color: DotistDesign.faint)
+
+    let focusBarContainer = FlippedView()
+    let focusDeckView = FocusDeckView()
 
     let tagBarView = FlippedView()
     let listHostView = FlippedView()
@@ -304,6 +308,7 @@ final class MainPanelView: FlippedView {
         setupToolbar()
         setupFilterStrip()
         setupTaskList()
+        setupFocusBar()
         setupComposerArea()
         setupOverlaysAndGuard()
         bindState()
@@ -351,6 +356,7 @@ final class MainPanelView: FlippedView {
         contentBelowFilterView.addSubview(contentClickObserver)
         contentBelowFilterView.addSubview(activeFilterLineView)
         contentBelowFilterView.addSubview(tagBarView)
+        contentBelowFilterView.addSubview(focusBarContainer)
         contentBelowFilterView.addSubview(listHostView)
         addSubview(contentBelowFilterView)
 
@@ -599,6 +605,7 @@ final class MainPanelView: FlippedView {
         updateActiveFilterLine()
         rebuildTagBar()
         reloadListEntries()
+        updateFocusBar()
         updateComposerBar()
         updateToastVisibility()
         needsLayout = true
@@ -631,6 +638,7 @@ final class MainPanelView: FlippedView {
         headerContainer.isHidden = showingManager
         filterStripClipView.isHidden = showingManager
         contentBelowFilterView.isHidden = showingManager
+        updateFocusBar()
         composerAreaView.isHidden = showingManager
 
         if manageTags {
@@ -743,12 +751,19 @@ final class MainPanelView: FlippedView {
         layoutActiveFilterLine()
         by += 22
 
-        let hasTags = model.tagCounts.contains { $0.open > 0 }
+        let hasTags = state.activeTag != nil && model.tagCounts.contains { $0.open > 0 }
         tagBarView.isHidden = !hasTags
         if hasTags {
             tagBarView.frame = CGRect(x: 0, y: by, width: w, height: 24)
             layoutTagBar()
             by += 24
+        }
+
+        if !focusBarContainer.isHidden {
+            let deckH = focusDeckView.requiredHeight
+            focusBarContainer.frame = CGRect(x: 0, y: by, width: w, height: deckH)
+            layoutFocusBar()
+            by += deckH
         }
 
         let listH = max(0, belowH - by)
@@ -796,7 +811,11 @@ final class MainPanelView: FlippedView {
         contentBelowFilterView.frame = CGRect(x: 0, y: y, width: w, height: belowH)
         contentClickObserver.frame = contentBelowFilterView.bounds
 
-        let by: CGFloat = tagBarView.isHidden ? 22 : 46
+        var by: CGFloat = tagBarView.isHidden ? 22 : 46
+        if !focusBarContainer.isHidden {
+            focusBarContainer.frame = CGRect(x: 0, y: by, width: w, height: 48)
+            by += 48
+        }
         let listH = max(0, belowH - by)
         listHostView.frame = CGRect(x: 0, y: by, width: w, height: listH)
         taskScrollView.frame = listHostView.bounds
@@ -807,6 +826,135 @@ final class MainPanelView: FlippedView {
             refreshCachedFramesFromTable()
             updateGuardRowFrames()
         }
+    }
+
+    var hasActiveInteractionPreventingAutoCollapse: Bool {
+        if editingTaskID != nil || draftAfterTaskID != nil || addingToGroup != nil { return true }
+        if composerFocused || !composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return true }
+        if drag != nil || model.dragId != nil { return true }
+        if activePopover?.isShown == true || isContextMenuOpen { return true }
+        if manageGroups || manageTags { return true }
+        return false
+    }
+
+    /// Hierarchical Escape unwinding (never collapses the panel to bubble at the bottom layer).
+    @discardableResult
+    func handleEscapeKey() -> Bool {
+        if let textView = window?.firstResponder as? NSTextView, textView.hasMarkedText() {
+            return false
+        }
+        if drag != nil {
+            cancelReorder()
+            return true
+        }
+        if manageGroups || manageTags {
+            manageGroups = false
+            manageTags = false
+            return true
+        }
+        if let popover = activePopover, popover.isShown {
+            popover.close()
+            return true
+        }
+        if filterPresentation.isOpen {
+            filterPresentation.dismiss()
+            return true
+        }
+        if editingTaskID != nil {
+            cancelEditing()
+            return true
+        }
+        if draftAfterTaskID != nil || addingToGroup != nil {
+            clearInputs()
+            reloadListEntries()
+            return true
+        }
+        if !tagSuggestionsPopup.isHidden && !tagSuggestions.isEmpty && !tagSuggestionsDismissed {
+            tagSuggestionsDismissed = true
+            selectedSuggestion = -1
+            updateTagSuggestionsPopup()
+            return true
+        }
+        if composerFocused || composerField.currentEditor() != nil {
+            window?.makeFirstResponder(nil)
+            composerFocused = false
+            return true
+        }
+        if !selection.value.ids.isEmpty || window?.firstResponder is TaskRowCellView {
+            selection.update { $0.clear() }
+            if window?.firstResponder is TaskRowCellView {
+                window?.makeFirstResponder(nil)
+            }
+            reloadListEntries()
+            return true
+        }
+        return false
+    }
+
+    override func cancelOperation(_ sender: Any?) {
+        _ = handleEscapeKey()
+    }
+
+    func setupFocusBar() {
+        focusBarContainer.wantsLayer = true
+        focusBarContainer.isHidden = true
+        focusBarContainer.setAccessibilityIdentifier("panel-focus-bar")
+
+        focusDeckView.onComplete = { [weak self] task in
+            self?.model.complete(task)
+        }
+        focusDeckView.onJump = { [weak self] task in
+            self?.jumpToTask(task)
+        }
+        focusDeckView.onClearFocus = { [weak self] in
+            self?.model.setFocusedTask(nil)
+            self?.showNotice("已取消当前聚焦")
+        }
+        focusBarContainer.addSubview(focusDeckView)
+    }
+
+    func updateFocusBar() {
+        let showingManager = manageGroups || manageTags
+        let activeFocused = model.focusedTask
+        guard !showingManager, activeFocused != nil else {
+            focusBarContainer.isHidden = true
+            focusDeckView.update(activeFocusedTask: nil, model: model)
+            return
+        }
+        focusBarContainer.isHidden = false
+        focusDeckView.update(activeFocusedTask: activeFocused, model: model)
+        layoutFocusBar()
+    }
+
+    func layoutFocusBar() {
+        guard !focusBarContainer.isHidden else { return }
+        focusDeckView.frame = focusBarContainer.bounds
+        focusDeckView.layoutSubtreeIfNeeded()
+    }
+
+    func jumpToFocusedTask() {
+        guard let task = model.focusedTask else { return }
+        jumpToTask(task)
+    }
+
+    func jumpToTask(_ task: DotistTask) {
+        if !presentedEntries.contains(where: { $0.row?.task.id == task.id }) {
+            state.groupID = task.category == DotistGroup.inboxID ? nil : task.category
+            state.activeTag = nil
+            customStart = nil
+            customEnd = nil
+            state.scope = "all"
+            state.setGroupCollapsed(false, id: task.category)
+            reloadAll()
+        }
+        selection.setFocusTarget(task.id)
+        focusTaskRow(task.id)
+        scrollToTaskID(task.id)
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateFocusBar()
     }
 
     func updateGuardRowFrames() {

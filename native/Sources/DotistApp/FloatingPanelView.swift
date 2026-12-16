@@ -161,6 +161,12 @@ final class FloatingPanelHostView: FlippedView {
         bubbleView.onPressChanged = { [weak self] pressed in
             self?.surfaceView.setBubblePressed(pressed)
         }
+        bubbleView.onCompleteFocusedTask = { [weak self] task in
+            guard let self else { return }
+            if let latest = self.model.tasks.first(where: { $0.id == task.id && !$0.completed && $0.deletedAt == nil }) {
+                self.model.complete(latest)
+            }
+        }
         bubbleView.onCompleteReminder = { [weak self] task in
             guard let self else { return }
             self.model.notifications.acknowledgeReminder(taskID: task.id)

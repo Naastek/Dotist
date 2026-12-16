@@ -82,9 +82,9 @@ final class EditDragAndInteractionRegressionTests: XCTestCase {
         let editorView = try XCTUnwrap(firstView(of: TaskEditorView.self, in: panel))
         let editor = editorView.textView
         let editorFrameInPanel = panel.convert(editor.bounds, from: editor)
-        // Row spans x = 16..348 (width 332). textX(0) = 42, so editor width must be 348 - 42 = 306
-        // instead of being truncated by the hidden metadata column.
-        XCTAssertEqual(editorFrameInPanel.width, 306, accuracy: 1.5,
+        // Grouped row spans x = 24..348 (width 324, with 8pt group child indent). textX(0) - inset = 26,
+        // so editor width must be 324 - 26 = 298 instead of being truncated by the hidden metadata column.
+        XCTAssertEqual(editorFrameInPanel.width, 298, accuracy: 1.5,
                        "Editing TaskTextView must expand across hidden metadata width")
         XCTAssertEqual(editorFrameInPanel.height, 32, accuracy: 1.0,
                        "Editing TaskTextView must span full 32pt single-line row height")

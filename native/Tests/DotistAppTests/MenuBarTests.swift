@@ -439,4 +439,33 @@ final class MenuBarTests: XCTestCase {
             "settings-row-menubar.右键点击",
         ])
     }
+
+    func testMenuBarTextModesPrioritizeFocusedTaskGlobally() async throws {
+        guard NSScreen.main != nil else { throw XCTSkip("Status item integration requires a WindowServer display") }
+        _ = NSApplication.shared
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("menubar-focus-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = try TaskStore(databasePath: directory.appendingPathComponent("tasks.sqlite").path)
+        var patch = DotistSettingsPatch()
+        patch.trayMode = "next"
+        patch.trayFilter = "today"
+        patch.showMenubar = true
+        _ = try store.updateSettings(patch)
+
+        _ = try store.addTask(title: "Today first", dueDate: "2026-11-02")
+        let futureWork = try store.addTask(title: "Focused task", category: "work", dueDate: "2026-11-10")
+        let model = try AppModel(store: store)
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone.current
+        let now = calendar.date(from: DateComponents(year: 2026, month: 11, day: 2, hour: 12))!
+        let controller = MenuBarController(model: model, now: { now }, perform: { _ in })
+        defer { if let item = controller.item { NSStatusBar.system.removeStatusItem(item) } }
+
+        try await waitUntil(timeout: 3) { controller.item?.button?.title == " Today first" }
+        model.setFocusedTask(futureWork.id)
+        try await waitUntil(timeout: 3) { controller.item?.button?.title == " Focused task" }
+
+        model.complete(try XCTUnwrap(model.tasks.first { $0.id == futureWork.id }))
+        try await waitUntil(timeout: 3) { controller.item?.button?.title == " Today first" }
+    }
 }

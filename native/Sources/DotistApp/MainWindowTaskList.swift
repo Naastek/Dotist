@@ -426,13 +426,61 @@ extension MainPanelView: NSTableViewDataSource, NSTableViewDelegate {
         reloadListEntries()
     }
 
+    /// Pure per-row staggered cascade collapse curve: each row fades out with a gentle upward lift
+    /// at full height BEFORE its own height begins reclaiming (bottom row first, top row last).
+    /// This starts gliding groups below immediately with zero dead pause and zero horizontal text slicing.
+    static func staggeredCollapseMetrics(
+        groupRowIndex: Int,
+        groupRowCount: Int,
+        fraction: CGFloat
+    ) -> (fade: CGFloat, lift: CGFloat, heightFactor: CGFloat) {
+        let t = max(0, min(1, fraction))
+        if t >= 0.999 { return (1, 0, 1) }
+        if t <= 0.001 { return (0, -6, 0) }
+        let normalizedOrder: CGFloat = groupRowCount > 1
+            ? CGFloat(groupRowCount - 1 - groupRowIndex) / CGFloat(groupRowCount - 1)
+            : 0
+        // Bottom row (normalizedOrder = 0) fades across t in [0.76, 1.00], then collapses across [0.22, 0.76].
+        // Top row (normalizedOrder = 1) fades across t in [0.54, 0.78], then collapses across [0.00, 0.54].
+        let fadeStart: CGFloat = 1.0 - normalizedOrder * 0.22
+        let fadeEnd: CGFloat = max(0.50, fadeStart - 0.24)
+        let fade = max(0, min(1, (t - fadeEnd) / max(0.01, fadeStart - fadeEnd)))
+        let lift = (1 - fade) * -6
+
+        let collapseStart = fadeEnd
+        let collapseEnd: CGFloat = (1 - normalizedOrder) * 0.22
+        let rawH = max(0, min(1, (t - collapseEnd) / max(0.01, collapseStart - collapseEnd)))
+        let heightFactor = rawH * rawH * (3 - 2 * rawH)
+        return (fade, lift, heightFactor)
+    }
+
+    private func groupRowPosition(for entryIndex: Int, groupID: String) -> (index: Int, count: Int) {
+        var position = 0
+        var count = 0
+        for (idx, entry) in presentedEntries.enumerated() {
+            guard let row = entry.row, row.task.category == groupID else { continue }
+            if idx == entryIndex { position = count }
+            count += 1
+        }
+        return (position, max(1, count))
+    }
+
     private func applyCollapseMotionTick(for groupID: String, fraction: CGFloat) {
         var affectedRows = IndexSet()
+        let groupIndices = presentedEntries.enumerated().compactMap { idx, entry -> Int? in
+            guard let row = entry.row, row.task.category == groupID else { return nil }
+            return idx
+        }
+        let groupRowCount = max(1, groupIndices.count)
+        let positionByIndex = Dictionary(uniqueKeysWithValues: groupIndices.enumerated().map { ($1, $0) })
+
         for (index, entry) in presentedEntries.enumerated() {
             if let row = entry.row, row.task.category == groupID {
                 affectedRows.insert(index)
+                let pos = positionByIndex[index] ?? 0
+                let metrics = Self.staggeredCollapseMetrics(groupRowIndex: pos, groupRowCount: groupRowCount, fraction: fraction)
                 if let cell = taskTableView.view(atColumn: 0, row: index, makeIfNecessary: false) as? TaskRowCellView {
-                    cell.applyCollapsePresentation(paintOnly: !entry.expanded, fraction: fraction)
+                    cell.applyCollapsePresentation(paintOnly: !entry.expanded, fade: metrics.fade, lift: metrics.lift)
                 }
             } else if let group = entry.group, group.id == groupID {
                 if let cell = taskTableView.view(atColumn: 0, row: index, makeIfNecessary: false) as? GroupHeaderCellView {
@@ -570,7 +618,7 @@ extension MainPanelView: NSTableViewDataSource, NSTableViewDelegate {
                         task,
                         region: region,
                         date: date,
-                        flat: true,
+                        flat: false,
                         context: result.contextIDs.contains(task.id),
                         previous: index > 0 ? ordered[index - 1].id : nil,
                         next: index + 1 < ordered.count ? ordered[index + 1].id : nil
@@ -579,7 +627,7 @@ extension MainPanelView: NSTableViewDataSource, NSTableViewDelegate {
             }
         }
 
-        func addSection(_ title: String, result: TaskFilterResult, key: String, date: String? = nil, gap: CGFloat = 0) {
+        func addSection(_ title: String, result: TaskFilterResult, key: String, date: String? = nil, gap: CGFloat = 0, actionTitle: String? = nil) {
             entries.append(TaskListEntry(
                 id: "section:" + key,
                 kind: .sectionHeader(
@@ -590,7 +638,8 @@ extension MainPanelView: NSTableViewDataSource, NSTableViewDelegate {
                     identifier: "section-heading:\(title)",
                     dropGroup: nil,
                     dropRegion: nil,
-                    dropDate: nil
+                    dropDate: nil,
+                    actionTitle: actionTitle
                 )
             ))
             addFlat(result, section: key, date: date)
@@ -651,7 +700,13 @@ extension MainPanelView: NSTableViewDataSource, NSTableViewDelegate {
             }
         } else if let values = state.todayAgenda(in: model) {
             var hasSection = false
-            if !values.overdue.matches.isEmpty { addSection("已逾期", result: values.overdue, key: "overdue"); hasSection = true }
+            // Today view stays pure (Proposal D): Today's Top 3 remain cleanly inside their groups with star indicators,
+            // upcoming 7 days lives in the date filter bar (only rendered inline if explicitly opened via upcomingOpen),
+            // and completed tasks sit behind a serene centered "显示今日已完成 · N" toggle.
+            if !values.overdue.matches.isEmpty {
+                addSection("已逾期", result: values.overdue, key: "overdue", gap: 0, actionTitle: model.text("全部顺延今天"))
+                hasSection = true
+            }
             if !values.today.matches.isEmpty {
                 if hasSection { entries.append(TaskListEntry(id: "today-gap", kind: .spacer(height: 20))) }
                 addFlat(values.today, section: "today", date: Date().dotistDay)
@@ -679,19 +734,23 @@ extension MainPanelView: NSTableViewDataSource, NSTableViewDelegate {
                     hasSection = true
                 }
             }
-            if !values.upcoming.matches.isEmpty {
+            if upcomingOpen && !values.upcoming.matches.isEmpty {
                 addDisclosure("接下来 {n} 天".replacingOccurrences(of: "{n}", with: "7"), result: values.upcoming, upcoming: true, gap: hasSection ? 20 : 0)
                 hasSection = true
             }
             if !values.completed.matches.isEmpty {
-                addDisclosure("已完成", result: values.completed, upcoming: false, gap: hasSection ? 20 : 0)
+                entries.append(TaskListEntry(
+                    id: "disclosure:completed",
+                    kind: .todayCompletedToggle(count: values.completed.matches.count, expanded: todayDoneOpen, gap: hasSection ? 20 : 0)
+                ))
+                if todayDoneOpen { addFlat(values.completed, section: "completed") }
             }
         } else if let plan = state.planScope {
             addFlat(dateFilterResult(), section: plan.rawValue)
         } else {
             let result = dateFilterResult()
             if customDateRange == nil && state.scope == "overdue" {
-                if !result.matches.isEmpty { addSection("已逾期", result: result, key: "overdue") }
+                if !result.matches.isEmpty { addSection("已逾期", result: result, key: "overdue", actionTitle: model.text("全部顺延今天")) }
             } else if customDateRange == nil && state.scope == "undated" {
                 addFlat(result, section: "undated")
             } else if customDateRange == nil && state.scope == "done" {
@@ -741,7 +800,7 @@ extension MainPanelView: NSTableViewDataSource, NSTableViewDelegate {
 
     var emptyStateMinimumTop: CGFloat {
         if let sections = state.todayAgenda(in: model) {
-            let count = (sections.upcoming.matches.isEmpty ? 0 : 1) + (sections.completed.matches.isEmpty ? 0 : 1)
+            let count = (upcomingOpen && !sections.upcoming.matches.isEmpty ? 1 : 0) + (sections.completed.matches.isEmpty ? 0 : 1)
             return count == 0 ? 0 : CGFloat(count * 28 + (count - 1) * 20 + 16)
         }
         if (customDateRange != nil || !["all", "overdue", "undated", "done"].contains(state.scope)),
@@ -816,7 +875,11 @@ extension MainPanelView: NSTableViewDataSource, NSTableViewDelegate {
 
         for (index, entry) in presentedEntries.enumerated() {
             let rawRect = taskTableView.rect(ofRow: index)
-            let paddedRect = CGRect(x: rawRect.minX + 16, y: rawRect.minY, width: max(0, rawRect.width - 32), height: rawRect.height)
+            let groupIndent: CGFloat = (entry.row?.task.category != nil && entry.row?.task.category != DotistGroup.inboxID)
+                ? TaskRowMetrics.groupChildIndent
+                : 0
+            let leftPad = TaskRowMetrics.inset + groupIndent
+            let paddedRect = CGRect(x: rawRect.minX + leftPad, y: rawRect.minY, width: max(0, rawRect.width - leftPad - TaskRowMetrics.inset), height: rawRect.height)
             let inPanel = convert(paddedRect, from: taskTableView)
             if var row = entry.row {
                 guard entry.expanded else { continue }
@@ -888,6 +951,8 @@ extension MainPanelView: NSTableViewDataSource, NSTableViewDelegate {
         col.image = ContextMenuActionItem.menuSymbol("arrow.down.right.and.arrow.up.left")
         col.target = self
         menu.addItem(col)
+        isContextMenuOpen = true
+        defer { isContextMenuOpen = false }
         NSMenu.popUpContextMenu(menu, with: event, for: view)
     }
 
@@ -896,6 +961,21 @@ extension MainPanelView: NSTableViewDataSource, NSTableViewDelegate {
     @objc private func handleOpenTagsMenu() { manageTags = true }
     @objc private func handleShowViewsMenu() { showViews() }
     @objc private func handleCollapseMenu() { collapse() }
+
+    func deferAllOverdueToToday() {
+        let overdueTasks: [DotistTask]
+        if let sections = state.todayAgenda(in: model) {
+            overdueTasks = sections.overdue.matches
+        } else {
+            overdueTasks = model.filteredTasks(scope: "overdue", groupID: state.groupID, tag: state.activeTag).matches
+        }
+        guard !overdueTasks.isEmpty else { return }
+        let count = overdueTasks.count
+        model.deferTasksToToday(overdueTasks) { [weak self] in
+            guard let self else { return }
+            self.showNotice(self.model.text("已顺延 {n} 条到今天").replacingOccurrences(of: "{n}", with: "\(count)"))
+        }
+    }
 
     // MARK: - NSTableViewDataSource
 
@@ -920,14 +1000,18 @@ extension MainPanelView: NSTableViewDataSource, NSTableViewDelegate {
             }
             let hasHeader = info.task.category != DotistGroup.inboxID
             if hasHeader, let motion = groupCollapseMotions[info.task.category], motion.fraction < 0.999 {
-                return max(0.5, baseHeight * motion.fraction)
+                let pos = groupRowPosition(for: row, groupID: info.task.category)
+                let metrics = Self.staggeredCollapseMetrics(groupRowIndex: pos.index, groupRowCount: pos.count, fraction: motion.fraction)
+                return max(0.5, baseHeight * metrics.heightFactor)
             }
             return baseHeight
         case .groupHeader(_, _, _, _, _, let inset, let visible):
             return visible ? (32 + inset) : max(1, inset)
-        case .sectionHeader(_, _, _, let gap, _, _, _, _):
+        case .sectionHeader(_, _, _, let gap, _, _, _, _, _):
             return 34 + gap
         case .disclosure(_, _, _, _, let gap):
+            return 28 + gap
+        case .todayCompletedToggle(_, _, let gap):
             return 28 + gap
         case .draftRow(_, let depth):
             return max(draftHeight, TaskRowMetrics.height(depth, titleHeight: 20))
@@ -956,7 +1040,9 @@ extension MainPanelView: NSTableViewDataSource, NSTableViewDelegate {
             } else {
                 fraction = entry.expanded ? 1 : 0
             }
-            cell.applyCollapsePresentation(paintOnly: !entry.expanded, fraction: fraction)
+            let pos = groupRowPosition(for: row, groupID: info.task.category)
+            let metrics = Self.staggeredCollapseMetrics(groupRowIndex: pos.index, groupRowCount: pos.count, fraction: fraction)
+            cell.applyCollapsePresentation(paintOnly: !entry.expanded, fade: metrics.fade, lift: metrics.lift)
             if entry.expanded {
                 reorderRuntime.registerPickup(cell.contentArea, role: .row(.before(info.task.id, region: info.region)), row: info)
             }
@@ -973,14 +1059,17 @@ extension MainPanelView: NSTableViewDataSource, NSTableViewDelegate {
             reorderRuntime.registerPickup(cell, role: .group(region), group: TaskListGroupFrame(id: group.id, region: region, frame: .zero, date: date))
             return cell
 
-        case .sectionHeader(let title, _, let danger, let gap, let identifier, let dropGroup, let dropRegion, let dropDate):
+        case .sectionHeader(let title, let key, let danger, let gap, let identifier, let dropGroup, let dropRegion, let dropDate, let actionTitle):
             let id = NSUserInterfaceItemIdentifier("SectionHeaderCell")
             let cell = (tableView.makeView(withIdentifier: id, owner: self) as? SectionHeaderCellView) ?? {
                 let c = SectionHeaderCellView(frame: .zero)
                 c.identifier = id
                 return c
             }()
-            cell.configure(title: title, language: model.language, danger: danger, topGap: gap, identifier: identifier)
+            let sectionAction: (() -> Void)? = (key == "overdue" && actionTitle != nil) ? { [weak self] in
+                self?.deferAllOverdueToToday()
+            } : nil
+            cell.configure(title: title, language: model.language, danger: danger, topGap: gap, identifier: identifier, actionTitle: actionTitle, onAction: sectionAction)
             if let dropGroup, let dropRegion {
                 reorderRuntime.registerPickup(cell, role: .group(dropRegion), group: TaskListGroupFrame(id: dropGroup.id, region: dropRegion, frame: .zero, date: dropDate))
             }
@@ -996,6 +1085,20 @@ extension MainPanelView: NSTableViewDataSource, NSTableViewDelegate {
             cell.configure(title: title, expanded: expanded, language: model.language, topGap: gap) { [weak self] in
                 guard let self else { return }
                 if upcoming { self.upcomingOpen.toggle() } else { self.todayDoneOpen.toggle() }
+                self.reloadListEntries()
+            }
+            return cell
+
+        case .todayCompletedToggle(let count, let expanded, let gap):
+            let id = NSUserInterfaceItemIdentifier("TodayCompletedToggleCell")
+            let cell = (tableView.makeView(withIdentifier: id, owner: self) as? TodayCompletedToggleCellView) ?? {
+                let c = TodayCompletedToggleCellView(frame: .zero)
+                c.identifier = id
+                return c
+            }()
+            cell.configure(count: count, expanded: expanded, model: model, topGap: gap) { [weak self] in
+                guard let self else { return }
+                self.todayDoneOpen.toggle()
                 self.reloadListEntries()
             }
             return cell

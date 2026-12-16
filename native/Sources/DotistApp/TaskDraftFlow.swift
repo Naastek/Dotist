@@ -16,5 +16,9 @@ enum TaskDraftFlow {
         let title = text.trimmingCharacters(in: .whitespacesAndNewlines)
         return title.isEmpty ? nil : title
     }
+    static func newTaskTitleToSave(_ text: String) -> String? {
+        let title = TaskTitleInput.normalizeNewTaskTitle(text)
+        return title.isEmpty ? nil : title
+    }
 }
 

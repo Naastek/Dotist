@@ -22,17 +22,26 @@ final class TaskRowCellView: NSTableCellView {
     private var tagButtons: [DotistPlainButton] = []
 
     private let metadataContainer = FlippedView()
+    private let focusButton = DotistPlainButton()
+    private let focusGlyph = OpticalSymbolView(name: "scope", size: 11.5, weight: .semibold, color: DotistDesign.accent)
+    private let todayFocusButton = DotistPlainButton()
+    private let todayFocusGlyph = OpticalSymbolView(name: "star.fill", size: 10.5, weight: .semibold, color: DotistDesign.accent)
+    private let yesterdayFocusLabel = OpticalTextView(title: "", size: 11.5, weight: .medium, language: "en", color: DotistDesign.accent)
     private let dueButton = DotistPlainButton()
     private let overdueGlyph = OpticalSymbolView(name: "exclamationmark.circle.fill", size: 10.5, weight: .medium, color: DotistDesign.danger)
     private let repeatGlyph = OpticalSymbolView(name: "repeat", size: 11, weight: .medium, color: DotistDesign.muted)
     private let reminderGlyph = OpticalSymbolView(name: "bell.fill", size: 11, weight: .medium, color: DotistDesign.muted)
     private let dueLabel = OpticalTextView(title: "", size: 12, language: "en", color: DotistDesign.muted)
-    private let groupLabel = OpticalTextView(title: "", size: 12, weight: .semibold, serif: true, language: "en", color: DotistDesign.faint)
+    private let groupLabel = OpticalTextView(title: "", size: 12, weight: .semibold, serif: false, language: "en", color: DotistDesign.faint)
     private let progressLabel = OpticalTextView(title: "", size: 12, language: "en", color: DotistDesign.faint)
 
     private let actionsContainer = FlippedView()
+    private let focusActionBtn = DotistPlainButton()
+    private let focusActionDot = CALayer()
+    private let focusActionLabel = OpticalTextView(title: "", size: 10.5, weight: .medium, language: "en", color: DotistDesign.ink)
     private let addSubtaskBtn = DotistPlainButton()
     private let pickDueBtn = DotistPlainButton()
+    private let deferTodayBtn = DotistPlainButton()
     private let deleteBtn = DotistPlainButton()
 
     private var inlineEditor: TaskEditorView?
@@ -75,6 +84,24 @@ final class TaskRowCellView: NSTableCellView {
         titleClipView.addSubview(titleLabel)
         contentArea.addSubview(titleClipView)
 
+        focusButton.title = ""
+        focusButton.feedbackStyle = .luminous
+        focusButton.pressedCornerRadius = 9
+        focusButton.pressScale = DotistButtonFeedback.defaultPressScale
+        focusButton.isHidden = true
+        focusButton.setAccessibilityIdentifier("task-focus-indicator")
+        focusGlyph.autoresizingMask = [.width, .height]
+        focusButton.addSubview(focusGlyph)
+
+        todayFocusButton.title = ""
+        todayFocusButton.feedbackStyle = .luminous
+        todayFocusButton.pressedCornerRadius = 9
+        todayFocusButton.pressScale = DotistButtonFeedback.defaultPressScale
+        todayFocusButton.isHidden = true
+        todayFocusButton.setAccessibilityIdentifier("task-today-focus-indicator")
+        todayFocusGlyph.autoresizingMask = [.width, .height]
+        todayFocusButton.addSubview(todayFocusGlyph)
+
         dueButton.title = ""
         dueButton.feedbackStyle = .luminous
         dueButton.feedbackOutset = CGSize(width: 7, height: 2)
@@ -88,25 +115,48 @@ final class TaskRowCellView: NSTableCellView {
         repeatGlyph.setAccessibilityIdentifier("task-repeat-glyph")
         reminderGlyph.isHidden = true
         reminderGlyph.setAccessibilityIdentifier("task-reminder-glyph")
+        yesterdayFocusLabel.isHidden = true
+        yesterdayFocusLabel.setAccessibilityIdentifier("task-yesterday-focus")
+
         dueButton.addSubview(overdueGlyph)
         dueButton.addSubview(repeatGlyph)
         dueButton.addSubview(reminderGlyph)
         dueButton.addSubview(dueLabel)
+        metadataContainer.addSubview(focusButton)
+        metadataContainer.addSubview(todayFocusButton)
+        metadataContainer.addSubview(yesterdayFocusLabel)
         metadataContainer.addSubview(dueButton)
         metadataContainer.addSubview(groupLabel)
         metadataContainer.addSubview(progressLabel)
         contentArea.addSubview(metadataContainer)
 
+        focusActionBtn.title = ""
+        focusActionBtn.wantsLayer = true
+        focusActionBtn.layer?.cornerRadius = 10
+        focusActionBtn.layer?.cornerCurve = .continuous
+        focusActionBtn.pressedCornerRadius = 10
+        focusActionBtn.pressScale = DotistButtonFeedback.defaultPressScale
+        focusActionBtn.feedbackStyle = .luminous
+        focusActionDot.cornerRadius = 2.25
+        focusActionBtn.layer?.addSublayer(focusActionDot)
+        focusActionBtn.addSubview(focusActionLabel)
+        focusActionBtn.setAccessibilityIdentifier("task-focus-action")
+
         setupActionButton(addSubtaskBtn, symbol: "plus")
         setupActionButton(deleteBtn, symbol: "xmark")
         setupActionButton(pickDueBtn, symbol: "calendar")
+        setupActionButton(deferTodayBtn, symbol: "sun.max", color: DotistDesign.accent)
+        deferTodayBtn.isHidden = true
+        deferTodayBtn.setAccessibilityIdentifier("task-defer-today")
         actionsContainer.wantsLayer = true
         actionsContainer.layer?.masksToBounds = false
         actionsContainer.alphaValue = 0
         actionsContainer.isHidden = true
+        actionsContainer.addSubview(focusActionBtn)
         actionsContainer.addSubview(addSubtaskBtn)
         actionsContainer.addSubview(deleteBtn)
         actionsContainer.addSubview(pickDueBtn)
+        actionsContainer.addSubview(deferTodayBtn)
         contentArea.addSubview(actionsContainer)
     }
 
@@ -134,9 +184,9 @@ final class TaskRowCellView: NSTableCellView {
         paintOnly ? [] : super.accessibilityChildren()
     }
 
-    func applyCollapsePresentation(paintOnly: Bool, fraction: CGFloat) {
+    func applyCollapsePresentation(paintOnly: Bool, fade: CGFloat, lift: CGFloat = 0) {
         self.paintOnly = paintOnly
-        self.collapseFraction = fraction
+        self.collapseFraction = fade
         setAccessibilityElement(!paintOnly)
         setAccessibilityHidden(paintOnly)
         if paintOnly {
@@ -144,17 +194,24 @@ final class TaskRowCellView: NSTableCellView {
         } else if let taskID = rowInfo?.task.id {
             setAccessibilityIdentifier("task-row:\(taskID)")
         }
-        layer?.masksToBounds = fraction < 0.999
+        // Keep masksToBounds disabled during staggered cascade collapse so rows fade and lift
+        // cleanly at full height without horizontal text slicing.
+        layer?.masksToBounds = false
         let baseAlpha: CGFloat = (rowInfo?.context == true) ? 0.5 : 1.0
-        alphaValue = baseAlpha * max(0, min(1, fraction))
+        alphaValue = baseAlpha * max(0, min(1, fade))
+        DotistMotion.disableActions {
+            contentArea.layer?.transform = abs(lift) > 0.01
+                ? CATransform3DMakeTranslation(0, lift, 0)
+                : CATransform3DIdentity
+        }
     }
 
-    private func setupActionButton(_ btn: DotistPlainButton, symbol: String) {
+    private func setupActionButton(_ btn: DotistPlainButton, symbol: String, color: NSColor = DotistDesign.muted) {
         btn.title = ""
         btn.pressedCornerRadius = 11
         btn.pressScale = DotistButtonFeedback.defaultPressScale
         btn.feedbackStyle = .luminous
-        let sym = OpticalSymbolView(name: symbol, size: 11, color: DotistDesign.muted)
+        let sym = OpticalSymbolView(name: symbol, size: 11, color: color)
         sym.autoresizingMask = [.width, .height]
         btn.addSubview(sym)
     }
@@ -169,6 +226,7 @@ final class TaskRowCellView: NSTableCellView {
         layer?.masksToBounds = false
         titleClipView.layer?.mask = nil
         DotistMotion.disableActions {
+            contentArea.layer?.transform = CATransform3DIdentity
             bgLayer.backgroundColor = NSColor.clear.cgColor
             placeholderFillLayer.isHidden = true
             placeholderBorderLayer.isHidden = true
@@ -292,6 +350,44 @@ final class TaskRowCellView: NSTableCellView {
             }
 
             // Metadata
+            let isCurrentFocus = model.isFocusedTask(task.id)
+            focusButton.isHidden = !isCurrentFocus
+            focusGlyph.tintColor = DotistDesign.accent
+            if isCurrentFocus {
+                focusButton.toolTip = model.text("当前聚焦，点击取消")
+                focusButton.setAccessibilityLabel(model.text("当前聚焦，点击取消"))
+                focusButton.onAction = { [weak panel] in
+                    panel?.model.setFocusedTask(nil)
+                    panel?.showNotice("已取消当前聚焦")
+                }
+            } else {
+                focusButton.toolTip = nil
+                focusButton.onAction = nil
+            }
+
+            let isTodayFocus = model.isTodayFocusTask(task.id)
+            todayFocusButton.isHidden = !isTodayFocus
+            todayFocusGlyph.tintColor = DotistDesign.accent
+            if isTodayFocus {
+                todayFocusButton.toolTip = model.text("今日重点，点击移出")
+                todayFocusButton.setAccessibilityLabel(model.text("今日重点，点击移出"))
+                todayFocusButton.onAction = { [weak panel] in
+                    panel?.model.removeFromTodayFocus(task.id)
+                    panel?.showNotice("已移出今日重点")
+                }
+            } else {
+                todayFocusButton.toolTip = nil
+                todayFocusButton.onAction = nil
+            }
+
+            let isYesterdayFocus = !task.completed && model.isYesterdayFocusTask(task.id)
+            yesterdayFocusLabel.isHidden = !isYesterdayFocus
+            if isYesterdayFocus {
+                yesterdayFocusLabel.title = model.text("昨日重点")
+                yesterdayFocusLabel.language = model.language
+                yesterdayFocusLabel.textColor = DotistDesign.accent
+            }
+
             let showDueText = task.dueDate != nil && !row.hideDue
             let parsedReminder = task.parsedReminder
             let parsedRepeat = task.parsedRepeat
@@ -397,6 +493,26 @@ final class TaskRowCellView: NSTableCellView {
             }
 
             // Hover actions
+            let canFocus = isCurrentFocus || !task.completed
+            focusActionBtn.isHidden = !canFocus
+            if canFocus {
+                focusActionLabel.title = model.text(isCurrentFocus ? "专注中" : "专注")
+                focusActionLabel.language = model.language
+                focusActionLabel.textColor = isCurrentFocus ? DotistDesign.accent : DotistDesign.ink
+                focusActionDot.isHidden = !isCurrentFocus
+                let focusTip = model.text(isCurrentFocus ? "取消当前聚焦" : "设为当前聚焦")
+                focusActionBtn.toolTip = focusTip
+                focusActionBtn.setAccessibilityLabel(focusTip)
+                focusActionBtn.onAction = { [weak panel] in
+                    guard let panel else { return }
+                    let nowFocused = panel.model.toggleFocusedTask(task)
+                    panel.showNotice(nowFocused ? "已设为当前聚焦" : "已取消当前聚焦")
+                }
+            } else {
+                focusActionBtn.toolTip = nil
+                focusActionBtn.onAction = nil
+            }
+
             addSubtaskBtn.isHidden = depth >= 4
             addSubtaskBtn.toolTip = model.text("添加子任务")
             addSubtaskBtn.setAccessibilityLabel(model.text("添加子任务 {title}").replacingOccurrences(of: "{title}", with: task.title))
@@ -408,6 +524,20 @@ final class TaskRowCellView: NSTableCellView {
             pickDueBtn.onAction = { [weak panel, weak pickDueBtn] in
                 guard let panel, let pickDueBtn else { return }
                 panel.openDuePopover(for: task, anchor: pickDueBtn)
+            }
+
+            let isOverdueOpenTask = !task.completed && (task.dueDate.map { $0 < Date().dotistDay } ?? false)
+            deferTodayBtn.isHidden = !isOverdueOpenTask
+            if isOverdueOpenTask {
+                deferTodayBtn.toolTip = model.text("顺延到今天")
+                deferTodayBtn.setAccessibilityLabel(model.text("顺延到今天"))
+                deferTodayBtn.onAction = { [weak panel] in
+                    panel?.model.deferTaskToToday(task)
+                    panel?.showNotice("已顺延到今天")
+                }
+            } else {
+                deferTodayBtn.toolTip = nil
+                deferTodayBtn.onAction = nil
             }
 
             deleteBtn.toolTip = model.text("删除")
@@ -486,6 +616,34 @@ final class TaskRowCellView: NSTableCellView {
         titleLabel.textColor = task.completed ? DotistDesign.faint : focused ? DotistDesign.accent : DotistDesign.ink
         titleLabel.weight = selected ? .medium : .regular
         checkmark.emphasized = selected || focused || panel.drag?.target?.parentID == task.id
+        refreshFocusActionPillAppearance()
+    }
+
+    private func refreshFocusActionPillAppearance() {
+        guard let panel, let rowInfo, !focusActionBtn.isHidden else { return }
+        let isCurrentFocus = panel.model.isFocusedTask(rowInfo.task.id)
+        let isDark = DotistColorScheme.from(effectiveAppearance) == .dark
+        DotistMotion.disableActions {
+            if isCurrentFocus {
+                focusActionBtn.layer?.backgroundColor = DotistDesign.resolve(
+                    DotistDesign.accent,
+                    opacity: isDark ? 0.22 : 0.14,
+                    in: effectiveAppearance
+                )
+                focusActionDot.backgroundColor = DotistDesign.resolve(DotistDesign.accent, in: effectiveAppearance)
+            } else {
+                focusActionBtn.layer?.backgroundColor = DotistDesign.resolve(
+                    DotistDesign.rule,
+                    opacity: isDark ? 0.22 : 0.12,
+                    in: effectiveAppearance
+                )
+            }
+        }
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        refreshFocusActionPillAppearance()
     }
 
     private func updateTitleFadeMask(actionsVisible: Bool) {
@@ -527,7 +685,9 @@ final class TaskRowCellView: NSTableCellView {
     override func layout() {
         super.layout()
         guard let rowInfo else { return }
-        let contentRect = CGRect(x: 16, y: 0, width: max(0, bounds.width - 32), height: bounds.height)
+        let groupIndent: CGFloat = rowInfo.task.category != DotistGroup.inboxID ? TaskRowMetrics.groupChildIndent : 0
+        let leftX = TaskRowMetrics.inset + groupIndent
+        let contentRect = CGRect(x: leftX, y: 0, width: max(0, bounds.width - leftX - TaskRowMetrics.inset), height: bounds.height)
         contentArea.frame = contentRect
         let cb = contentArea.bounds
 
@@ -543,7 +703,23 @@ final class TaskRowCellView: NSTableCellView {
 
         // Layout metadata on the right
         var mx: CGFloat = 0
+        if !focusButton.isHidden {
+            focusButton.frame = CGRect(x: mx, y: 1, width: 18, height: 18)
+            mx += 18
+        }
+        if !todayFocusButton.isHidden {
+            if mx > 0 { mx += 2 }
+            todayFocusButton.frame = CGRect(x: mx, y: 1, width: 18, height: 18)
+            mx += 18
+        }
+        if !yesterdayFocusLabel.isHidden {
+            if mx > 0 { mx += 6 }
+            let yw = ceil(yesterdayFocusLabel.intrinsicContentSize.width)
+            yesterdayFocusLabel.frame = CGRect(x: mx, y: 0, width: yw, height: 20)
+            mx += yw
+        }
         if !dueButton.isHidden {
+            if mx > 0 { mx += 4 }
             var dx: CGFloat = 0
             if !overdueGlyph.isHidden {
                 overdueGlyph.frame = CGRect(x: dx, y: 0, width: 12, height: 20)
@@ -584,11 +760,27 @@ final class TaskRowCellView: NSTableCellView {
 
         // Layout hover action buttons aligned to fixed column against metadata
         var ax: CGFloat = 0
-        for btn in [addSubtaskBtn, deleteBtn, pickDueBtn] where !btn.isHidden {
+        if !focusActionBtn.isHidden {
+            let labelW = ceil(focusActionLabel.intrinsicContentSize.width)
+            let hasDot = !focusActionDot.isHidden
+            let pillH: CGFloat = 20
+            let pillW = (hasDot ? (7 + 4.5 + 4) : 8) + labelW + 8
+            focusActionBtn.frame = CGRect(x: ax, y: 1, width: pillW, height: pillH)
+            if hasDot {
+                DotistMotion.disableActions {
+                    focusActionDot.frame = CGRect(x: 7, y: (pillH - 4.5) / 2, width: 4.5, height: 4.5)
+                }
+                focusActionLabel.frame = CGRect(x: 15.5, y: (pillH - 16) / 2, width: labelW, height: 16)
+            } else {
+                focusActionLabel.frame = CGRect(x: 8, y: (pillH - 16) / 2, width: labelW, height: 16)
+            }
+            ax += pillW + 3
+        }
+        for btn in [addSubtaskBtn, deleteBtn, pickDueBtn, deferTodayBtn] where !btn.isHidden {
             btn.frame = CGRect(x: ax, y: 0, width: 22, height: 22)
             ax += 23
         }
-        let actionW = max(0, ax - 1)
+        let actionW = max(0, ax > 0 ? ax - 1 : 0)
         actionsContainer.frame = TaskRowActionMetrics.frame(row: cb, metadataWidth: mx, actionWidth: actionW)
 
         let isEditing = inlineEditor != nil
@@ -840,32 +1032,72 @@ final class GroupHeaderCellView: NSTableCellView {
     }
 }
 
-/// Section heading cell (e.g., "Overdue", date headings, today-drop target).
+/// Section heading cell (e.g., "Overdue", "Today's Top 3", date headings, today-drop target).
 @MainActor
 final class SectionHeaderCellView: NSTableCellView {
     private let label = OpticalTextView(title: "", size: 15, weight: .semibold, language: "en", color: DotistDesign.ink)
+    private let actionButton = DotistPlainButton()
+    private let actionLabel = OpticalTextView(title: "", size: 12, weight: .medium, language: "en", color: DotistDesign.muted)
     private var topGap: CGFloat = 0
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         addSubview(label)
+        actionButton.title = ""
+        actionButton.feedbackStyle = .luminous
+        actionButton.pressedCornerRadius = 8
+        actionButton.feedbackOutset = CGSize(width: 6, height: 2)
+        actionButton.isHidden = true
+        actionButton.addSubview(actionLabel)
+        actionButton.onHoverChange = { [weak self] hovering in
+            self?.actionLabel.textColor = hovering ? DotistDesign.accent : DotistDesign.muted
+        }
+        addSubview(actionButton)
     }
 
     required init?(coder: NSCoder) { nil }
     override var isFlipped: Bool { true }
 
-    func configure(title: String, language: String, danger: Bool, topGap: CGFloat, identifier: String) {
+    func configure(
+        title: String,
+        language: String,
+        danger: Bool,
+        topGap: CGFloat,
+        identifier: String,
+        actionTitle: String? = nil,
+        onAction: (() -> Void)? = nil
+    ) {
         self.topGap = topGap
         label.title = title
         label.language = language
         label.textColor = danger ? DotistDesign.danger : DotistDesign.ink
         setAccessibilityIdentifier(identifier)
+
+        if let actionTitle, !actionTitle.isEmpty, let onAction {
+            actionLabel.title = actionTitle
+            actionLabel.language = language
+            actionLabel.textColor = DotistDesign.muted
+            actionButton.setAccessibilityLabel(actionTitle)
+            actionButton.setAccessibilityIdentifier("\(identifier)-action")
+            actionButton.onAction = onAction
+            actionButton.isHidden = false
+        } else {
+            actionButton.isHidden = true
+            actionButton.onAction = nil
+        }
         needsLayout = true
     }
 
     override func layout() {
         super.layout()
-        label.frame = CGRect(x: 16, y: 4 + topGap, width: max(0, bounds.width - 32), height: 30)
+        var trailingReserve: CGFloat = 0
+        if !actionButton.isHidden {
+            let aw = ceil(actionLabel.intrinsicContentSize.width)
+            actionButton.frame = CGRect(x: bounds.width - 16 - aw, y: 9 + topGap, width: aw, height: 20)
+            actionLabel.frame = actionButton.bounds
+            trailingReserve = aw + 10
+        }
+        label.frame = CGRect(x: 16, y: 4 + topGap, width: max(0, bounds.width - 32 - trailingReserve), height: 30)
     }
 }
 
@@ -892,7 +1124,60 @@ final class DisclosureCellView: NSTableCellView {
 
     override func layout() {
         super.layout()
-        rowView.frame = CGRect(x: 16, y: topGap, width: max(0, bounds.width - 32), height: 28)
+        let maxW = max(0, bounds.width - 32)
+        let compactW = min(maxW, ceil(rowView.intrinsicContentSize.width) + 12)
+        rowView.frame = CGRect(x: 16, y: topGap, width: compactW, height: 28)
+    }
+}
+
+/// Quiet centered "Show completed today · N" toggle for Today view (Proposal D / Things 3 aesthetic).
+/// Keeps Today view free of left-edge disclosure arrows and upcoming clutter.
+@MainActor
+final class TodayCompletedToggleCellView: NSTableCellView {
+    private let toggleButton = DotistPlainButton()
+    private let label = OpticalTextView(title: "", size: 11.5, weight: .regular, language: "en", color: DotistDesign.faint)
+    private var topGap: CGFloat = 0
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        toggleButton.title = ""
+        toggleButton.feedbackStyle = .none
+        toggleButton.pressScale = 1.0
+        toggleButton.pressedCornerRadius = 11
+        toggleButton.feedbackOutset = CGSize(width: 10, height: 1)
+        toggleButton.hoverBackground = DotistDesign.rule.withAlphaComponent(0.10)
+        toggleButton.pressedBackground = DotistDesign.rule.withAlphaComponent(0.17)
+        toggleButton.onHoverChange = { [weak self] hovering in
+            self?.label.textColor = hovering ? DotistDesign.muted : DotistDesign.faint
+        }
+        toggleButton.addSubview(label)
+        toggleButton.setAccessibilityIdentifier("today-completed-toggle")
+        addSubview(toggleButton)
+    }
+
+    required init?(coder: NSCoder) { nil }
+    override var isFlipped: Bool { true }
+
+    func configure(count: Int, expanded: Bool, model: AppModel, topGap: CGFloat, onToggle: @escaping () -> Void) {
+        self.topGap = topGap
+        let template = model.text(expanded ? "隐藏今日已完成 · {n}" : "显示今日已完成 · {n}")
+        let title = template.replacingOccurrences(of: "{n}", with: "\(count)")
+        label.title = title
+        label.language = model.language
+        label.textColor = toggleButton.isHovered ? DotistDesign.muted : DotistDesign.faint
+        toggleButton.setAccessibilityLabel(title)
+        toggleButton.onAction = onToggle
+        needsLayout = true
+    }
+
+    override func layout() {
+        super.layout()
+        let textW = ceil(label.intrinsicContentSize.width)
+        let btnW = min(max(0, bounds.width - 32), textW + 4)
+        let btnH: CGFloat = 22
+        toggleButton.frame = CGRect(x: ((bounds.width - btnW) / 2).rounded(), y: topGap + 3, width: btnW, height: btnH)
+        label.frame = CGRect(x: 2, y: (btnH - 18) / 2, width: textW, height: 18)
     }
 }
 
@@ -904,6 +1189,7 @@ final class DraftRowCellView: NSTableCellView {
     private var editor: TaskEditorView?
     private var activeDraftKey: String?
     private var depth: Int = 0
+    private var groupIndent: CGFloat = 0
     var hasActiveEditor: Bool { editor != nil }
 
     override init(frame frameRect: NSRect) {
@@ -928,6 +1214,7 @@ final class DraftRowCellView: NSTableCellView {
 
     func configureTaskDraft(panel: MainPanelView, afterTask: DotistTask, depth: Int) {
         self.depth = depth
+        self.groupIndent = afterTask.category != DotistGroup.inboxID ? TaskRowMetrics.groupChildIndent : 0
         bgLayer.backgroundColor = DotistDesign.resolve(DotistDesign.rule, opacity: 0.18, in: effectiveAppearance)
         checkmark.depth = depth
         checkmark.completed = false
@@ -984,6 +1271,7 @@ final class DraftRowCellView: NSTableCellView {
 
     func configureGroupDraft(panel: MainPanelView, group: DotistGroup) {
         self.depth = 0
+        self.groupIndent = group.id != DotistGroup.inboxID ? TaskRowMetrics.groupChildIndent : 0
         bgLayer.backgroundColor = NSColor.clear.cgColor
         checkmark.depth = 0
         checkmark.completed = false
@@ -1024,14 +1312,15 @@ final class DraftRowCellView: NSTableCellView {
 
     override func layout() {
         super.layout()
-        let contentRect = CGRect(x: 16, y: 0, width: max(0, bounds.width - 32), height: bounds.height)
+        let leftX = TaskRowMetrics.inset + groupIndent
+        let contentRect = CGRect(x: leftX, y: 0, width: max(0, bounds.width - leftX - TaskRowMetrics.inset), height: bounds.height)
         DotistMotion.disableActions {
             bgLayer.frame = contentRect.insetBy(dx: -6, dy: 0)
         }
         let d = TaskRowMetrics.diameter(depth)
-        checkmark.frame = CGRect(x: TaskRowMetrics.circleX(depth), y: (bounds.height - d) / 2, width: d, height: d)
-        let lead = TaskRowMetrics.textX(depth)
-        editor?.frame = CGRect(x: lead, y: 0, width: max(40, bounds.width - lead - 16), height: bounds.height)
+        checkmark.frame = CGRect(x: TaskRowMetrics.circleX(depth) + groupIndent, y: (bounds.height - d) / 2, width: d, height: d)
+        let lead = TaskRowMetrics.textX(depth) + groupIndent
+        editor?.frame = CGRect(x: lead, y: 0, width: max(40, bounds.width - lead - TaskRowMetrics.inset), height: bounds.height)
     }
 }
 
@@ -1155,10 +1444,7 @@ extension MainPanelView {
 
         switch event.keyCode {
         case 53: // Escape
-            selection.update { $0.clear() }
-            clearInputs()
-            reloadListEntries()
-            return true
+            return handleEscapeKey()
         case 126, 125: // Up / Down
             let direction = event.keyCode == 126 ? -1 : 1
             if mods.contains(.option) {
@@ -1197,6 +1483,14 @@ extension MainPanelView {
             changeIndent(ids: ids, reverse: mods.contains(.shift))
             return true
         default:
+            let cleanMods = mods.intersection([.command, .option, .control, .shift])
+            if cleanMods.isEmpty, event.charactersIgnoringModifiers?.lowercased() == "f" {
+                let isCurrentlyFocused = model.isFocusedTask(task.id)
+                guard isCurrentlyFocused || !task.completed else { return false }
+                let nowFocused = model.toggleFocusedTask(task)
+                showNotice(nowFocused ? "已设为当前聚焦" : "已取消当前聚焦")
+                return true
+            }
             return false
         }
     }
@@ -1246,6 +1540,8 @@ extension MainPanelView {
         colorItem.image = ContextMenuActionItem.menuSymbol("paintpalette")
         colorItem.submenu = buildGroupColorSubmenu(groupID: group.id)
         menu.addItem(colorItem)
+        isContextMenuOpen = true
+        defer { isContextMenuOpen = false }
         NSMenu.popUpContextMenu(menu, with: event, for: view)
     }
 
@@ -1261,15 +1557,35 @@ extension MainPanelView {
             self?.beginEditing(task)
         })
 
-        let isPreview = model.settings.hoverPreviewTaskId == task.id
-        if isPreview || (task.parentId == nil && !task.completed) {
+        let isFocused = model.isFocusedTask(task.id)
+        if isFocused || !task.completed {
             menu.addItem(ContextMenuActionItem(
-                title: model.text(isPreview ? "恢复自动预览" : "悬停时显示此任务"),
-                symbol: isPreview ? "eye.slash" : "eye"
+                title: model.text(isFocused ? "取消当前聚焦" : "设为当前聚焦"),
+                symbol: isFocused ? "xmark.circle" : "scope"
             ) { [weak self] in
-                var patch = DotistSettingsPatch()
-                patch.hoverPreviewTaskId = isPreview ? "" : task.id
-                self?.model.updateSettings(patch)
+                guard let self else { return }
+                let nowFocused = self.model.toggleFocusedTask(task)
+                self.showNotice(nowFocused ? "已设为当前聚焦" : "已取消当前聚焦")
+            })
+        }
+
+        let isTodayFocus = model.isTodayFocusTask(task.id)
+        if isTodayFocus || !task.completed {
+            menu.addItem(ContextMenuActionItem(
+                title: model.text(isTodayFocus ? "移出今日重点" : "加入今日重点"),
+                symbol: isTodayFocus ? "star.slash" : "star"
+            ) { [weak self] in
+                guard let self else { return }
+                switch self.model.toggleTodayFocus(task) {
+                case .added:
+                    self.showNotice("已加入今日重点")
+                case .removed:
+                    self.showNotice("已移出今日重点")
+                case .full:
+                    self.showNotice("今日重点最多 3 条，请先移出一条")
+                case .ineligible:
+                    break
+                }
             })
         }
 
@@ -1325,6 +1641,13 @@ extension MainPanelView {
             }
             planItem.submenu = planMenu
             menu.addItem(planItem)
+        }
+
+        if !task.completed, let due = task.dueDate, due < Date().dotistDay {
+            menu.addItem(ContextMenuActionItem(title: model.text("顺延到今天"), symbol: "sun.max") { [weak self] in
+                self?.model.deferTaskToToday(task)
+                self?.showNotice("已顺延到今天")
+            })
         }
 
         let dueItem = NSMenuItem(title: model.text("到期日"), action: nil, keyEquivalent: "")
@@ -1460,6 +1783,8 @@ extension MainPanelView {
             self.model.delete(task)
         })
 
+        isContextMenuOpen = true
+        defer { isContextMenuOpen = false }
         NSMenu.popUpContextMenu(menu, with: event, for: view)
     }
 }

@@ -712,7 +712,7 @@ final class GroupManagerView: FlippedView, NSTextFieldDelegate {
             self.group = group
             self.index = index
             self.totalCount = totalCount
-            self.nameLabel = OpticalTextView(title: group.name, size: 13.5, weight: .regular, serif: true, language: language, color: DotistDesign.ink)
+            self.nameLabel = OpticalTextView(title: group.name, size: 13.5, weight: .regular, serif: false, language: language, color: DotistDesign.ink)
             self.swatchBtn = DotistColorPaletteView.ColorSwatchButton(color: DotistGroupColor(rawValue: group.color), selected: false)
             super.init(frame: NSRect(x: 0, y: 0, width: 320, height: 40))
             wantsLayer = true
@@ -732,7 +732,7 @@ final class GroupManagerView: FlippedView, NSTextFieldDelegate {
             if isRenaming {
                 let tf = ComposerTextField()
                 tf.rowHeight = 24
-                let font = DotistDesign.nativeFont(13.5, weight: .regular, serif: true, language: language)
+                let font = DotistDesign.nativeFont(13.5, weight: .regular, serif: false, language: language)
                 tf.configure(font: font, reference: group.name)
                 tf.stringValue = group.name
                 tf.delegate = self

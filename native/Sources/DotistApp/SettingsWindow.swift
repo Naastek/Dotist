@@ -602,23 +602,17 @@ final class SettingsWindowView: FlippedView {
             width: width
         ))
 
-        // Side tabs opacity + preview
-        let tabOpacityRow = makeSliderRow(
-            "分组便签背景透明度",
-            value: DotistTransparency.value(opacity: model.settings.sideTabOpacity),
-            range: 0...100,
-            unit: "%"
-        ) { $0.sideTabOpacity = DotistTransparency.opacity(value: $1) }
+        // Side tabs preview (opacity slider retired — native Liquid Glass governs rail translucency)
         let previewRow = SettingsSideTabPreviewView(
             language: model.language,
             text: model.text,
             emphasized: emphasized == rowID("便签入场预览")
         )
         anchorViews[rowID("便签入场预览")] = previewRow
-        list.append(makeGroup("分组便签", rows: [tabOpacityRow, previewRow], width: width))
+        list.append(makeGroup("分组便签", rows: [previewRow], width: width))
 
-        // Fonts
-        var fontRows: [NSView] = DotistFontRole.allCases.map { role in
+        // Fonts (sans-serif UI across the whole app)
+        var fontRows: [NSView] = DotistFontRole.visibleCases.map { role in
             let selected = role.value(in: model.settings)
             let available = DotistDesign.localFontAvailable(selected)
             let preview = OpticalTextView()
@@ -699,7 +693,7 @@ final class SettingsWindowView: FlippedView {
                 title: group.name,
                 language: model.language,
                 emphasized: emphasized == "appearance.color-" + group.id,
-                serif: true,
+                serif: false,
                 showDivider: idx + 1 < model.visibleGroups.count,
                 controls: [palette]
             )

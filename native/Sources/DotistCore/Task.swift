@@ -59,6 +59,27 @@ public struct DotistTask: Codable, Identifiable, Equatable, Sendable {
     }
 }
 
+/// Lightweight normalization for newly captured task titles without altering edits to existing tasks.
+public enum TaskTitleInput {
+    private static let leadingUncheckedCheckbox = try! NSRegularExpression(
+        pattern: #"^(?:[-*]\s*\[\s*\]|\[\s*\])\s+"#
+    )
+
+    /// Strips a leading Markdown unchecked checkbox prefix (`- [ ] `, `* [ ] `, `[ ] `, `[] `)
+    /// when non-empty body text remains.
+    public static func normalizeNewTaskTitle(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+        let fullRange = NSRange(trimmed.startIndex..., in: trimmed)
+        guard let match = leadingUncheckedCheckbox.firstMatch(in: trimmed, range: fullRange),
+              let range = Range(match.range, in: trimmed) else {
+            return trimmed
+        }
+        let stripped = String(trimmed[range.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+        return stripped.isEmpty ? trimmed : stripped
+    }
+}
+
 /// The user's intended work window, independent of the task's schedule.
 public enum TaskPlanScope: String, CaseIterable, Sendable {
     case today = "plan-today"
@@ -169,6 +190,7 @@ public enum DotistTransparency {
 public struct DotistSettings: Codable, Equatable, Sendable {
     public var theme: String
     public var language: String
+    // LEGACY-MIGRATION: serif font keys retained for backward-compatible settings.json decoding after unifying UI to sans-serif.
     public var fontSerifLatin: String? = nil
     public var fontSansLatin: String? = nil
     public var fontSerifCjk: String? = nil
@@ -182,6 +204,7 @@ public struct DotistSettings: Codable, Equatable, Sendable {
         DotistPanelMaterial(rawValue: panelMaterial)
     }
     /// Background opacity of side tabs (0...100).
+    // LEGACY-MIGRATION: retained for backward-compatible settings.json decoding after retiring the ineffective Liquid Glass side-tab opacity slider.
     public var sideTabOpacity: UInt8 = 85
     public var toggleShortcut: String
     public var quickAddShortcut: String
@@ -196,6 +219,9 @@ public struct DotistSettings: Codable, Equatable, Sendable {
     public var alwaysOnTop: Bool
     public var hoverExpand: Bool
     public var hoverPreviewTaskId: String? = nil
+    public var todayFocusDate: String? = nil
+    public var todayFocusTaskIds: [String] = []
+    public var morningCarryoverHandledDate: String? = nil
     public var showDock: Bool
     public var showMenubar: Bool
     public var idleFade: Bool
@@ -235,7 +261,7 @@ extension DotistSettings {
         case panelMaterial, sideTabOpacity, toggleShortcut, quickAddShortcut, settingsShortcut, viewsShortcut, searchShortcut, shortcutScopes
         case trayMode, trayRotateSecs, trayLeftClick, trayRightClick
         case alwaysOnTop, hoverExpand, showDock, showMenubar, idleFade, locked
-        case hoverPreviewTaskId
+        case hoverPreviewTaskId, todayFocusDate, todayFocusTaskIds, morningCarryoverHandledDate
         case windowWidth, windowHeight, idleOpacity, idleDelaySecs, idleFadeSecs
         case trayFilter, trayGroup, groupColors, tagOrder, allColor, accentColor, filters, defaultFilter
         case autoCollapse, autoCollapseSecs, autoCheckUpdates, autoInstallUpdates
@@ -266,6 +292,9 @@ extension DotistSettings {
         alwaysOnTop = try values.decode(Bool.self, forKey: .alwaysOnTop)
         hoverExpand = try values.decode(Bool.self, forKey: .hoverExpand)
         hoverPreviewTaskId = try values.decodeIfPresent(String.self, forKey: .hoverPreviewTaskId)
+        todayFocusDate = try values.decodeIfPresent(String.self, forKey: .todayFocusDate)
+        todayFocusTaskIds = try values.decodeIfPresent([String].self, forKey: .todayFocusTaskIds) ?? []
+        morningCarryoverHandledDate = try values.decodeIfPresent(String.self, forKey: .morningCarryoverHandledDate)
         showDock = try values.decode(Bool.self, forKey: .showDock)
         showMenubar = try values.decode(Bool.self, forKey: .showMenubar)
         idleFade = try values.decode(Bool.self, forKey: .idleFade)
@@ -329,6 +358,12 @@ public struct DotistSettingsPatch: Encodable, Sendable {
     public var hoverExpand: Bool?
     /// A task ID selects a preview, an empty string clears it, and nil leaves it unchanged.
     public var hoverPreviewTaskId: String?
+    /// YYYY-MM-DD civil date for `todayFocusTaskIds`, empty string clears it, nil leaves unchanged.
+    public var todayFocusDate: String?
+    /// Ordered task IDs for today's top priorities (capped at 3).
+    public var todayFocusTaskIds: [String]?
+    /// YYYY-MM-DD civil date when morning carryover was handled/dismissed; empty string clears it.
+    public var morningCarryoverHandledDate: String?
     public var idleFade: Bool?
     public var locked: Bool?
     public var windowWidth: UInt32?

@@ -65,7 +65,7 @@ final class ComposerGroupLabelView: NSView {
     }
 
     func renderedTemplateImage() -> NSImage {
-        let font = DotistDesign.nativeFont(ComposerMetrics.fontSize, weight: .semibold, serif: true, language: language)
+        let font = DotistDesign.nativeFont(ComposerMetrics.fontSize, weight: .semibold, serif: false, language: language)
         let ctxScale = NSGraphicsContext.current.map { abs($0.cgContext.userSpaceToDeviceSpaceTransform.a) }
         let scale = max(1, ctxScale ?? window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2)
         let scheme = DotistColorScheme.from(effectiveAppearance)

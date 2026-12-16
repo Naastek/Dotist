@@ -80,7 +80,9 @@ import XCTest
                     XCTAssertEqual(font.familyName, family, "\(id) at \(weight)")
                     if id != "pt-serif" { XCTAssertEqual(try axis(0x77676874, of: font as CTFont), weight == .regular ? 400 : 600, accuracy: 0.01) }
                 }
-                XCTAssertTrue(SettingsSearchIndex.entries.contains { $0.title == role.title && $0.keywords.joined(separator: " ").localizedCaseInsensitiveContains(family) })
+                if DotistFontRole.visibleCases.contains(role) {
+                    XCTAssertTrue(SettingsSearchIndex.entries.contains { $0.title == role.title && $0.keywords.joined(separator: " ").localizedCaseInsensitiveContains(family) })
+                }
             }
         }
     }
@@ -109,7 +111,9 @@ import XCTest
                 var patch = DotistSettingsPatch(); role.set(id, in: &patch)
                 _ = try store.updateSettings(patch)
                 XCTAssertEqual(role.value(in: try store.settings()), id)
-                XCTAssertTrue(SettingsSearchIndex.matches(family).contains { $0.title == role.title })
+                if DotistFontRole.visibleCases.contains(role) {
+                    XCTAssertTrue(SettingsSearchIndex.matches(family).contains { $0.title == role.title })
+                }
             }
         }
         XCTAssertTrue(SettingsFontAvailability.options(role: .sansLatin, language: "fr", check: { _ in false }).first { $0.id == "switzer" }!.title.contains("Non installée"))
@@ -257,9 +261,7 @@ import XCTest
     func testFontSettingsSearchInFourLanguages() {
         for (title, queries) in [
             ("字体", ["字体", "Fonts", "フォント", "字體"]),
-            ("西文衬线", ["西文衬线", "Latin serif", "欧文セリフ", "西文襯線", "Newsreader"]),
             ("西文无衬线", ["西文无衬线", "Latin sans", "欧文サンセリフ", "西文無襯線", "Atkinson"]),
-            ("中文衬线", ["中文衬线", "CJK serif", "CJKセリフ", "中文襯線", "Chiron"]),
             ("中文无衬线", ["中文无衬线", "CJK sans", "CJKサンセリフ", "中文無襯線", "PingFang"]),
             ("恢复默认字体", ["恢复默认字体", "Restore default fonts", "フォントを初期設定に戻す", "恢復預設字體"])
         ] {

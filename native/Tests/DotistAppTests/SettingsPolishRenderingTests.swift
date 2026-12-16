@@ -59,7 +59,7 @@ final class SettingsPolishRenderingTests: XCTestCase {
                 view.layoutSubtreeIfNeeded()
 
                 let fonts = descendants(view).compactMap { $0 as? NSPopUpButton }
-                XCTAssertEqual(fonts.count, DotistFontRole.allCases.count)
+                XCTAssertEqual(fonts.count, DotistFontRole.visibleCases.count)
                 let columns = fonts.map { view.convert($0.bounds, from: $0) }
                 for rect in columns {
                     XCTAssertEqual(rect.width, SettingsFontPopupButton.columnWidth, accuracy: 0.5)

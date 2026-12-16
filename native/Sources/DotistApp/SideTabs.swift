@@ -566,7 +566,8 @@ final class SideTabItemView: FlippedView {
             self.sheenLayer.frame = localBounds
             self.sheenMask.frame = localBounds
             self.sheenMask.path = sheenPath
-            self.sheenLayer.colors = [sheenCG, NSColor.clear.cgColor]
+            let transparentSheen = sheenCG.copy(alpha: 0) ?? NSColor.white.withAlphaComponent(0).cgColor
+            self.sheenLayer.colors = [sheenCG, transparentSheen]
             self.sheenLayer.opacity = sheenOpacity
         }
         if animated && !DotistMotion.shouldReduceMotion && window?.isVisible == true {

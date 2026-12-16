@@ -125,6 +125,7 @@ final class PanelMotion: ObservableObject {
     private var frameAnimation: PanelFrameAnimation?
     var idleAlphaDidChange: ((CGFloat, TimeInterval) -> Void)?
     var onIdlePollingChange: (() -> Void)?
+    var preventsAutoCollapse: (@MainActor () -> Bool)?
     var needsIdlePolling: Bool {
         !stopped && (panel.alphaValue < 0.99 || (bubble && (hoverRequiresExit || hovering)))
     }
@@ -490,11 +491,11 @@ final class PanelMotion: ObservableObject {
 
     private func expandedHoverWidth(in area: NSRect) -> CGFloat {
         let showingReminder = reminderState != .idle
-        let effectiveFilterExtra: CGFloat = showingReminder ? 0 : filterExtra
-        let reminderActionWidth: CGFloat = showingReminder ? 64 : 0
         let details = bubbleContent?() ?? BubbleContent(model: model, groupID: filterState?.groupID, fallbackTitle: title(), state: filterState)
+        let effectiveFilterExtra: CGFloat = showingReminder ? 0 : filterExtra
+        let actionWidth: CGFloat = showingReminder ? 64 : ((details.isFocusedTask && details.task != nil) ? 34 : 0)
         let cap = max(baseWidth, min(440, area.width / 2))
-        return min(ceil(78 + details.textWidth(language: model.language) + reminderActionWidth) + effectiveFilterExtra, cap)
+        return min(ceil(78 + details.textWidth(language: model.language) + actionWidth) + effectiveFilterExtra, cap)
     }
 
     // Immediate geometry handoff, also usable without a WindowServer display.
@@ -605,7 +606,8 @@ final class PanelMotion: ObservableObject {
         let prefs = model.settings
         if bubble && hoverRequiresExit && !panel.frame.contains(environment.mouseLocation()) { hoverRequiresExit = false }
         if bubble && hovering && !reminderState.isPeeking && !panel.frame.contains(environment.mouseLocation()) && environment.pressedMouseButtons() & 1 == 0 { setHover(false) }
-        let active = bubble || animationInProgress || panel.isKeyWindow || panel.frame.contains(environment.mouseLocation()) || environment.pressedMouseButtons() & 1 != 0
+        let busyInteraction = !bubble && (preventsAutoCollapse?() == true || panel.attachedSheet != nil)
+        let active = bubble || animationInProgress || busyInteraction || panel.isKeyWindow || panel.frame.contains(environment.mouseLocation()) || environment.pressedMouseButtons() & 1 != 0
         if active || prefs.locked { lastActive = Date() }
         let idle = Date().timeIntervalSince(lastActive)
         if !active && !prefs.locked && prefs.autoCollapse && idle >= Double(prefs.autoCollapseSecs) {

@@ -39,11 +39,13 @@ struct DotistApplication {
 }
 
 final class DotistPanel: NSPanel {
+    var onEscapeKey: (@MainActor () -> Bool)?
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { true }
 
     // Prevent AppKit's key-view loop from hijacking Tab / Shift+Tab before task rows
-    // or inline task editors can handle indent/outdent.
+    // or inline task editors can handle indent/outdent, and route Escape hierarchically
+    // without interfering with active IME composition or inline text editors.
     override func sendEvent(_ event: NSEvent) {
         if event.type == .keyDown, event.keyCode == 48 {
             if let textView = firstResponder as? TaskTextView, !textView.hasMarkedText() {
@@ -52,6 +54,21 @@ final class DotistPanel: NSPanel {
             }
             if let rowCell = firstResponder as? TaskRowCellView {
                 rowCell.keyDown(with: event)
+                return
+            }
+        }
+        if event.type == .keyDown, event.keyCode == 53 {
+            if let textView = firstResponder as? NSTextView {
+                if textView.hasMarkedText() {
+                    super.sendEvent(event)
+                    return
+                }
+                if textView is TaskTextView {
+                    super.sendEvent(event)
+                    return
+                }
+            }
+            if !(firstResponder is NSTextView), onEscapeKey?() == true {
                 return
             }
         }
@@ -185,6 +202,12 @@ final class DotistDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, N
         )
         self.mainContent = mainContent
         self.mainHostView = hostView
+        motion.preventsAutoCollapse = { [weak mainContent] in
+            mainContent?.hasActiveInteractionPreventingAutoCollapse == true
+        }
+        panel.onEscapeKey = { [weak mainContent] in
+            mainContent?.handleEscapeKey() ?? false
+        }
         hostView.onOpenReminder = { [weak self] task in
             guard let self else { return }
             self.model.notifications.acknowledgeReminder(taskID: task.id)

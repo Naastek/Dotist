@@ -177,14 +177,21 @@ final class MenuBarController: NSObject {
             let bi = model.groups.firstIndex { $0.id == b.category } ?? 0
             return ai == bi ? a.position < b.position : ai < bi
         }
+        let focused = model.focusedTask
+        let prioritizedList: [DotistTask]
+        if let focused {
+            prioritizedList = [focused] + list.filter { $0.id != focused.id }
+        } else {
+            prioritizedList = list
+        }
         func title(_ task: DotistTask, includeDate: Bool) -> String {
             let value = includeDate && task.dueDate != nil ? "\(model.dueLabel(task.dueDate!)) \(task.title)" : task.title
             return value.count > 24 ? String(value.prefix(23)) + "…" : value
         }
         switch prefs.trayMode {
-        case "next": return [list.first.map { title($0, includeDate: false) } ?? model.text("没有待办")]
-        case "next_date": return [list.first.map { title($0, includeDate: true) } ?? model.text("没有待办")]
-        case "rotate": return [model.text("还有 {n} 件").replacingOccurrences(of: "{n}", with: "\(values.count)")] + list.prefix(4).map { title($0, includeDate: true) }
+        case "next": return [prioritizedList.first.map { title($0, includeDate: false) } ?? model.text("没有待办")]
+        case "next_date": return [prioritizedList.first.map { title($0, includeDate: true) } ?? model.text("没有待办")]
+        case "rotate": return [model.text("还有 {n} 件").replacingOccurrences(of: "{n}", with: "\(values.count)")] + prioritizedList.prefix(4).map { title($0, includeDate: true) }
         default: return []
         }
     }

@@ -88,6 +88,9 @@ final class SettingsStore: @unchecked Sendable {
         if let value = patch.alwaysOnTop { next.alwaysOnTop = value }
         if let value = patch.hoverExpand { next.hoverExpand = value }
         if let value = patch.hoverPreviewTaskId { next.hoverPreviewTaskId = value.isEmpty ? nil : value }
+        if let value = patch.todayFocusDate { next.todayFocusDate = value.isEmpty ? nil : value }
+        if let value = patch.todayFocusTaskIds { next.todayFocusTaskIds = value }
+        if let value = patch.morningCarryoverHandledDate { next.morningCarryoverHandledDate = value.isEmpty ? nil : value }
         if let value = patch.idleFade { next.idleFade = value }
         if let value = patch.locked { next.locked = value }
         if let value = patch.windowWidth { next.windowWidth = value }
@@ -177,6 +180,8 @@ final class SettingsStore: @unchecked Sendable {
         next.panelMaterial = DotistPanelMaterial(rawValue: next.panelMaterial).rawValue
         var seenTags: Set<String> = []
         next.tagOrder = next.tagOrder.filter { !$0.isEmpty && seenTags.insert($0).inserted }
+        var seenFocus: Set<String> = []
+        next.todayFocusTaskIds = Array(next.todayFocusTaskIds.filter { !$0.isEmpty && seenFocus.insert($0).inserted }.prefix(3))
         guard ["system", "light", "dark"].contains(next.theme) else { throw TaskStoreError("无效的主题") }
         // LEGACY-MIGRATION: normalize retired Japanese locale to system.
         if next.language == "ja" { next.language = "system" } // Japanese was retired

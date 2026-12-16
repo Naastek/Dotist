@@ -39,7 +39,7 @@ struct SettingsSearchEntry: Identifiable, Equatable {
 enum SettingsSearchIndex {
     static let entries: [SettingsSearchEntry] = {
         let rows: [(SettingsModule, [String])] = [
-            (.appearance, ["主题", "玻璃材质", "字体", "西文衬线", "西文无衬线", "中文衬线", "中文无衬线", "恢复默认字体", "失焦淡出", "淡出前等待", "淡出用时", "失焦后整窗透明度", "全部", "分组便签背景透明度", "便签入场预览"]),
+            (.appearance, ["主题", "玻璃材质", "字体", "西文无衬线", "中文无衬线", "恢复默认字体", "失焦淡出", "淡出前等待", "淡出用时", "失焦后整窗透明度", "全部", "便签入场预览"]),
             (.general, ["语言", "显示在 Dock", "显示在菜单栏", "开机启动", "悬停显示详情", "窗口大小", "保持展开", "自动收起", "收起等待时间", "窗口置顶", "分组", "标签"]),
             (.notifications, ["系统权限", "启用任务提醒", "提醒提示音", "悬浮球可见时仍发系统通知", "发送测试通知", "每日待办摘要", "摘要时间"]),
             (.filters, ["启动时打开", "筛选器"]),
@@ -110,12 +110,9 @@ enum SettingsSearchIndex {
         switch title {
         case "玻璃材质": return ["glass material preset clear regular adaptive frost opacity transparency 玻璃预设 主面板材质 清透 清透水滴 柔和 柔和自适应 磨砂 透明程度 不透明度 透過率"] + translations("主面板材质") + translations("清透水滴") + translations("柔和自适应")
         case "保持展开": return ["固定窗口 锁定 展开 keep expanded lock window"] + translations("固定窗口")
-        case "分组便签背景透明度": return ["transparency opacity alpha group tab 分组便签不透明度"] + translations("分组便签不透明度")
         case "失焦后整窗透明度": return ["transparency opacity alpha idle fade 淡出后的不透明度"] + translations("淡出后的不透明度")
         case "字体": return ["Fonts Typeface フォント 字型 字體"]
-        case "西文衬线": return ["Fonts Latin serif 西文襯線 欧文セリフ Newsreader Source Serif Brygada 1918 PT Serif Playfair Display Zodiak Gambarino New York 系统 系統 システム system"]
         case "西文无衬线": return ["Fonts Latin sans serif 西文無襯線 欧文サンセリフ Atkinson Hyperlegible Next Source Sans Figtree Rubik Work Sans Public Sans Quicksand Plus Jakarta Sans Switzer Satoshi SF Pro 系统 系統 システム system"]
-        case "中文衬线": return ["Fonts CJK serif 中文襯線 CJKセリフ 思源宋体 思源宋體 Noto Serif Chiron Sung HK 昭源宋体 昭源宋體 Songti 系统 系統 システム system"]
         case "中文无衬线": return ["Fonts CJK sans serif 中文無襯線 CJKサンセリフ 思源黑体 思源黑體 Noto Sans PingFang 苹方 蘋方 系统 系統 システム system"]
         case "恢复默认字体": return ["Restore default fonts フォントを初期設定に戻す 恢復預設字體"]
         case "全部": return ["默认颜色 預設顏色 デフォルトカラー All default color colour 全部 颜色主题 顏色主題 カラーテーマ"]
@@ -138,6 +135,7 @@ enum SettingsSearchIndex {
 }
 
 extension DotistFontRole {
+    static let visibleCases: [DotistFontRole] = [.sansLatin, .sansCjk]
     static let restoreDefaultsTitle = "恢复默认字体"
     static let previewText = "Aa 全部 work"
     var title: String {

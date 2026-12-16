@@ -639,6 +639,7 @@ final class GroupHeaderInkView: NSView {
 }
 
 /// Pure AppKit disclosure toggle row (e.g., "Upcoming 7 days", "Completed").
+/// Uses a compact pill hover/press highlight hugging only the label instead of a full-width luminous plate.
 final class DisclosureRowView: DotistPlainButton {
     private let chevronView = OpticalSymbolView(name: "chevron.right", size: 9, weight: .semibold, color: DotistDesign.faint)
     private let titleView = OpticalTextView(title: "", size: 12, weight: .regular, serif: false, language: "en", color: DotistDesign.faint)
@@ -646,6 +647,7 @@ final class DisclosureRowView: DotistPlainButton {
     var expanded: Bool = false {
         didSet {
             chevronView.symbolName = expanded ? "chevron.down" : "chevron.right"
+            refreshTone()
         }
     }
 
@@ -653,21 +655,38 @@ final class DisclosureRowView: DotistPlainButton {
         super.init(frame: NSRect(x: 0, y: 0, width: 200, height: 28))
         self.expanded = expanded
         self.title = ""
+        self.feedbackStyle = .none
+        self.pressScale = 1.0
+        self.pressedCornerRadius = 12
+        self.feedbackOutset = CGSize(width: 6, height: -2)
+        self.hoverBackground = DotistDesign.rule.withAlphaComponent(0.11)
+        self.pressedBackground = DotistDesign.rule.withAlphaComponent(0.18)
+        self.onHoverChange = { [weak self] _ in
+            self?.refreshTone()
+        }
         chevronView.symbolName = expanded ? "chevron.down" : "chevron.right"
         titleView.title = title
         titleView.language = language
         addSubview(chevronView)
         addSubview(titleView)
+        refreshTone()
         setAccessibilityLabel(title)
     }
 
     required init?(coder: NSCoder) { nil }
     override var isFlipped: Bool { true }
 
+    private func refreshTone() {
+        let activeColor: NSColor = isHovered ? DotistDesign.ink : DotistDesign.faint
+        chevronView.tintColor = activeColor
+        titleView.textColor = activeColor
+    }
+
     func configure(title: String, expanded: Bool, language: String) {
         self.expanded = expanded
         titleView.title = title
         titleView.language = language
+        refreshTone()
         setAccessibilityLabel(title)
         needsLayout = true
     }

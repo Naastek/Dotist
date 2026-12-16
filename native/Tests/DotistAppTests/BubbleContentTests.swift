@@ -82,7 +82,7 @@ final class BubbleContentTests: XCTestCase {
         XCTAssertEqual(strip.remaining, 2)
     }
 
-    func testSelectedPreviewPersistsAndRespectsGroupTagAndDateFilters() async throws {
+    func testFocusedTaskPersistsAndOverridesGroupTagAndDateFiltersGlobally() async throws {
         let store = try store()
         let first = try store.addTask(title: "First #other", dueDate: "2027-02-13")
         let selected = try store.addTask(title: "Selected #focus", category: "work", dueDate: "2027-02-12")
@@ -93,6 +93,7 @@ final class BubbleContentTests: XCTestCase {
         let model = try AppModel(store: legacyStore)
         XCTAssertNil(model.settings.hoverPreviewTaskId)
         XCTAssertEqual(BubbleContent(model: model).task?.id, first.id)
+        XCTAssertFalse(BubbleContent(model: model).isFocusedTask)
 
         var patch = DotistSettingsPatch()
         patch.hoverPreviewTaskId = selected.id
@@ -102,6 +103,7 @@ final class BubbleContentTests: XCTestCase {
         XCTAssertTrue(saved)
         let strip = BubbleContent(model: model)
         XCTAssertEqual(strip.task?.id, selected.id)
+        XCTAssertTrue(strip.isFocusedTask)
         XCTAssertEqual(strip.remaining, 2)
         XCTAssertEqual(model.nextTask?.id, first.id)
         XCTAssertEqual(try store.snapshot().tasks.first(where: { $0.id == selected.id }), selected)
@@ -111,15 +113,32 @@ final class BubbleContentTests: XCTestCase {
         XCTAssertEqual(reopenedModel.settings.resolvedPanelMaterial, .regular)
         XCTAssertEqual(BubbleContent(model: reopenedModel).task?.id, selected.id)
         XCTAssertEqual(BubbleContent(model: reopenedModel, groupID: "work").task?.id, selected.id)
-        XCTAssertEqual(BubbleContent(model: reopenedModel, groupID: DotistGroup.inboxID).task?.id, first.id)
+        // Global priority: switching group, tag, or date filters keeps the active focused task visible
+        // while `remaining` continues to reflect the active view's open count.
+        let inboxStrip = BubbleContent(model: reopenedModel, groupID: DotistGroup.inboxID)
+        XCTAssertEqual(inboxStrip.task?.id, selected.id)
+        XCTAssertTrue(inboxStrip.isFocusedTask)
+        XCTAssertEqual(inboxStrip.remaining, 1)
+
         let state = TaskPanelState()
         state.activeTag = "other"
-        XCTAssertEqual(BubbleContent(model: reopenedModel, state: state).task?.id, first.id)
+        let taggedStrip = BubbleContent(model: reopenedModel, state: state)
+        XCTAssertEqual(taggedStrip.task?.id, selected.id)
+        XCTAssertTrue(taggedStrip.isFocusedTask)
+        XCTAssertEqual(taggedStrip.remaining, 1)
+
         state.activeTag = nil
         state.customStart = "2027-02-13"
-        XCTAssertEqual(BubbleContent(model: reopenedModel, state: state).task?.id, first.id)
-        state.customStart = "2027-02-12"
-        XCTAssertEqual(BubbleContent(model: reopenedModel, state: state).task?.id, selected.id)
+        let otherDayStrip = BubbleContent(model: reopenedModel, state: state)
+        XCTAssertEqual(otherDayStrip.task?.id, selected.id)
+        XCTAssertTrue(otherDayStrip.isFocusedTask)
+        XCTAssertEqual(otherDayStrip.remaining, 1)
+
+        state.customStart = "2027-02-15"
+        let emptyFilterStrip = BubbleContent(model: reopenedModel, state: state)
+        XCTAssertEqual(emptyFilterStrip.task?.id, selected.id)
+        XCTAssertEqual(emptyFilterStrip.title, selected.title)
+        XCTAssertEqual(emptyFilterStrip.remaining, 0)
 
         patch.hoverPreviewTaskId = first.id
         XCTAssertEqual(try reopened.updateSettings(patch).hoverPreviewTaskId, first.id)
@@ -128,7 +147,7 @@ final class BubbleContentTests: XCTestCase {
         XCTAssertNil(try TaskStore(databasePath: reopened.databasePath()).settings().hoverPreviewTaskId)
     }
 
-    func testPreviewUsesCurrentTitleAndFallsBackWhenTaskBecomesIneligible() throws {
+    func testFocusedTaskSupportsSubtasksAndClearsWhenCompletedOrDeleted() async throws {
         let store = try store()
         let first = try store.addTask(title: "First", dueDate: "2027-02-12")
         let selected = try store.addTask(title: "Selected", dueDate: "2027-02-12")
@@ -137,18 +156,36 @@ final class BubbleContentTests: XCTestCase {
         _ = try store.updateSettings(patch)
 
         _ = try store.patchTask(id: selected.id, title: "Updated title")
-        XCTAssertEqual(BubbleContent(model: try AppModel(store: store)).title, "Updated title")
-        _ = try store.patchTask(id: selected.id, completed: true)
-        XCTAssertEqual(BubbleContent(model: try AppModel(store: store)).task?.id, first.id)
-        _ = try store.patchTask(id: selected.id, completed: false)
+        let initialModel = try AppModel(store: store)
+        XCTAssertEqual(BubbleContent(model: initialModel).title, "Updated title")
+        XCTAssertTrue(BubbleContent(model: initialModel).isFocusedTask)
+
+        // Subtasks can remain focused when indented.
         _ = try store.indent(ids: [selected.id])
+        let indentedModel = try AppModel(store: store)
         let state = TaskPanelState()
         state.customStart = "2027-02-12"
-        let filtered = BubbleContent(model: try AppModel(store: store), state: state)
-        XCTAssertEqual(filtered.task?.id, first.id)
+        let filtered = BubbleContent(model: indentedModel, state: state)
+        XCTAssertEqual(filtered.task?.id, selected.id)
+        XCTAssertTrue(filtered.isFocusedTask)
         XCTAssertEqual(filtered.remaining, 2, "Filtering still counts matching subtasks")
-        try store.deleteTask(selected.id)
-        XCTAssertEqual(BubbleContent(model: try AppModel(store: store)).task?.id, first.id)
+
+        // Completing the focused task clears focus and falls back to the next open task.
+        indentedModel.complete(try XCTUnwrap(indentedModel.tasks.first { $0.id == selected.id }))
+        try await waitUntil(timeout: 3) { indentedModel.focusedTaskID == nil }
+        XCTAssertNil(indentedModel.settings.hoverPreviewTaskId)
+        let afterComplete = BubbleContent(model: indentedModel)
+        XCTAssertEqual(afterComplete.task?.id, first.id)
+        XCTAssertFalse(afterComplete.isFocusedTask)
+
+        // Reopening and focusing, then deleting, also clears focus automatically.
+        _ = try store.patchTask(id: selected.id, completed: false)
+        let deleteModel = try AppModel(store: store)
+        deleteModel.setFocusedTask(selected.id)
+        XCTAssertEqual(deleteModel.focusedTaskID, selected.id)
+        deleteModel.delete(try XCTUnwrap(deleteModel.tasks.first { $0.id == selected.id }))
+        try await waitUntil(timeout: 3) { deleteModel.focusedTaskID == nil }
+        XCTAssertEqual(BubbleContent(model: deleteModel).task?.id, first.id)
     }
 
     func testGroupIdentityDoesNotDependOnDuplicateDisplayNames() throws {

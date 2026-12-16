@@ -87,7 +87,7 @@ final class GroupCollapseHeaderView: FlippedView {
     }
 
     private func syncInk() {
-        let font = DotistDesign.nativeFont(15, weight: .semibold, serif: true, language: language)
+        let font = DotistDesign.nativeFont(15, weight: .semibold, serif: false, language: language)
         let color = empty ? DotistDesign.faint : DotistDesign.ink
         inkView.configure(
             title: title,

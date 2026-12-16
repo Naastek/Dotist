@@ -25,7 +25,10 @@ final class SettingsSearchTests: XCTestCase {
             XCTAssertTrue(SettingsSearchIndex.matches(query).contains { $0.target == "appearance.全部" && $0.title == "全部" }, query)
         }
         for query in ["分组便签背景透明度", "Group tab background transparency", "群組便籤背景透明度"] {
-            XCTAssertTrue(SettingsSearchIndex.matches(query).contains { $0.target == "appearance.分组便签背景透明度" }, query)
+            XCTAssertFalse(SettingsSearchIndex.matches(query).contains { $0.target == "appearance.分组便签背景透明度" }, query)
+        }
+        for query in ["便签入场预览", "Tab entrance preview", "便籤進場預覽"] {
+            XCTAssertTrue(SettingsSearchIndex.matches(query).contains { $0.target == "appearance.便签入场预览" }, query)
         }
         for query in ["玻璃材质", "Glass material", "清透水滴", "柔和自适应", "Soft Adaptive", "磨砂"] {
             XCTAssertTrue(SettingsSearchIndex.matches(query).contains { $0.target == "appearance.玻璃材质" }, query)

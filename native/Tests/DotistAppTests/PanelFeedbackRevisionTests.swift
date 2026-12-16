@@ -152,7 +152,7 @@ final class PanelFeedbackRevisionTests: XCTestCase {
 
         func sectionHeadings() -> [String] {
             main.presentedEntries.compactMap { entry in
-                if case .sectionHeader(let title, _, _, _, _, _, _, _) = entry.kind { return title }
+                if case .sectionHeader(let title, _, _, _, _, _, _, _, _) = entry.kind { return title }
                 return nil
             }
         }

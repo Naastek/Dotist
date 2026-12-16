@@ -1,3 +1,4 @@
+import DotistCore
 import Foundation
 
 /// Date interpretation belongs to a new-task draft, not to stored task titles.
@@ -18,7 +19,9 @@ struct TaskEntryDate: Equatable {
 
     func resolve(_ text: String, fallback: String? = nil, composing: Bool = false,
                  now: Date = Date(), timeZone: TimeZone = .current) -> Submission {
-        let title = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let title = composing
+            ? text.trimmingCharacters(in: .whitespacesAndNewlines)
+            : TaskTitleInput.normalizeNewTaskTitle(text)
         switch selection {
         case .selected(let day): return Submission(title: title, day: day)
         case .cleared: return Submission(title: title, day: nil)
