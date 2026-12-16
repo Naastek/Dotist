@@ -128,33 +128,43 @@ final class GroupHeaderRenderingTests: XCTestCase {
         let titles: [(String, String)] = TestMatrix.exhaustive
             ? [("life", "en"), ("work", "en"), ("工作 Work", "zh-CN")]
             : [("工作 Work", "zh-CN")]
+        let nativeScale = NSScreen.main?.backingScaleFactor ?? 1
+        let scales: [CGFloat] = nativeScale == 1 ? [1] : [1, nativeScale]
         for (title, language) in titles {
-            let header = GroupCollapseHeaderView(title: title, language: language, collapsed: false, hovered: false, toggle: {})
-            let fixture = NativeRenderingFixture(header, size: CGSize(width: 320, height: 30), appearance: .aqua, backgroundColor: .white)
-            defer { fixture.close() }
-            let glyphs = header.inkView
-            let scale = fixture.window.backingScaleFactor
-            _ = try await fixture.capture(scale: scale)
-            let width = glyphs.bounds.width
-            let fullTitle = glyphs.titleInkFrame
-            for (collapsed, hovered) in [(true, false), (false, true), (false, false), (true, true)] {
-                header.configure(title: title, language: language, collapsed: collapsed, hovered: hovered, empty: false)
-                for step in [0.0, 0.11, 0.11] {
-                    if step > 0 {
-                        clock.advanceTime(by: step)
-                        DisclosureMotion.tickAllActiveForTests()
-                    }
-                    let bitmap = try await fixture.capture(scale: scale)
-                    let frame = fixture.host.convert(glyphs.bounds, from: glyphs)
-                    let pixels = try XCTUnwrap(inkBounds(bitmap, x: frame.minX..<(frame.minX + fullTitle.width)))
-                    XCTAssertEqual(glyphs.bounds.width, width, accuracy: 0.01, "\(title), collapsed=\(collapsed), hover=\(hovered), step=\(step)")
-                    XCTAssertEqual(glyphs.titleInkFrame, fullTitle, "Title must retain all glyphs, including its final letter")
-                    XCTAssertEqual(pixels.width, fullTitle.width, accuracy: 0.5 / scale)
-                    XCTAssertEqual(pixels.midY, 15, accuracy: 0.5 / scale)
-                    if collapsed || hovered || glyphs.disclosureProgress < 1 {
-                        let arrow = try XCTUnwrap(inkBounds(bitmap, x: (frame.minX + glyphs.symbolInkFrame.minX)..<(frame.minX + glyphs.symbolInkFrame.maxX)))
-                        XCTAssertEqual(arrow.midY, pixels.midY, accuracy: 0.5 / scale,
-                                       "\(title), collapsed=\(collapsed), hovered=\(hovered), step=\(step), progress=\(glyphs.disclosureProgress), scale=\(scale), arrow=\(arrow), pixels=\(pixels)")
+            for scale in scales {
+                let header = GroupCollapseHeaderView(title: title, language: language, collapsed: false, hovered: false, toggle: {})
+                let fixture = NativeRenderingFixture(
+                    header,
+                    size: CGSize(width: 320, height: 30),
+                    colorSpace: scale == 1 ? .sRGB : nil,
+                    simulatedBackingScale: scale,
+                    appearance: .aqua,
+                    backgroundColor: .white
+                )
+                defer { fixture.close() }
+                let glyphs = header.inkView
+                _ = try await fixture.capture(scale: scale)
+                let width = glyphs.bounds.width
+                let fullTitle = glyphs.titleInkFrame
+                for (collapsed, hovered) in [(true, false), (false, true), (false, false), (true, true)] {
+                    header.configure(title: title, language: language, collapsed: collapsed, hovered: hovered, empty: false)
+                    for step in [0.0, 0.11, 0.11] {
+                        if step > 0 {
+                            clock.advanceTime(by: step)
+                            DisclosureMotion.tickAllActiveForTests()
+                        }
+                        let bitmap = try await fixture.capture(scale: scale)
+                        let frame = fixture.host.convert(glyphs.bounds, from: glyphs)
+                        let pixels = try XCTUnwrap(inkBounds(bitmap, x: frame.minX..<(frame.minX + fullTitle.width)))
+                        XCTAssertEqual(glyphs.bounds.width, width, accuracy: 0.01, "\(title), collapsed=\(collapsed), hover=\(hovered), step=\(step)")
+                        XCTAssertEqual(glyphs.titleInkFrame, fullTitle, "Title must retain all glyphs, including its final letter")
+                        XCTAssertEqual(pixels.width, fullTitle.width, accuracy: 0.5 / scale)
+                        XCTAssertEqual(pixels.midY, 15, accuracy: 0.5 / scale)
+                        if collapsed || hovered || glyphs.disclosureProgress < 1 {
+                            let arrow = try XCTUnwrap(inkBounds(bitmap, x: (frame.minX + glyphs.symbolInkFrame.minX)..<(frame.minX + glyphs.symbolInkFrame.maxX)))
+                            XCTAssertEqual(arrow.midY, pixels.midY, accuracy: 0.5 / scale,
+                                           "\(title), collapsed=\(collapsed), hovered=\(hovered), step=\(step), progress=\(glyphs.disclosureProgress), scale=\(scale), arrow=\(arrow), pixels=\(pixels)")
+                        }
                     }
                 }
             }

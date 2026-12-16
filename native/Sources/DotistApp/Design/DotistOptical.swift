@@ -560,7 +560,8 @@ final class GroupHeaderInkView: NSView {
             var x0 = cropped.width, x1 = -1, y0 = cropped.height, y1 = -1
             for y in 0..<cropped.height {
                 for x in 0..<cropped.width {
-                    guard let c = opaque.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB) else { continue }
+                    guard let rawColor = opaque.colorAt(x: x, y: y),
+                          let c = rawColor.colorSpace.colorSpaceModel == .rgb ? rawColor : rawColor.usingColorSpace(.deviceRGB) else { continue }
                     let contrast = dark ? min(c.redComponent, c.greenComponent, c.blueComponent) : 1 - max(c.redComponent, c.greenComponent, c.blueComponent)
                     if contrast > 0.2 { x0 = min(x0, x); x1 = max(x1, x); y0 = min(y0, y); y1 = max(y1, y) }
                 }
@@ -613,28 +614,36 @@ final class GroupHeaderInkView: NSView {
         titleInkFrame = titleFrames.ink
         Self.drawInkImage(displayedTitle, in: titleFrames.drawing)
         guard let symbolImage else { return }
-        let key = "\(rasterScale)|\(disclosureProgress)"
-        if key != rotationKey {
-            rotationKey = key
-            let extent = symbolSlotWidth
-            let angle = disclosureProgress * .pi / 2
-            rotatedSymbol = Self.inkImage(size: CGSize(width: extent, height: extent), scale: rasterScale,
-                                          colorSpace: window?.colorSpace ?? .sRGB) { origin in
-                guard let context = NSGraphicsContext.current?.cgContext else { return }
-                context.saveGState()
-                context.translateBy(x: origin.x + extent / 2, y: origin.y + extent / 2)
-                context.rotate(by: -angle)
-                NSImage(cgImage: symbolImage.image, size: symbolImage.size)
-                    .draw(in: CGRect(x: -symbolImage.size.width / 2, y: -symbolImage.size.height / 2,
-                                     width: symbolImage.size.width, height: symbolImage.size.height))
-                context.restoreGState()
+        let activeSymbol: InkRaster?
+        if disclosureProgress <= 0.001 {
+            activeSymbol = symbolImage
+        } else if disclosureProgress >= 0.999, let downImage = symbolImages["chevron.down"] {
+            activeSymbol = downImage
+        } else {
+            let key = "\(rasterScale)|\(disclosureProgress)"
+            if key != rotationKey {
+                rotationKey = key
+                let extent = symbolSlotWidth
+                let angle = disclosureProgress * .pi / 2
+                rotatedSymbol = Self.inkImage(size: CGSize(width: extent, height: extent), scale: rasterScale,
+                                              colorSpace: window?.colorSpace ?? .sRGB) { origin in
+                    guard let context = NSGraphicsContext.current?.cgContext else { return }
+                    context.saveGState()
+                    context.translateBy(x: origin.x + extent / 2, y: origin.y + extent / 2)
+                    context.rotate(by: -angle)
+                    NSImage(cgImage: symbolImage.image, size: symbolImage.size)
+                        .draw(in: CGRect(x: -symbolImage.size.width / 2, y: -symbolImage.size.height / 2,
+                                         width: symbolImage.size.width, height: symbolImage.size.height))
+                    context.restoreGState()
+                }
             }
+            activeSymbol = rotatedSymbol
         }
-        guard let rotatedSymbol else { return }
-        let symbolX = ((titleInkFrame.maxX + 6 + (symbolSlotWidth - rotatedSymbol.alignmentRect.width) / 2) * rasterScale).rounded() / rasterScale
-        let symbolFrames = frames(rotatedSymbol, x: symbolX, center: titleInkFrame.midY, upperTie: true)
+        guard let activeSymbol else { return }
+        let symbolX = ((titleInkFrame.maxX + 6 + (symbolSlotWidth - activeSymbol.alignmentRect.width) / 2) * rasterScale).rounded() / rasterScale
+        let symbolFrames = frames(activeSymbol, x: symbolX, center: titleInkFrame.midY, upperTie: true)
         symbolInkFrame = symbolFrames.ink
-        if showsChevron { Self.drawInkImage(rotatedSymbol, in: symbolFrames.drawing) }
+        if showsChevron { Self.drawInkImage(activeSymbol, in: symbolFrames.drawing) }
     }
 }
 

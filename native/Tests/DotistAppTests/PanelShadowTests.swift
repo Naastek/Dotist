@@ -69,6 +69,8 @@ final class PanelShadowTests: XCTestCase {
     func testGroupPanelShadowStaysDisabledThroughMotionHoverCancellationAndReduceMotion() throws {
         let model = try model()
         for reduceMotion in [false, true] {
+            let clock = LayoutMotionTestClock(reduceMotion: reduceMotion)
+            defer { clock.restore() }
             let input = PanelMotionTestEnvironment()
             let group = GroupPanelController(model: model, groupID: "work",
                 near: NSRect(x: 100, y: 100, width: 364, height: 620),
@@ -98,8 +100,12 @@ final class PanelShadowTests: XCTestCase {
                     for hover in [true, false] {
                         motion.setHover(hover, in: input.area)
                         check("hover start/middle")
-                        XCTAssertTrue(motion.hoverAnimating)
-                        motion.finishHover(hover)
+                        if reduceMotion {
+                            XCTAssertFalse(motion.hoverAnimating)
+                        } else {
+                            XCTAssertTrue(motion.hoverAnimating)
+                            motion.finishHover(hover)
+                        }
                         check("hover end")
                     }
                 }

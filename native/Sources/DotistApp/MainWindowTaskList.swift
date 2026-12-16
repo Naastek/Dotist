@@ -56,6 +56,7 @@ extension MainPanelView: NSTableViewDataSource, NSTableViewDelegate {
         taskScrollView.hasVerticalScroller = true
         taskScrollView.hasHorizontalScroller = false
         taskScrollView.autohidesScrollers = true
+        taskScrollView.scrollerStyle = .overlay
         taskScrollView.contentInsets = NSEdgeInsets(top: 0, left: 0, bottom: 12, right: 0)
         taskScrollView.automaticallyAdjustsContentInsets = false
 

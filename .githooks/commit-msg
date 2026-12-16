@@ -1,0 +1,29 @@
+#!/bin/bash
+set -euo pipefail
+
+# Allow opting out per commit: DOTIST_NO_GEMINI_TRAILER=1 git commit ...
+if [[ "${DOTIST_NO_GEMINI_TRAILER:-0}" == "1" ]]; then
+  exit 0
+fi
+
+msg_file="${1:-}"
+[[ -f "$msg_file" ]] || exit 0
+
+# Skip merge commits so automated merge messages stay untouched.
+git_dir="$(git rev-parse --git-dir 2>/dev/null || true)"
+if [[ -n "$git_dir" && -f "$git_dir/MERGE_HEAD" ]]; then
+  exit 0
+fi
+
+# Skip empty/comment-only messages so git can abort cleanly.
+if ! grep -qE '^[[:space:]]*[^#[:space:]]' "$msg_file"; then
+  exit 0
+fi
+
+# Do not duplicate if any Co-Authored-By trailer is already present.
+if grep -qiE '^[[:space:]]*Co-Authored-By:' "$msg_file"; then
+  exit 0
+fi
+
+trailer='Co-Authored-By: Gemini <176961590+gemini-code-assist[bot]@users.noreply.github.com>'
+git interpret-trailers --in-place --if-exists doNothing --trailer "$trailer" "$msg_file"
