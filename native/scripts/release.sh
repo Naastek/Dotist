@@ -151,12 +151,12 @@ if [[ -z "$release_json" ]]; then
   exit 1
 fi
 
-release_id="$(printf '%s' "$release_json" | python3 -c 'import json, sys; print(json.load(sys.stdin)["id"])')"
-printf '%s' "$release_json" | python3 - "$release_dir" <<'PY'
-import hashlib, json, sys
+release_id="$(RELEASE_JSON="$release_json" python3 -c 'import json, os; print(json.loads(os.environ["RELEASE_JSON"])["id"])')"
+RELEASE_JSON="$release_json" python3 - "$release_dir" <<'PY'
+import hashlib, json, os, sys
 from pathlib import Path
 release_dir = Path(sys.argv[1])
-remote = {a["name"]: a for a in json.load(sys.stdin)["assets"]}
+remote = {a["name"]: a for a in json.loads(os.environ["RELEASE_JSON"])["assets"]}
 for name in ("Dotist_darwin_aarch64.app.tar.gz", "appcast.xml", "Dotist-arm64.dmg", "Dotist-arm64.dmg.sha256"):
     local = release_dir / name
     asset = remote.get(name)

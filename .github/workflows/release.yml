@@ -111,11 +111,11 @@ jobs:
             exit 1
           fi
 
-          release_id=$(printf '%s' "$release_json" | python3 -c 'import json, sys; print(json.load(sys.stdin)["id"])')
-          printf '%s' "$release_json" | python3 - <<'PY'
-          import hashlib, json, sys
+          release_id=$(RELEASE_JSON="$release_json" python3 -c 'import json, os; print(json.loads(os.environ["RELEASE_JSON"])["id"])')
+          RELEASE_JSON="$release_json" python3 - <<'PY'
+          import hashlib, json, os
           from pathlib import Path
-          remote = {a["name"]: a for a in json.load(sys.stdin)["assets"]}
+          remote = {a["name"]: a for a in json.loads(os.environ["RELEASE_JSON"])["assets"]}
           expected = [
               "Dotist_darwin_aarch64.app.tar.gz",
               "appcast.xml",
