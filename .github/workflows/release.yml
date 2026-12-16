@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       full_visual_matrix:
-        description: Run exhaustive visual matrix (slow)
+        description: Run full UI & exhaustive visual test suite (slow)
         type: boolean
         default: false
 
@@ -45,7 +45,7 @@ jobs:
           path: |
             .cache/native-migration/fonts
             .cache/native-migration/deps
-          key: assets-${{ runner.os }}-${{ hashFiles('native/scripts/fonts.tsv', 'native/scripts/prepare-fonts.sh', 'native/scripts/prepare-sparkle.sh') }}
+          key: assets-${{ runner.os }}-${{ hashFiles('native/scripts/fonts.tsv', 'native/scripts/prepare-assets.sh') }}
       - name: Cache SwiftPM build artifacts
         uses: actions/cache@v4
         with:
@@ -53,19 +53,22 @@ jobs:
             .cache/native-consolidation/swift-build
             .cache/native-consolidation/swift-modules
             .cache/native-consolidation/clang
-          key: spm-${{ runner.os }}-arm64-${{ hashFiles('native/Package.resolved', 'native/Package.swift') }}-${{ github.sha }}
+          key: spm-${{ runner.os }}-arm64-${{ hashFiles('native/Package.resolved', 'native/Package.swift') }}
           restore-keys: |
-            spm-${{ runner.os }}-arm64-${{ hashFiles('native/Package.resolved', 'native/Package.swift') }}-
+            spm-${{ runner.os }}-arm64-
       - name: Check repository hygiene
         run: bash native/scripts/hygiene.sh --check --repo-only
       - name: Test the native application
-        env:
-          DOTIST_FULL_VISUAL_MATRIX: ${{ inputs.full_visual_matrix && '1' || '0' }}
-        run: bash native/scripts/test-native.sh
+        run: |
+          if [ "${{ inputs.full_visual_matrix }}" = "true" ]; then
+            bash native/scripts/test.sh --full-matrix
+          else
+            bash native/scripts/test.sh
+          fi
       - name: Build the native application
         run: |
           test "$(uname -m)" = arm64
-          bash native/scripts/build-local.sh > "$RUNNER_TEMP/native-build.log"
+          bash native/scripts/build.sh --local > "$RUNNER_TEMP/native-build.log"
           cat "$RUNNER_TEMP/native-build.log"
           app=$(sed -n 's/^Local application: //p' "$RUNNER_TEMP/native-build.log" | tail -n 1)
           echo "DOTIST_RELEASE_APP=$app" >> "$GITHUB_ENV"
@@ -75,15 +78,9 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p .cache/native-release
-          (
-            python3 native/scripts/package-update.py "$DOTIST_RELEASE_APP" --output .cache/native-release
-            python3 native/scripts/verify-update.py .cache/native-release
-          ) &
+          python3 native/scripts/package.py update "$DOTIST_RELEASE_APP" --output .cache/native-release &
           pid_sparkle=$!
-          (
-            python3 native/scripts/package-dmg.py "$DOTIST_RELEASE_APP" --output .cache/native-release
-            python3 native/scripts/verify-dmg.py .cache/native-release/Dotist-arm64.dmg --version "${{ steps.version.outputs.version }}"
-          ) &
+          python3 native/scripts/package.py dmg "$DOTIST_RELEASE_APP" --output .cache/native-release --version "${{ steps.version.outputs.version }}" &
           pid_dmg=$!
           wait "$pid_sparkle"
           wait "$pid_dmg"
@@ -92,17 +89,30 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          version="$(python3 -c 'import json; print(json.load(open("native/app.json"))["version"])')"
+          version="${{ steps.version.outputs.version }}"
           tag="v$version"
           gh release create "$tag" --draft --target "$GITHUB_SHA" --title "Dotist v$version" --notes-file docs/release-notes.md \
             .cache/native-release/Dotist_darwin_aarch64.app.tar.gz .cache/native-release/appcast.xml \
             .cache/native-release/Dotist-arm64.dmg .cache/native-release/Dotist-arm64.dmg.sha256
-          current=$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)
-          if [ "$current" != "$GITHUB_SHA" ]; then
-            echo 'A newer commit is on main; leaving this release as a draft.'
-            exit 0
+
+          # Retry polling to tolerate GitHub REST API eventual consistency right after draft upload.
+          release_json=""
+          for attempt in $(seq 1 10); do
+            candidate=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=15" --jq "first(.[] | select(.tag_name == \"$tag\" and .draft == true))")
+            if [ -n "$candidate" ]; then
+              asset_count=$(printf '%s' "$candidate" | python3 -c 'import json, sys; print(len(json.load(sys.stdin).get("assets", [])))')
+              if [ "$asset_count" -ge 4 ]; then
+                release_json="$candidate"
+                break
+              fi
+            fi
+            sleep 3
+          done
+          if [ -z "$release_json" ]; then
+            echo "Timed out waiting for draft release $tag with 4 assets via GitHub API" >&2
+            exit 1
           fi
-          release_json=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=10" --jq "first(.[] | select(.tag_name == \"$tag\" and .draft == true))")
+
           release_id=$(printf '%s' "$release_json" | python3 -c 'import json, sys; print(json.load(sys.stdin)["id"])')
           printf '%s' "$release_json" | python3 - <<'PY'
           import hashlib, json, sys

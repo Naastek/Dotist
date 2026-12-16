@@ -1,26 +1,40 @@
 #!/bin/bash
-# Shared single-pass bundle assembler for build-qa.sh (--mode qa) and build-local.sh (--mode local).
+# Unified Dotist macOS app builder (--local default, or --qa for isolated QA bundle).
+# Usage: native/scripts/build.sh [--local | --qa] [--version X.Y.Z] [--build X.Y.Z]
 set -euo pipefail
 
 project_dir="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "$project_dir"
 
-mode=""
+mode="local"
 version=""
 build_version=""
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --mode) mode="$2"; shift 2 ;;
+    --local) mode="local"; shift ;;
+    --qa) mode="qa"; shift ;;
     --version) version="$2"; shift 2 ;;
     --build) build_version="$2"; shift 2 ;;
+    --help|-h)
+      echo "Usage: native/scripts/build.sh [--local | --qa] [--version X.Y.Z] [--build X.Y.Z]"
+      exit 0
+      ;;
     *) echo "Unknown argument: $1" >&2; exit 2 ;;
   esac
 done
 
-if [[ "$mode" != "qa" && "$mode" != "local" ]]; then
-  echo "_bundle-app.sh requires --mode qa or --mode local" >&2
-  exit 2
+if [[ "$mode" == "local" ]]; then
+  if [[ -z "$version" ]]; then
+    version="$(python3 -c 'import json; print(json.load(open("native/app.json"))["version"])')"
+  fi
+  if [[ -z "$build_version" ]]; then
+    build_version="$version"
+  fi
+  if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ || ! "$build_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+    echo "Version and build must be numeric X.Y.Z: version=$version build=$build_version" >&2
+    exit 2
+  fi
 fi
 
 for resource in locales.json native-locales.json; do
@@ -49,8 +63,8 @@ mkdir -p "$cache_dir/fonts" "$scratch_dir" "$project_dir/.cache/native-consolida
 export CLANG_MODULE_CACHE_PATH="$project_dir/.cache/native-consolidation/clang"
 export SWIFTPM_MODULECACHE_OVERRIDE="$project_dir/.cache/native-consolidation/swift-modules"
 
-bash native/scripts/prepare-fonts.sh >/dev/null
-sparkle_framework="$(bash native/scripts/prepare-sparkle.sh)"
+bash native/scripts/prepare-assets.sh
+sparkle_framework="$cache_dir/deps/Sparkle-2.9.6/Sparkle.xcframework"
 export DOTIST_SPARKLE_XCFRAMEWORK='../.cache/native-migration/deps/Sparkle-2.9.6/Sparkle.xcframework'
 
 DOTIST_PACKAGED_BUILD=1 swift build --disable-sandbox --build-system native \
@@ -92,7 +106,8 @@ clone_file() {
   cp -c "$1" "$2" 2>/dev/null || cp "$1" "$2"
 }
 
-ditto "$sparkle_framework/macos-arm64_x86_64/Sparkle.framework" "$app/Contents/Frameworks/Sparkle.framework"
+cp -cR "$sparkle_framework/macos-arm64_x86_64/Sparkle.framework" "$app/Contents/Frameworks/Sparkle.framework" 2>/dev/null \
+  || ditto "$sparkle_framework/macos-arm64_x86_64/Sparkle.framework" "$app/Contents/Frameworks/Sparkle.framework"
 clone_file "$cache_dir/deps/Sparkle-2.9.6/LICENSE" "$app/Contents/Resources/Licenses/Sparkle-LICENSE.txt"
 clone_file LICENSE "$app/Contents/Resources/Licenses/Dotist-LICENSE.txt"
 clone_file THIRD_PARTY_NOTICES.md "$app/Contents/Resources/Licenses/THIRD_PARTY_NOTICES.md"
@@ -122,8 +137,7 @@ python3 - "$mode" "$app" "$out_dir" "$version" "$build_version" <<'PY'
 import datetime, json, plistlib, sys
 from pathlib import Path
 sys.path.insert(0, "native/scripts")
-from importlib import import_module
-update_config = import_module("update-config").update_config
+from package import update_config
 
 mode, app, out_dir, version, build_version = sys.argv[1], Path(sys.argv[2]), Path(sys.argv[3]), sys.argv[4], sys.argv[5]
 config = json.loads(Path("native/app.json").read_text())
@@ -171,7 +185,7 @@ PY
 
 codesign --force --deep --sign - "$app"
 if [[ "$mode" == "local" ]]; then
-  codesign --verify --deep --strict --verbose=2 "$app"
+  codesign --verify --deep --strict "$app"
 fi
 
 python3 - "$cache_dir" "$out_dir" "$prefix" <<'PY'
@@ -179,8 +193,7 @@ import shutil, sys
 from pathlib import Path
 root, keep, prefix = Path(sys.argv[1]), Path(sys.argv[2]).resolve(), sys.argv[3]
 items = sorted([p for p in root.iterdir() if p.is_dir() and p.name.startswith(prefix)], key=lambda p: p.stat().st_mtime, reverse=True)
-kept = [keep] + [p for p in items if p.resolve() != keep][:1]
-kept_set = {p.resolve() for p in kept}
+kept_set = {keep} | set([p.resolve() for p in items if p.resolve() != keep][:1])
 for old in items:
     if old.resolve() not in kept_set:
         shutil.rmtree(old, ignore_errors=True)
@@ -191,6 +204,4 @@ if [[ "$mode" == "qa" ]]; then
   printf 'Run: open -n --env DOTIST_DATA_DIR=%q %q\n' "$out_dir/data" "$app"
 else
   printf 'Local application: %s\nVersion: %s (build %s)\n' "$app" "$version" "$build_version"
-  printf 'This candidate is not installed. Its normal launch uses the existing Dotist data directory.\n'
-  printf 'Validate with isolated DOTIST_DATA_DIR before installing. Native updates use the signed GitHub appcast.\n'
 fi

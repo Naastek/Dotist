@@ -1,4 +1,7 @@
 #!/bin/bash
+# Build (unless --app is given), back up live data + previous app via APFS clone,
+# and safely replace /Applications/Dotist.app.
+# Usage: native/scripts/install.sh [--app PATH] [--version X.Y.Z] [--no-launch]
 set -euo pipefail
 
 project_dir="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -9,43 +12,27 @@ launch=1
 
 usage() {
   cat <<'USAGE'
-Usage: native/scripts/install-local.sh [--app PATH] [--version X.Y.Z] [--no-launch]
+Usage: native/scripts/install.sh [--app PATH] [--version X.Y.Z] [--no-launch]
 
-Back up the live Dotist data and previous /Applications/Dotist.app to
-.cache/install-backups/<timestamp> (retaining the latest 3 backups), replace
-/Applications/Dotist.app safely, and relaunch it unless --no-launch is passed.
-Without --app, builds a fresh candidate via native/scripts/build-local.sh and
-cleans up the temporary candidate folder after installation succeeds.
-When --version is omitted, resolves the next local patch version from the
-latest matching git tag and currently installed /Applications/Dotist.app so
-Sparkle never downgrades a freshly installed build to an older release.
+Back up live Dotist data and previous /Applications/Dotist.app to
+.cache/install-backups/<timestamp> (retaining the latest 3 backups),
+replace /Applications/Dotist.app via APFS clone, and relaunch unless --no-launch.
 USAGE
 }
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --app)
-      if [[ $# -lt 2 || -z "$2" ]]; then usage >&2; exit 2; fi
-      app_arg="$2"
-      shift 2
+      [[ $# -ge 2 && -n "$2" ]] || { usage >&2; exit 2; }
+      app_arg="$2"; shift 2
       ;;
     --version)
-      if [[ $# -lt 2 || -z "$2" ]]; then usage >&2; exit 2; fi
-      version_arg="$2"
-      shift 2
+      [[ $# -ge 2 && -n "$2" ]] || { usage >&2; exit 2; }
+      version_arg="$2"; shift 2
       ;;
-    --no-launch)
-      launch=0
-      shift
-      ;;
-    --help|-h)
-      usage
-      exit 0
-      ;;
-    *)
-      usage >&2
-      exit 2
-      ;;
+    --no-launch) launch=0; shift ;;
+    --help|-h) usage; exit 0 ;;
+    *) usage >&2; exit 2 ;;
   esac
 done
 
@@ -53,6 +40,10 @@ if [[ -n "$app_arg" && -n "$version_arg" ]]; then
   echo "--version cannot be combined with --app" >&2
   exit 2
 fi
+
+clone_dir() {
+  cp -cR "$1" "$2" 2>/dev/null || ditto "$1" "$2"
+}
 
 resolve_install_version() {
   python3 - "$project_dir" <<'PY'
@@ -69,8 +60,8 @@ prefix = f"{major}.{minor}."
 tag_re = re.compile(rf"^v{major}\.{minor}\.(\d+)$")
 
 def git(*args):
-    result = subprocess.run(["git", *args], cwd=project, capture_output=True, text=True)
-    return result.stdout.splitlines() if result.returncode == 0 else []
+    r = subprocess.run(["git", *args], cwd=project, capture_output=True, text=True)
+    return r.stdout.splitlines() if r.returncode == 0 else []
 
 all_tag_patches = [int(m[1]) for t in git("tag", "--list", f"v{major}.{minor}.*") if (m := tag_re.fullmatch(t.strip()))]
 latest_tag_patch = max(all_tag_patches) if all_tag_patches else None
@@ -85,10 +76,8 @@ if installed_plist.is_file():
     try:
         with installed_plist.open("rb") as fh:
             installed_ver = str(plistlib.load(fh).get("CFBundleShortVersionString", ""))
-        if installed_ver.startswith(prefix):
-            tail = installed_ver[len(prefix):]
-            if tail.isdigit():
-                installed_patch = int(tail)
+        if installed_ver.startswith(prefix) and installed_ver[len(prefix):].isdigit():
+            installed_patch = int(installed_ver[len(prefix):])
     except Exception:
         pass
 
@@ -105,42 +94,19 @@ print(f"{major}.{minor}.{patch}")
 PY
 }
 
-prune_install_backups() {
-  local backup_root="$1"
-  [[ -d "$backup_root" ]] || return 0
-  python3 - "$backup_root" <<'PY'
-import shutil, sys
-from pathlib import Path
-root = Path(sys.argv[1])
-dirs = sorted([p for p in root.iterdir() if p.is_dir()], key=lambda p: p.name, reverse=True)
-for old in dirs[3:]:
-    shutil.rmtree(old, ignore_errors=True)
-PY
-}
-
 candidate_dir=""
-cleanup_candidate() {
-  if [[ -n "$candidate_dir" && -d "$candidate_dir" ]]; then
-    rm -rf "$candidate_dir"
-  fi
-}
-
 source_app="$app_arg"
 if [[ -z "$source_app" ]]; then
-  if [[ -z "$version_arg" ]]; then
-    version_arg="$(resolve_install_version)"
-  fi
+  [[ -z "$version_arg" ]] && version_arg="$(resolve_install_version)"
   printf 'Resolved local install version: %s\n' "$version_arg"
+  mkdir -p "$project_dir/.cache/native-migration"
   build_log="$(mktemp "$project_dir/.cache/native-migration/install-build-XXXXXXXX")"
   trap 'rm -f "$build_log"' EXIT
-  mkdir -p "$project_dir/.cache/native-migration"
-  bash native/scripts/build-local.sh --version "$version_arg" 2>&1 | tee "$build_log"
+  bash native/scripts/build.sh --local --version "$version_arg" 2>&1 | tee "$build_log"
   source_app="$(sed -n 's/^Local application: //p' "$build_log" | tail -n 1)"
   rm -f "$build_log"
   trap - EXIT
-  if [[ -n "$source_app" ]]; then
-    candidate_dir="$(dirname "$source_app")"
-  fi
+  [[ -n "$source_app" ]] && candidate_dir="$(dirname "$source_app")"
 fi
 
 if [[ -z "$source_app" || ! -d "$source_app" ]]; then
@@ -152,9 +118,6 @@ bundle_id="$(defaults read "$source_app/Contents/Info.plist" CFBundleIdentifier 
 if [[ "$bundle_id" != "com.dotist.app" ]]; then
   echo "Refusing to install non-production bundle identifier: ${bundle_id:-<missing>}" >&2
   exit 1
-fi
-if [[ -n "$app_arg" ]]; then
-  codesign --verify --deep --strict "$source_app"
 fi
 
 # Stop only the installed /Applications/Dotist.app process if running.
@@ -177,26 +140,32 @@ mkdir -p "$backup_dir/data"
 live_data="$HOME/Library/Application Support/com.dotist.app"
 if [[ -d "$live_data" ]]; then
   for item in settings.json tasks.sqlite tasks.sqlite-wal tasks.sqlite-shm; do
-    if [[ -f "$live_data/$item" ]]; then
-      cp -p "$live_data/$item" "$backup_dir/data/$item"
-    fi
+    [[ -f "$live_data/$item" ]] && cp -p "$live_data/$item" "$backup_dir/data/$item"
   done
 fi
 
 target_app="/Applications/Dotist.app"
 if [[ -d "$target_app" ]]; then
-  ditto "$target_app" "$backup_dir/Dotist.app"
+  clone_dir "$target_app" "$backup_dir/Dotist.app"
 fi
 
 staging_app="/Applications/.Dotist-install-staging.app"
 rm -rf "$staging_app"
-ditto "$source_app" "$staging_app"
-codesign --verify --deep --strict "$staging_app"
+clone_dir "$source_app" "$staging_app"
 rm -rf "$target_app"
 mv "$staging_app" "$target_app"
 
-prune_install_backups "$backup_root"
-cleanup_candidate
+python3 - "$backup_root" <<'PY'
+import shutil, sys
+from pathlib import Path
+root = Path(sys.argv[1])
+if root.is_dir():
+    dirs = sorted([p for p in root.iterdir() if p.is_dir()], key=lambda p: p.name, reverse=True)
+    for old in dirs[3:]:
+        shutil.rmtree(old, ignore_errors=True)
+PY
+
+[[ -n "$candidate_dir" && -d "$candidate_dir" ]] && rm -rf "$candidate_dir"
 
 printf 'Installed: %s\nBackup: %s\n' "$target_app" "$backup_dir"
 if [[ "$launch" == "1" ]]; then

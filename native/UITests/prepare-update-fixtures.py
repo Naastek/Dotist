@@ -1,6 +1,5 @@
 """Build isolated QA updates with an ephemeral Sparkle signing key, never a production key."""
 import base64
-import importlib
 import json
 import os
 from pathlib import Path
@@ -12,7 +11,8 @@ import time
 
 project = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(project / 'native/scripts'))
-config = importlib.import_module('update-config').update_config()
+from package import update_config
+config = update_config()
 source, root = map(lambda p: Path(p).resolve(), sys.argv[1:3])
 source_info = plistlib.loads((source / 'Contents/Info.plist').read_bytes())
 if source_info['CFBundleIdentifier'] != 'dev.codex.dotist-native-qa':

@@ -25,8 +25,8 @@ Dotist 为原生 macOS AppKit + Core Animation 应用（零 SwiftUI 依赖）。
 ## 3. 产物、备份与环境卫生约束
 
 - **白名单落地路径**：所有构建产物、快照、隔离数据、备份与缓存一律写入项目内的 `.cache/` 子目录；除用户明确授权替换正式版 `/Applications/Dotist.app` 外，**严禁**向 `~/Applications/`、`~/Desktop/`、`~/Downloads/`、`~/DevProjects/` 同级、`~/Library/Caches/Dotist*` 或 `/tmp/` 写入候选 `.app`、备份、源码拷贝或临时脚本。
-- **唯一官方入口**：构建、测试、打包与本机安装必须使用 `native/scripts/` 下的标准脚本（`test-native.sh`、`build-qa.sh`、`build-local.sh`、`install-local.sh`、`test-ui.sh`、`test-updater.sh`），禁止临场手搓备份/安装命令，禁止运行无 `--scratch-path` 的 `swift build` / `swift test` 生成冗余 `native/.build/`。
-- **滚动保留上限**：安装前备份由 `install-local.sh` 写入 `.cache/install-backups/<YYYYMMDDTHHMMSS>` 并仅保留最近 **3** 份；QA/候选/UI/Updater 临时目录由脚本自动裁剪至最近 **2** 份。
+- **唯一官方入口**：构建、测试、打包与本机安装必须使用 `native/scripts/` 下的标准脚本（`test.sh`、`build.sh`、`install.sh`、`package.py`、`hygiene.sh`），禁止临场手搓备份/安装命令，禁止运行无 `--scratch-path` 的 `swift build` / `swift test` 生成冗余 `native/.build/`。
+- **滚动保留上限**：安装前备份由 `install.sh` 写入 `.cache/install-backups/<YYYYMMDDTHHMMSS>` 并仅保留最近 **3** 份；QA/候选/UI/Updater 临时目录由脚本自动裁剪至最近 **2** 份。
 - **任务收尾门禁（Leave Clean）**：每次交付结束前，必须停掉自己拉起的 QA/候选进程，运行 `bash native/scripts/hygiene.sh --check` 通过，并确保 `git status` 无未跟踪临时文件。
 
 ## 4. 代码与文档退役规范
