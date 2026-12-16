@@ -200,8 +200,8 @@ final class PanelFeedbackRevisionTests: XCTestCase {
             XCTFail("Bounded presentation wait expired: \(phase), rows=\(main.rowFrames.map(\.task.title))")
         }
 
-        try await waitForPresentation([root.id, child.id, completed.id, inbox.id], phase: "initial")
-        XCTAssertEqual(Set(main.rowFrames.map(\.task.id)), [root.id, child.id, completed.id, inbox.id])
+        try await waitForPresentation([root.id, child.id, inbox.id], phase: "initial")
+        XCTAssertEqual(Set(main.rowFrames.map(\.task.id)), [root.id, child.id, inbox.id])
         let expandedHeader = try XCTUnwrap(main.groupFrames.first { $0.id == group.id }).frame
         let expandedHeight = (main.rowFrames.filter { $0.task.category == group.id }.map(\.frame.maxY).max() ?? expandedHeader.maxY) - expandedHeader.minY
 

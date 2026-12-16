@@ -147,8 +147,8 @@ extension MainPanelView: NSTableViewDataSource, NSTableViewDelegate {
         let disabledTransition = drag != nil || model.dragId != nil || DotistMotion.shouldReduceMotion
         contentTransitionView.update(state: state, selection: TaskContentSelection(state: state), disabled: disabledTransition)
 
-        let contextKey = "\(state.groupID ?? "")|\(state.scope)|\(state.activeTag ?? "")|\(customStart ?? "")|\(customEnd ?? "")|\(hideCompleted)"
-        let scopeKey = "\(state.scope)|\(state.activeTag ?? "")|\(customStart ?? "")|\(customEnd ?? "")|\(hideCompleted)"
+        let contextKey = "\(state.groupID ?? "")|\(state.scope)|\(state.activeTag ?? "")|\(customStart ?? "")|\(customEnd ?? "")"
+        let scopeKey = "\(state.scope)|\(state.activeTag ?? "")|\(customStart ?? "")|\(customEnd ?? "")"
         let sameContext = !lastRenderedListContext.isEmpty && contextKey == lastRenderedListContext
         let previousGroupID = lastRenderedGroupID
         let sameScope = !lastRenderedScopeKey.isEmpty && scopeKey == lastRenderedScopeKey
@@ -335,19 +335,15 @@ extension MainPanelView: NSTableViewDataSource, NSTableViewDelegate {
                 if let cell = existing as? DisclosureCellView {
                     cell.configure(title: title, expanded: expanded, language: model.language, topGap: gap) { [weak self] in
                         guard let self else { return }
-                        if upcoming { self.upcomingOpen.toggle() } else { self.todayDoneOpen.toggle() }
+                        if upcoming { self.upcomingOpen.toggle() }
                         self.reloadListEntries()
                     }
                 } else {
                     fallbackReloadRows.insert(rowIdx)
                 }
-            case .todayCompletedToggle(let count, let expanded, let gap):
-                if let cell = existing as? TodayCompletedToggleCellView {
-                    cell.configure(count: count, expanded: expanded, model: model, topGap: gap) { [weak self] in
-                        guard let self else { return }
-                        self.todayDoneOpen.toggle()
-                        self.reloadListEntries()
-                    }
+            case .completedGroupHeader(let group, let count, let key, let gap):
+                if let cell = existing as? CompletedGroupHeaderCellView {
+                    cell.configure(group: group, count: count, model: model, key: key, topGap: gap)
                 } else {
                     fallbackReloadRows.insert(rowIdx)
                 }
@@ -628,7 +624,7 @@ extension MainPanelView: NSTableViewDataSource, NSTableViewDelegate {
         func addTree(_ task: DotistTask, region: String, result: TaskFilterResult, previous: String?, next: String?) {
             addRow(task, region: region, context: result.contextIDs.contains(task.id), previous: previous, next: next)
             let children = model.visibleChildren(of: task).filter { child in
-                cachedPanelTaskIDs.contains(child.id) && !(hideCompleted && child.completed)
+                cachedPanelTaskIDs.contains(child.id) && (!child.completed || isRecentlyCompleted(child.id) || isViewingCompletedArchive)
             }
             for (index, child) in children.enumerated() {
                 addTree(
@@ -686,13 +682,16 @@ extension MainPanelView: NSTableViewDataSource, NSTableViewDelegate {
 
         func addDisclosure(_ title: String, result: TaskFilterResult, upcoming: Bool, gap: CGFloat) {
             let key = upcoming ? "upcoming" : "completed"
-            let open = upcoming ? upcomingOpen : todayDoneOpen
+            let open = upcoming ? upcomingOpen : false
             entries.append(TaskListEntry(
                 id: "disclosure:" + key,
                 kind: .disclosure(title: model.text(title), key: key, upcoming: upcoming, expanded: open, gap: gap)
             ))
             if open { addFlat(result, section: key) }
         }
+
+        let graceIDs = Set(recentlyCompletedTaskIDs.keys)
+        let filtering = TaskFiltering(model.tasks)
 
         if state.scope == "all" && customDateRange == nil {
             guard !showsEmptyState else { return [] }
@@ -702,36 +701,24 @@ extension MainPanelView: NSTableViewDataSource, NSTableViewDelegate {
             for group in groups {
                 let open = pinFiltered(model.filteredTasks(scope: "all", groupID: group.id, tag: state.activeTag), groupID: group.id, completed: false)
                 let done = pinFiltered(model.filteredTasks(scope: "done", groupID: group.id, tag: state.activeTag), groupID: group.id, completed: true)
-                let openIDs = Set(open.roots.map(\.id))
-                let completed = done.roots.filter { !openIDs.contains($0.id) }
-                let roots = model.ordered(cachedPanelTasks.filter { $0.category == group.id && $0.parentId == nil })
+                let merged = filtering.mergingRecentlyCompleted(into: open, from: done, graceIDs: graceIDs)
+                let activeRoots = merged.roots
                 let visible = group.id != DotistGroup.inboxID
                 // Omit the hidden empty Inbox placeholder header when not dragging so switching between
                 // "All" and the first visible group keeps every group header and task at the exact same Y.
-                let needsHiddenInboxHeader = !visible && (!roots.isEmpty || drag != nil || addingToGroup == group.id)
+                let needsHiddenInboxHeader = !visible && (!activeRoots.isEmpty || drag != nil || addingToGroup == group.id)
                 if visible || needsHiddenInboxHeader {
-                    addHeader(group, region: group.id, empty: roots.isEmpty, after: open.roots.last, inset: first ? 6 : 8, visible: visible)
-                    if visible || !roots.isEmpty { first = false }
+                    addHeader(group, region: group.id, empty: activeRoots.isEmpty, after: activeRoots.last, inset: first ? 6 : 8, visible: visible)
+                    if visible || !activeRoots.isEmpty { first = false }
                 }
-                for (index, task) in open.roots.enumerated() {
+                for (index, task) in activeRoots.enumerated() {
                     addTree(
                         task,
                         region: group.id,
-                        result: open,
-                        previous: index > 0 ? open.roots[index - 1].id : nil,
-                        next: index + 1 < open.roots.count ? open.roots[index + 1].id : nil
+                        result: merged,
+                        previous: index > 0 ? activeRoots[index - 1].id : nil,
+                        next: index + 1 < activeRoots.count ? activeRoots[index + 1].id : nil
                     )
-                }
-                if !hideCompleted {
-                    for (index, task) in completed.enumerated() {
-                        addTree(
-                            task,
-                            region: group.id,
-                            result: done,
-                            previous: index > 0 ? completed[index - 1].id : nil,
-                            next: index + 1 < completed.count ? completed[index + 1].id : nil
-                        )
-                    }
                 }
                 if state.showsGroupContents(group.id, hasHeader: visible), addingToGroup == group.id {
                     entries.append(TaskListEntry(id: "group-draft:" + group.id, kind: .groupDraft(group: group)))
@@ -739,16 +726,14 @@ extension MainPanelView: NSTableViewDataSource, NSTableViewDelegate {
             }
         } else if let values = state.todayAgenda(in: model) {
             var hasSection = false
-            // Today view stays pure (Proposal D): Today's Top 3 remain cleanly inside their groups with star indicators,
-            // upcoming 7 days lives in the date filter bar (only rendered inline if explicitly opened via upcomingOpen),
-            // and completed tasks sit behind a serene centered "显示今日已完成 · N" toggle.
+            let todayWithGrace = filtering.mergingRecentlyCompleted(into: values.today, from: values.completed, graceIDs: graceIDs)
             if !values.overdue.matches.isEmpty {
                 addSection("已逾期", result: values.overdue, key: "overdue", gap: 0, actionTitle: model.text("全部顺延今天"))
                 hasSection = true
             }
-            if !values.today.matches.isEmpty {
+            if !todayWithGrace.matches.isEmpty {
                 if hasSection { entries.append(TaskListEntry(id: "today-gap", kind: .spacer(height: 20))) }
-                addFlat(values.today, section: "today", date: Date().dotistDay)
+                addFlat(todayWithGrace, section: "today", date: Date().dotistDay)
                 hasSection = true
             } else if drag != nil, !values.overdue.matches.isEmpty || (upcomingOpen && !values.upcoming.matches.isEmpty) {
                 let targetGroupID = state.groupID ?? drag?.visibleBlock.first?.task.category ?? DotistGroup.inboxID
@@ -775,32 +760,80 @@ extension MainPanelView: NSTableViewDataSource, NSTableViewDelegate {
             }
             if upcomingOpen && !values.upcoming.matches.isEmpty {
                 addDisclosure("接下来 {n} 天".replacingOccurrences(of: "{n}", with: "7"), result: values.upcoming, upcoming: true, gap: hasSection ? 20 : 0)
-                hasSection = true
-            }
-            if !values.completed.matches.isEmpty {
-                entries.append(TaskListEntry(
-                    id: "disclosure:completed",
-                    kind: .todayCompletedToggle(count: values.completed.matches.count, expanded: todayDoneOpen, gap: hasSection ? 20 : 0)
-                ))
-                if todayDoneOpen { addFlat(values.completed, section: "completed") }
             }
         } else if let plan = state.planScope {
             addFlat(dateFilterResult(), section: plan.rawValue)
         } else {
             let result = dateFilterResult()
             if customDateRange == nil && state.scope == "overdue" {
-                if !result.matches.isEmpty { addSection("已逾期", result: result, key: "overdue", actionTitle: model.text("全部顺延今天")) }
+                let merged = filtering.mergingRecentlyCompleted(into: result, from: dateFilterResult(completed: true), graceIDs: graceIDs)
+                if !merged.matches.isEmpty { addSection("已逾期", result: merged, key: "overdue", actionTitle: model.text("全部顺延今天")) }
             } else if customDateRange == nil && state.scope == "undated" {
-                addFlat(result, section: "undated")
+                let done = model.filteredTasks(scope: "done", groupID: state.groupID, tag: state.activeTag)
+                let undatedGraceIDs = Set(done.matches.filter { $0.dueDate == nil && graceIDs.contains($0.id) }.map(\.id))
+                let merged = filtering.mergingRecentlyCompleted(into: result, from: done, graceIDs: undatedGraceIDs)
+                addFlat(merged, section: "undated")
             } else if customDateRange == nil && state.scope == "done" {
-                if !result.matches.isEmpty { addSection("已完成", result: result, key: "done") }
-            } else {
-                let dates = Array(Set(result.matches.compactMap(\.dueDate))).sorted()
-                for (index, date) in dates.enumerated() {
-                    addSection(model.dueLabel(date), result: dateFilterResult(range: TaskDateRange(date, date)), key: date, date: date, gap: index > 0 ? 20 : 0)
+                let archiveSections = filtering.completedArchiveSections(from: result, groupOrder: dropGroupIDs)
+                for (sectionIdx, section) in archiveSections.enumerated() {
+                    let bucketKey = "done:\(section.bucket.rawValue)"
+                    entries.append(TaskListEntry(
+                        id: "section:" + bucketKey,
+                        kind: .sectionHeader(
+                            title: model.text(section.bucket.titleKey),
+                            key: bucketKey,
+                            danger: false,
+                            gap: sectionIdx > 0 ? 20 : 0,
+                            identifier: "section-heading:\(bucketKey)",
+                            dropGroup: nil,
+                            dropRegion: nil,
+                            dropDate: nil,
+                            actionTitle: nil
+                        )
+                    ))
+                    for (groupIdx, archiveGroup) in section.groups.enumerated() {
+                        let groupKey = "\(section.bucket.rawValue):\(archiveGroup.groupID)"
+                        if state.groupID == nil, let group = model.groups.first(where: { $0.id == archiveGroup.groupID }) {
+                            entries.append(TaskListEntry(
+                                id: "completed-group:" + groupKey,
+                                kind: .completedGroupHeader(
+                                    group: group,
+                                    count: archiveGroup.result.matches.count,
+                                    key: groupKey,
+                                    gap: groupIdx > 0 ? 10 : 2
+                                )
+                            ))
+                        }
+                        let items = archiveGroup.result.tasks
+                        let ids = Set(items.map(\.id))
+                        let heads = items.filter { $0.parentId == nil || !ids.contains($0.parentId!) }
+                        let childrenByParent = Dictionary(grouping: items.filter { $0.parentId != nil }, by: { $0.parentId! })
+                        func outline(_ task: DotistTask) -> [DotistTask] { [task] + (childrenByParent[task.id] ?? []).flatMap(outline) }
+                        let ordered = heads.flatMap(outline)
+                        let region = "done:" + groupKey
+                        for (rowIdx, task) in ordered.enumerated() {
+                            addRow(
+                                task,
+                                region: region,
+                                date: nil,
+                                flat: false,
+                                context: archiveGroup.result.contextIDs.contains(task.id),
+                                previous: rowIdx > 0 ? ordered[rowIdx - 1].id : nil,
+                                next: rowIdx + 1 < ordered.count ? ordered[rowIdx + 1].id : nil
+                            )
+                        }
+                    }
                 }
+            } else {
                 let done = dateFilterResult(completed: true)
-                if !done.matches.isEmpty { addDisclosure("已完成", result: done, upcoming: false, gap: dates.isEmpty ? 0 : 20) }
+                let merged = filtering.mergingRecentlyCompleted(into: result, from: done, graceIDs: graceIDs)
+                let dates = Array(Set(merged.matches.compactMap(\.dueDate))).sorted()
+                for (index, date) in dates.enumerated() {
+                    let dayOpen = dateFilterResult(range: TaskDateRange(date, date))
+                    let dayDone = dateFilterResult(completed: true, range: TaskDateRange(date, date))
+                    let dayMerged = filtering.mergingRecentlyCompleted(into: dayOpen, from: dayDone, graceIDs: graceIDs)
+                    addSection(model.dueLabel(date), result: dayMerged, key: date, date: date, gap: index > 0 ? 20 : 0)
+                }
             }
         }
 
@@ -824,26 +857,34 @@ extension MainPanelView: NSTableViewDataSource, NSTableViewDelegate {
     }
 
     var showsEmptyState: Bool {
-        if customDateRange == nil && state.scope == "all" { return panelTasks.isEmpty }
+        let graceIDs = Set(recentlyCompletedTaskIDs.keys)
+        if customDateRange == nil && state.scope == "all" {
+            return !panelTasks.contains { !$0.completed || graceIDs.contains($0.id) }
+        }
         if let sections = state.todayAgenda(in: model) {
+            let hasGraceCompleted = !graceIDs.isEmpty && sections.completed.matches.contains { graceIDs.contains($0.id) }
             return sections.openCount == 0
+                && !hasGraceCompleted
                 && !(upcomingOpen && !sections.upcoming.matches.isEmpty)
-                && !(todayDoneOpen && !sections.completed.matches.isEmpty)
         }
         let result = dateFilterResult()
-        guard result.matches.isEmpty else { return false }
-        let showsCompletedRows = todayDoneOpen && !dateFilterResult(completed: true).matches.isEmpty
-            && (customDateRange != nil || !["all", "overdue", "undated", "done"].contains(state.scope))
-        return !showsCompletedRows
+        if !result.matches.isEmpty { return false }
+        if !graceIDs.isEmpty && !isViewingCompletedArchive {
+            if state.scope == "undated" && customDateRange == nil {
+                let done = model.filteredTasks(scope: "done", groupID: state.groupID, tag: state.activeTag)
+                if done.matches.contains(where: { $0.dueDate == nil && graceIDs.contains($0.id) }) { return false }
+            } else if dateFilterResult(completed: true).matches.contains(where: { graceIDs.contains($0.id) }) {
+                return false
+            }
+        }
+        return true
     }
 
     var emptyStateMinimumTop: CGFloat {
         if let sections = state.todayAgenda(in: model) {
-            let count = (upcomingOpen && !sections.upcoming.matches.isEmpty ? 1 : 0) + (sections.completed.matches.isEmpty ? 0 : 1)
-            return count == 0 ? 0 : CGFloat(count * 28 + (count - 1) * 20 + 16)
+            let hasUpcoming = upcomingOpen && !sections.upcoming.matches.isEmpty
+            return hasUpcoming ? 44 : 0
         }
-        if (customDateRange != nil || !["all", "overdue", "undated", "done"].contains(state.scope)),
-           !dateFilterResult(completed: true).matches.isEmpty { return 44 }
         return 0
     }
 
@@ -1050,8 +1091,8 @@ extension MainPanelView: NSTableViewDataSource, NSTableViewDelegate {
             return 34 + gap
         case .disclosure(_, _, _, _, let gap):
             return 28 + gap
-        case .todayCompletedToggle(_, _, let gap):
-            return 28 + gap
+        case .completedGroupHeader(_, _, _, let gap):
+            return 24 + gap
         case .draftRow(_, let depth):
             return max(draftHeight, TaskRowMetrics.height(depth, titleHeight: 20))
         case .groupDraft:
@@ -1123,23 +1164,19 @@ extension MainPanelView: NSTableViewDataSource, NSTableViewDelegate {
             }()
             cell.configure(title: title, expanded: expanded, language: model.language, topGap: gap) { [weak self] in
                 guard let self else { return }
-                if upcoming { self.upcomingOpen.toggle() } else { self.todayDoneOpen.toggle() }
+                if upcoming { self.upcomingOpen.toggle() }
                 self.reloadListEntries()
             }
             return cell
 
-        case .todayCompletedToggle(let count, let expanded, let gap):
-            let id = NSUserInterfaceItemIdentifier("TodayCompletedToggleCell")
-            let cell = (tableView.makeView(withIdentifier: id, owner: self) as? TodayCompletedToggleCellView) ?? {
-                let c = TodayCompletedToggleCellView(frame: .zero)
+        case .completedGroupHeader(let group, let count, let key, let gap):
+            let id = NSUserInterfaceItemIdentifier("CompletedGroupHeaderCell")
+            let cell = (tableView.makeView(withIdentifier: id, owner: self) as? CompletedGroupHeaderCellView) ?? {
+                let c = CompletedGroupHeaderCellView(frame: .zero)
                 c.identifier = id
                 return c
             }()
-            cell.configure(count: count, expanded: expanded, model: model, topGap: gap) { [weak self] in
-                guard let self else { return }
-                self.todayDoneOpen.toggle()
-                self.reloadListEntries()
-            }
+            cell.configure(group: group, count: count, model: model, key: key, topGap: gap)
             return cell
 
         case .draftRow(let afterTask, let depth):

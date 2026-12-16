@@ -126,10 +126,9 @@ final class TodayFocusAndCarryoverTests: XCTestCase {
         XCTAssertFalse(panel.presentedEntries.contains { $0.id == "carryover-header" })
         XCTAssertTrue(panel.tagBarView.isHidden, "Tag bar stays hidden when no active tag filter is selected")
 
-        // Proposal D: Today view omits inline "Upcoming 7 days" disclosure by default and shows centered completed toggle.
+        // Today view omits inline "Upcoming 7 days" and completed toggles, keeping completed tasks in the top archive.
         XCTAssertFalse(panel.presentedEntries.contains { $0.id == "disclosure:upcoming" })
-        XCTAssertTrue(panel.presentedEntries.contains { $0.id == "disclosure:completed" })
-        XCTAssertNotNil(allSubviews(in: panel).first { $0.accessibilityIdentifier() == "today-completed-toggle" })
+        XCTAssertFalse(panel.presentedEntries.contains { $0.id == "disclosure:completed" })
 
         // Yesterday's unfinished Top 3 item shows the gentle "昨日重点" badge inside Overdue.
         let yesterdayCell = try XCTUnwrap(allSubviews(in: panel).compactMap { $0 as? TaskRowCellView }.first {

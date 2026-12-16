@@ -73,7 +73,7 @@ final class TaskListIntrinsicLayoutTests: XCTestCase {
 
             let rows = panel.rowFrames
             let groups = panel.groupFrames
-            XCTAssertEqual(rows.count, 6)
+            XCTAssertEqual(rows.count, 5)
             let ordered = rows.sorted { $0.frame.minY < $1.frame.minY }
             for row in ordered {
                 XCTAssertEqual(row.frame.height, row.sub ? 28 : 32, accuracy: 0.5, row.task.title)
@@ -201,40 +201,10 @@ final class TaskListIntrinsicLayoutTests: XCTestCase {
             canvas.layoutSubtreeIfNeeded()
             panel.refreshCachedFramesFromTable()
 
-            XCTAssertTrue(panel.rowFrames.isEmpty, "Only folded auxiliary sections should be present")
+            XCTAssertTrue(panel.rowFrames.isEmpty, "Completed tasks archive out of Today view so empty state is shown")
             XCTAssertFalse(panel.emptyStateView.isHidden)
-            XCTAssertGreaterThanOrEqual(panel.emptyStateView.minimumTop, 44,
-                                        "Completed toggle (28 pt) + 16 pt safe area must stay unobstructed")
-            let disclosures = descendants(panel).compactMap { $0 as? TodayCompletedToggleCellView }
-            XCTAssertEqual(disclosures.count, 1)
-            let maxDisclosureY = disclosures.map { panel.listHostView.convert($0.bounds, from: $0).maxY }.max() ?? 0
-            let emptyTopY = panel.emptyStateView.subviews.filter { !$0.isHidden }.map(\.frame.minY).min() ?? 0
-            XCTAssertGreaterThanOrEqual(emptyTopY, maxDisclosureY,
-                                        "Empty-state content must sit below folded auxiliary toggle")
+            XCTAssertEqual(panel.emptyStateView.minimumTop, 0, accuracy: 0.5)
 
-            // Restore real scrollability + non-blocking hitTest verification.
-            let scroll = panel.taskScrollView
-            let docH = scroll.documentView?.bounds.height ?? 0
-            XCTAssertGreaterThanOrEqual(docH, 44 + 80, "Scroll content must include completed toggle plus empty state height")
-            if height == 260 {
-                XCTAssertGreaterThan(docH, scroll.contentView.bounds.height,
-                                     "Short 260pt window must remain scrollable below auxiliary sections")
-            }
-            let firstDisclosurePt = panel.contentBelowFilterView.convert(
-                CGPoint(x: disclosures[0].bounds.midX, y: disclosures[0].bounds.midY),
-                from: disclosures[0]
-            )
-            let hitOnDisclosure = panel.listHostView.hitTest(firstDisclosurePt)
-            XCTAssertFalse(hitOnDisclosure === panel.emptyStateView,
-                           "Empty-state overlay must not intercept clicks intended for auxiliary toggle")
-            XCTAssertTrue(hitOnDisclosure === disclosures[0] || hitOnDisclosure?.isDescendant(of: disclosures[0]) == true,
-                          "Click on auxiliary toggle must reach TodayCompletedToggleCellView")
-            if height == 260 {
-                let maxScrollY = max(0, docH - scroll.contentView.bounds.height)
-                scroll.contentView.scroll(to: NSPoint(x: 0, y: maxScrollY))
-                scroll.reflectScrolledClipView(scroll.contentView)
-                panel.syncEmptyStateFrame()
-            }
             let addBtnCenter = panel.contentBelowFilterView.convert(
                 CGPoint(x: panel.emptyStateView.addButton.bounds.midX, y: panel.emptyStateView.addButton.bounds.midY),
                 from: panel.emptyStateView.addButton

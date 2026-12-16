@@ -118,11 +118,10 @@ final class ToolbarConfigTests: XCTestCase {
         panel.customStart = "2026-12-01"
         panel.customEnd = "2026-12-18"
         state.scope = "today"
-        panel.hideCompleted = true
         panel.updateToolbarButtonStates()
         panel.updateToolbarVisibility(animated: false)
 
-        for activeItem in [ToolbarItem.filter, .completion, .calendar, .pin, .lock] {
+        for activeItem in [ToolbarItem.filter, .calendar, .pin, .lock] {
             let btn = try XCTUnwrap(panel.toolbarItemViews[activeItem] as? ToolbarIconButton)
             XCTAssertEqual(btn.alphaValue, 1.0, accuracy: 0.01, "Active item \(activeItem) must stay visible when mouse leaves")
             XCTAssertTrue(btn.isInteractable)
@@ -132,6 +131,18 @@ final class ToolbarConfigTests: XCTestCase {
         XCTAssertEqual(inactiveViewsBtn.alphaValue, 0.0, accuracy: 0.01, "Inactive hover item must hide when mouse leaves")
         XCTAssertFalse(inactiveViewsBtn.isInteractable)
         XCTAssertTrue(inactiveViewsBtn.isAccessibilityHidden())
+
+        // Toggling the completion archive button enters Completed view and keeps .completion active & visible.
+        panel.toggleCompletedArchive()
+        panel.updateToolbarVisibility(animated: false)
+        XCTAssertEqual(state.scope, "done")
+        XCTAssertNil(panel.customStart)
+        let completionBtn = try XCTUnwrap(panel.toolbarItemViews[.completion] as? ToolbarIconButton)
+        XCTAssertEqual(completionBtn.alphaValue, 1.0, accuracy: 0.01, "Active completion archive button must stay visible")
+        XCTAssertTrue(completionBtn.isInteractable)
+        panel.toggleCompletedArchive()
+        XCTAssertEqual(state.scope, "today", "Toggling completion archive off must restore previous scope")
+        XCTAssertEqual(panel.customStart, "2026-12-01", "Toggling completion archive off must restore previous custom range")
 
         // 3. Transient popover auto-close on mouseDown must prevent mouseUp from immediately reopening it.
         let anchor = try XCTUnwrap(panel.toolbarItemViews[.color])

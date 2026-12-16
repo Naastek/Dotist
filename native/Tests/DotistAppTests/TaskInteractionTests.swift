@@ -157,17 +157,17 @@ final class TaskInteractionTests: XCTestCase {
         try await Task.sleep(for: .milliseconds(80))
         panel.layoutSubtreeIfNeeded()
         panel.refreshCachedFramesFromTable()
-        XCTAssertTrue(panel.rowFrames.contains { $0.task.id == child.id })
-        // Completed tasks stay in place now; there is no folded section.
-        XCTAssertTrue(panel.rowFrames.contains { $0.task.id == completedRoot.id })
-        state.folded.insert("work")
+        // Pre-existing completed tasks archive out of active group lists and live in the Completed archive.
+        XCTAssertFalse(panel.rowFrames.contains { $0.task.id == child.id })
+        XCTAssertFalse(panel.rowFrames.contains { $0.task.id == completedRoot.id })
+        state.scope = "done"
         try await Task.sleep(for: .milliseconds(80))
         panel.layoutSubtreeIfNeeded()
         panel.refreshCachedFramesFromTable()
         XCTAssertTrue(panel.rowFrames.contains { $0.task.id == completedRoot.id })
         XCTAssertTrue(panel.rowFrames.contains { $0.task.id == child.id })
         XCTAssertEqual(panel.rowFrames.count, Set(panel.rowFrames.map { $0.task.id }).count,
-                       "Completed descendants must not duplicate their parent in the folded section")
+                       "Completed descendants must not duplicate their parent in the completed archive")
         XCTAssertTrue(state.expanded.isEmpty)
     }
 

@@ -214,6 +214,100 @@ public struct TaskFiltering {
                                  upcoming: result(dueUpcoming, within: candidates),
                                  completed: result(done, within: candidates, newestFirst: true))
     }
+
+    public func timeBucket(forCompleted task: DotistTask) -> CompletedTimeBucket {
+        let today = day(now)
+        let yesterday = day(calendar.date(byAdding: .day, value: -1, to: now)!)
+        let weekStart = calendar.dateInterval(of: .weekOfYear, for: now).map { day($0.start) } ?? today
+        guard let completedDay = timestamp(task.updatedAt).map(day) ?? task.dueDate else {
+            return .earlier
+        }
+        if completedDay >= today { return .today }
+        if completedDay == yesterday { return .yesterday }
+        if completedDay >= weekStart && completedDay < yesterday { return .thisWeek }
+        return .earlier
+    }
+
+    /// Organizes completed tasks into outer time buckets (Today / Yesterday / This week / Earlier)
+    /// and inner group sections ordered by `groupOrder`, with newest-completed tasks first.
+    public func completedArchiveSections(from completed: TaskFilterResult, groupOrder: [String]) -> [CompletedArchiveSection] {
+        guard !completed.matches.isEmpty else { return [] }
+        let byBucket = Dictionary(grouping: completed.matches, by: timeBucket(forCompleted:))
+        var sections: [CompletedArchiveSection] = []
+        for bucket in CompletedTimeBucket.allCases {
+            guard let bucketMatches = byBucket[bucket], !bucketMatches.isEmpty else { continue }
+            let byGroup = Dictionary(grouping: bucketMatches, by: \.category)
+            var orderedGroupIDs = groupOrder.filter { byGroup[$0] != nil }
+            let known = Set(orderedGroupIDs)
+            let extra = byGroup.keys.filter { !known.contains($0) }.sorted()
+            orderedGroupIDs.append(contentsOf: extra)
+
+            var groups: [CompletedArchiveGroup] = []
+            for groupID in orderedGroupIDs {
+                guard let groupMatches = byGroup[groupID], !groupMatches.isEmpty else { continue }
+                let groupCandidates = completed.tasks.filter { $0.category == groupID }
+                let groupResult = result(groupMatches, within: groupCandidates, newestFirst: true)
+                groups.append(CompletedArchiveGroup(groupID: groupID, result: groupResult))
+            }
+            if !groups.isEmpty {
+                sections.append(CompletedArchiveSection(bucket: bucket, groups: groups))
+            }
+        }
+        return sections
+    }
+
+    /// Merges recently completed tasks (within the auto-archive grace window) back into an active
+    /// filter result while preserving manual ordering and ancestor context.
+    public func mergingRecentlyCompleted(
+        into active: TaskFilterResult,
+        from completed: TaskFilterResult,
+        graceIDs: Set<String>
+    ) -> TaskFilterResult {
+        guard !graceIDs.isEmpty else { return active }
+        let existingIDs = Set(active.matches.map(\.id))
+        let extra = completed.matches.filter { graceIDs.contains($0.id) && !existingIDs.contains($0.id) }
+        guard !extra.isEmpty else { return active }
+        var byID: [String: DotistTask] = [:]
+        for task in active.tasks { byID[task.id] = task }
+        for task in completed.tasks { byID[task.id] = task }
+        return result(active.matches + extra, within: Array(byID.values), newestFirst: false)
+    }
+}
+
+public enum CompletedTimeBucket: String, CaseIterable, Equatable, Sendable {
+    case today
+    case yesterday
+    case thisWeek
+    case earlier
+
+    public var titleKey: String {
+        switch self {
+        case .today: return "今天"
+        case .yesterday: return "昨天"
+        case .thisWeek: return "本周"
+        case .earlier: return "更早"
+        }
+    }
+}
+
+public struct CompletedArchiveGroup: Sendable {
+    public let groupID: String
+    public let result: TaskFilterResult
+
+    public init(groupID: String, result: TaskFilterResult) {
+        self.groupID = groupID
+        self.result = result
+    }
+}
+
+public struct CompletedArchiveSection: Sendable {
+    public let bucket: CompletedTimeBucket
+    public let groups: [CompletedArchiveGroup]
+
+    public init(bucket: CompletedTimeBucket, groups: [CompletedArchiveGroup]) {
+        self.bucket = bucket
+        self.groups = groups
+    }
 }
 
 public struct MorningCarryoverItem: Identifiable, Equatable, Sendable {

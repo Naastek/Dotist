@@ -122,11 +122,15 @@ final class MainPanelView: FlippedView {
     var manageGroups = false { didSet { if manageGroups != oldValue { updateManagerOverlay() } } }
     var manageTags = false { didSet { if manageTags != oldValue { updateManagerOverlay() } } }
 
-    var hideCompleted = false
+    static let completedArchiveGraceDuration: TimeInterval = 5.0
+    var recentlyCompletedTaskIDs: [String: TimeInterval] = [:]
+    private var knownCompletedTaskIDs: Set<String> = []
+    private var completedArchiveTimer: Timer?
+    var previousScopeBeforeDone: String = "all"
+    var previousCustomRangeBeforeDone: (String, String)? = nil
     var hoveredTaskID: String?
     var hoveredGroupID: String?
     var upcomingOpen = false
-    var todayDoneOpen = false
 
     var dragCancelled = false
     var activePointerTask: DotistTask?
@@ -301,6 +305,10 @@ final class MainPanelView: FlippedView {
         self.upcomingOpen = initialUpcomingOpen
         self.category = state.groupID ?? DotistGroup.inboxID
         self.lastCollapsedGroups = state.collapsedGroups
+        self.knownCompletedTaskIDs = Set(model.tasks.filter(\.completed).map(\.id))
+        if state.scope != "done" {
+            self.previousScopeBeforeDone = state.scope
+        }
         super.init(frame: NSRect(x: 0, y: 0, width: 364, height: 620))
         wantsLayer = true
 
@@ -321,6 +329,8 @@ final class MainPanelView: FlippedView {
         NotificationCenter.default.removeObserver(self)
         activePointerHoldTimer?.invalidate()
         activePointerHoldTimer = nil
+        completedArchiveTimer?.invalidate()
+        completedArchiveTimer = nil
         if drag != nil { model.endDrag() }
         for motion in groupCollapseMotions.values { motion.stop() }
         groupCollapseMotions.removeAll()
@@ -417,7 +427,8 @@ final class MainPanelView: FlippedView {
     }
 
     private func bindState() {
-        model.$tasks.dropFirst().sink { [weak self] _ in
+        model.$tasks.dropFirst().sink { [weak self] tasks in
+            self?.syncRecentlyCompletedTasks(from: tasks)
             self?.scheduleReload()
         }.store(in: &subscriptions)
 
@@ -508,8 +519,17 @@ final class MainPanelView: FlippedView {
 
         model.$focusNavigation.dropFirst().sink { [weak self] _ in
             guard let self, self.primary, let id = self.model.focusId else { return }
-            if let task = self.model.tasks.first(where: { $0.id == id }), task.completed, self.hideCompleted {
-                self.hideCompleted = false
+            if let task = self.model.tasks.first(where: { $0.id == id }),
+               task.completed,
+               (self.state.scope != "done" || self.customDateRange != nil),
+               !self.isRecentlyCompleted(task.id) {
+                if self.state.scope != "done" {
+                    self.previousScopeBeforeDone = self.state.scope
+                    self.previousCustomRangeBeforeDone = self.customDateRange.map { ($0.start, $0.end) }
+                }
+                self.customStart = nil
+                self.customEnd = nil
+                self.state.scope = "done"
             }
             self.reloadListEntries()
             self.selection.setFocusTarget(id)
@@ -527,6 +547,9 @@ final class MainPanelView: FlippedView {
 
         state.$scope.dropFirst().sink { [weak self] scope in
             guard let self else { return }
+            if scope != "done" {
+                self.previousScopeBeforeDone = scope
+            }
             if self.composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 self.composerDate.contextDay = nil
             }
@@ -538,6 +561,8 @@ final class MainPanelView: FlippedView {
                 self.model.scope = scope
                 self.syncingScope = false
             }
+            self.updateToolbarButtonStates()
+            self.updateToolbarVisibility(animated: true)
             self.scheduleReload()
         }.store(in: &subscriptions)
 
@@ -957,6 +982,76 @@ final class MainPanelView: FlippedView {
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
         updateFocusBar()
+    }
+
+    var isViewingCompletedArchive: Bool {
+        customDateRange == nil && state.scope == "done"
+    }
+
+    func isRecentlyCompleted(_ taskID: String) -> Bool {
+        recentlyCompletedTaskIDs[taskID] != nil
+    }
+
+    func syncRecentlyCompletedTasks(from tasks: [DotistTask], now: TimeInterval = ProcessInfo.processInfo.systemUptime) {
+        let currentCompleted = Set(tasks.filter(\.completed).map(\.id))
+        let newlyCompleted = currentCompleted.subtracting(knownCompletedTaskIDs)
+        knownCompletedTaskIDs = currentCompleted
+
+        for id in Array(recentlyCompletedTaskIDs.keys) where !currentCompleted.contains(id) {
+            recentlyCompletedTaskIDs.removeValue(forKey: id)
+        }
+
+        if !isViewingCompletedArchive {
+            let expiry = now + Self.completedArchiveGraceDuration
+            for id in newlyCompleted {
+                recentlyCompletedTaskIDs[id] = expiry
+            }
+        }
+        pruneAndScheduleCompletedArchiveTimer(now: now)
+    }
+
+    func pruneAndScheduleCompletedArchiveTimer(now: TimeInterval = ProcessInfo.processInfo.systemUptime) {
+        completedArchiveTimer?.invalidate()
+        completedArchiveTimer = nil
+
+        var expired = false
+        for (id, expiry) in recentlyCompletedTaskIDs where expiry <= now {
+            recentlyCompletedTaskIDs.removeValue(forKey: id)
+            expired = true
+        }
+        if expired {
+            scheduleReload()
+        }
+        if let nextExpiry = recentlyCompletedTaskIDs.values.min() {
+            let delay = max(0.05, nextExpiry - now)
+            completedArchiveTimer = Timer.scheduledTimer(withTimeInterval: delay, repeats: false) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.pruneAndScheduleCompletedArchiveTimer()
+                }
+            }
+        }
+    }
+
+    func toggleCompletedArchive() {
+        if isViewingCompletedArchive {
+            let targetScope = previousScopeBeforeDone == "done" ? "all" : previousScopeBeforeDone
+            if let range = previousCustomRangeBeforeDone {
+                customStart = range.0
+                customEnd = range.1
+                previousCustomRangeBeforeDone = nil
+            }
+            state.scope = targetScope
+        } else {
+            previousScopeBeforeDone = state.scope
+            previousCustomRangeBeforeDone = customDateRange.map { ($0.start, $0.end) }
+            customStart = nil
+            customEnd = nil
+            state.scope = "done"
+        }
+        pruneStaleInputState()
+        reloadListEntries()
+        updateToolbarButtonStates()
+        updateToolbarVisibility(animated: true)
     }
 
     func updateGuardRowFrames() {

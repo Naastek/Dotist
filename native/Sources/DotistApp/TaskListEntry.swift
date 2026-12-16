@@ -8,7 +8,7 @@ struct TaskListEntry: Identifiable, Equatable {
         case groupHeader(group: DotistGroup, region: String, date: String?, empty: Bool, afterTaskID: String?, inset: CGFloat, visible: Bool)
         case sectionHeader(title: String, key: String, danger: Bool, gap: CGFloat, identifier: String, dropGroup: DotistGroup?, dropRegion: String?, dropDate: String?, actionTitle: String? = nil)
         case disclosure(title: String, key: String, upcoming: Bool, expanded: Bool, gap: CGFloat)
-        case todayCompletedToggle(count: Int, expanded: Bool, gap: CGFloat)
+        case completedGroupHeader(group: DotistGroup, count: Int, key: String, gap: CGFloat)
         case draftRow(afterTask: DotistTask, depth: Int)
         case groupDraft(group: DotistGroup)
         case spacer(height: CGFloat)

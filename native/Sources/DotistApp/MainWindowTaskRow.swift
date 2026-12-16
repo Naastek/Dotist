@@ -1130,54 +1130,70 @@ final class DisclosureCellView: NSTableCellView {
     }
 }
 
-/// Quiet centered "Show completed today · N" toggle for Today view (Proposal D / Things 3 aesthetic).
-/// Keeps Today view free of left-edge disclosure arrows and upcoming clutter.
+/// Quiet inner group sub-header rendered inside each time bucket of the Completed archive.
+/// Displays a 6pt group color dot, muted group name, and faint count (no card boxes or colored text).
 @MainActor
-final class TodayCompletedToggleCellView: NSTableCellView {
-    private let toggleButton = DotistPlainButton()
-    private let label = OpticalTextView(title: "", size: 11.5, weight: .regular, language: "en", color: DotistDesign.faint)
+final class CompletedGroupHeaderCellView: NSTableCellView {
+    private let dotLayer = CALayer()
+    private let nameLabel = OpticalTextView(title: "", size: 12, weight: .medium, language: "en", color: DotistDesign.muted)
+    private let countLabel = OpticalTextView(title: "", size: 11.5, weight: .regular, language: "en", color: DotistDesign.faint)
+    private var groupColor: DotistGroupColor = .none
     private var topGap: CGFloat = 0
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         wantsLayer = true
-        toggleButton.title = ""
-        toggleButton.feedbackStyle = .none
-        toggleButton.pressScale = 1.0
-        toggleButton.pressedCornerRadius = 11
-        toggleButton.feedbackOutset = CGSize(width: 10, height: 1)
-        toggleButton.hoverBackground = DotistDesign.rule.withAlphaComponent(0.10)
-        toggleButton.pressedBackground = DotistDesign.rule.withAlphaComponent(0.17)
-        toggleButton.onHoverChange = { [weak self] hovering in
-            self?.label.textColor = hovering ? DotistDesign.muted : DotistDesign.faint
-        }
-        toggleButton.addSubview(label)
-        toggleButton.setAccessibilityIdentifier("today-completed-toggle")
-        addSubview(toggleButton)
+        dotLayer.cornerRadius = 3
+        layer?.addSublayer(dotLayer)
+        countLabel.monospacedDigits = true
+        addSubview(nameLabel)
+        addSubview(countLabel)
     }
 
     required init?(coder: NSCoder) { nil }
     override var isFlipped: Bool { true }
 
-    func configure(count: Int, expanded: Bool, model: AppModel, topGap: CGFloat, onToggle: @escaping () -> Void) {
+    func configure(group: DotistGroup, count: Int, model: AppModel, key: String, topGap: CGFloat) {
         self.topGap = topGap
-        let template = model.text(expanded ? "隐藏今日已完成 · {n}" : "显示今日已完成 · {n}")
-        let title = template.replacingOccurrences(of: "{n}", with: "\(count)")
-        label.title = title
-        label.language = model.language
-        label.textColor = toggleButton.isHovered ? DotistDesign.muted : DotistDesign.faint
-        toggleButton.setAccessibilityLabel(title)
-        toggleButton.onAction = onToggle
+        self.groupColor = DotistGroupColor(rawValue: group.color)
+        nameLabel.title = model.groupDisplayName(group.id)
+        nameLabel.language = model.language
+        countLabel.title = "· \(count)"
+        countLabel.language = model.language
+        setAccessibilityIdentifier("completed-group-header:\(key)")
+        setAccessibilityLabel("\(nameLabel.title) \(count)")
+        refreshDotColor()
         needsLayout = true
+    }
+
+    private func refreshDotColor() {
+        DotistMotion.disableActions {
+            if groupColor == .none {
+                dotLayer.backgroundColor = DotistDesign.resolve(DotistDesign.faint, opacity: 0.65, in: effectiveAppearance)
+            } else {
+                dotLayer.backgroundColor = DotistDesign.resolve(DotistTheme.swatch(groupColor), in: effectiveAppearance)
+            }
+        }
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        refreshDotColor()
     }
 
     override func layout() {
         super.layout()
-        let textW = ceil(label.intrinsicContentSize.width)
-        let btnW = min(max(0, bounds.width - 32), textW + 4)
-        let btnH: CGFloat = 22
-        toggleButton.frame = CGRect(x: ((bounds.width - btnW) / 2).rounded(), y: topGap + 3, width: btnW, height: btnH)
-        label.frame = CGRect(x: 2, y: (btnH - 18) / 2, width: textW, height: 18)
+        let rowY = topGap
+        let rowH: CGFloat = 24
+        DotistMotion.disableActions {
+            dotLayer.frame = CGRect(x: TaskRowMetrics.inset, y: rowY + (rowH - 6) / 2, width: 6, height: 6)
+        }
+        let nameX = TaskRowMetrics.inset + 12
+        let countW = ceil(countLabel.intrinsicContentSize.width)
+        let maxNameW = max(0, bounds.width - nameX - TaskRowMetrics.inset - countW - 6)
+        let nameW = min(maxNameW, ceil(nameLabel.intrinsicContentSize.width))
+        nameLabel.frame = CGRect(x: nameX, y: rowY + (rowH - 18) / 2, width: nameW, height: 18)
+        countLabel.frame = CGRect(x: nameX + nameW + 5, y: rowY + (rowH - 18) / 2, width: countW, height: 18)
     }
 }
 

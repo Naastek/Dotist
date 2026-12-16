@@ -87,7 +87,7 @@ extension MainPanelView {
         case .filter:
             return (filterOpenOverride ?? filterPresentation.isOpen) || state.dateFilterActive
         case .completion:
-            return hideCompleted
+            return isViewingCompletedArchive
         case .calendar:
             return activePopoverKind == .calendar || customStart != nil
         case .color:
@@ -189,7 +189,7 @@ extension MainPanelView {
     private func toolbarSymbol(for item: ToolbarItem) -> String {
         switch item {
         case .filter: return "line.3.horizontal.decrease"
-        case .completion: return hideCompleted ? "checkmark.circle.badge.xmark" : "checkmark.circle"
+        case .completion: return isViewingCompletedArchive ? "checkmark.circle.fill" : "checkmark.circle"
         case .calendar: return "calendar"
         case .views: return "rectangle.split.2x1"
         case .pin: return model.settings.alwaysOnTop ? "pin.fill" : "pin"
@@ -202,7 +202,7 @@ extension MainPanelView {
     private func toolbarLabelKey(for item: ToolbarItem) -> String {
         switch item {
         case .filter: return "日期筛选"
-        case .completion: return hideCompleted ? "显示已完成任务" : "只看未完成"
+        case .completion: return isViewingCompletedArchive ? "返回待办" : "查看已完成"
         case .calendar: return "日历"
         case .views: return "任务视图"
         case .pin: return "置顶窗口"
@@ -225,11 +225,7 @@ extension MainPanelView {
         case .filter:
             filterPresentation.toggle()
         case .completion:
-            hideCompleted.toggle()
-            pruneStaleInputState()
-            reloadListEntries()
-            updateToolbarButtonStates()
-            updateToolbarVisibility(animated: true)
+            toggleCompletedArchive()
         case .calendar:
             togglePopover(.calendar, anchor: anchor) { [weak self] pop in
                 guard let self else { return nil }
@@ -356,8 +352,8 @@ extension MainPanelView {
                 btn.iconColor = active ? DotistDesign.accent : DotistDesign.muted
                 btn.setAccessibilityValue(currentScopeLabel)
             case .completion:
-                btn.iconColor = hideCompleted ? DotistDesign.accent : DotistDesign.muted
-                btn.setAccessibilityValue(model.text(hideCompleted ? "已隐藏已完成" : "显示全部"))
+                btn.iconColor = isViewingCompletedArchive ? DotistDesign.accent : DotistDesign.muted
+                btn.setAccessibilityValue(model.text(isViewingCompletedArchive ? "已打开已完成" : "待办列表"))
             case .calendar:
                 btn.iconColor = customStart == nil ? DotistDesign.muted : DotistDesign.accent
             default:

@@ -453,7 +453,7 @@ final class TaskContentPresentationTests: XCTestCase {
             let windowFrame = fixture.window.frame
 
             let steps: [(String, () -> Void, Set<String>)] = [
-                ("all", { state.scope = "all" }, [a.id, b.id, c.id, done.id]),
+                ("all", { state.scope = "all" }, [a.id, b.id, c.id]),
                 ("tomorrow", { state.scope = "tomorrow" }, [b.id]),
                 ("today", { state.scope = "today" }, [a.id]),
                 ("week", { state.scope = "week" }, sameWeek ? [a.id, b.id] : [a.id]),
@@ -466,7 +466,7 @@ final class TaskContentPresentationTests: XCTestCase {
                 ("empty", { state.activeTag = "missing" }, []),
                 ("nonempty", { state.activeTag = nil }, [d.id, e.id]),
                 ("all-groups", { state.groupID = nil }, [a.id, b.id, d.id, e.id]),
-                ("clear-range", { state.scope = "all"; state.customStart = nil; state.customEnd = nil }, [a.id, b.id, c.id, d.id, e.id, done.id]),
+                ("clear-range", { state.scope = "all"; state.customStart = nil; state.customEnd = nil }, [a.id, b.id, c.id, d.id, e.id]),
                 ("overdue-empty", { state.scope = "overdue" }, []),
                 ("undated", { state.scope = "undated" }, [c.id]),
                 ("done", { state.scope = "done" }, [done.id])

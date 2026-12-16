@@ -29,8 +29,6 @@
     "全部顺延今天": "Move All to Today",
     "已顺延到今天": "Moved to today",
     "已顺延 {n} 条到今天": "Moved {n} tasks to today",
-    "显示今日已完成 · {n}": "Show Completed Today · {n}",
-    "隐藏今日已完成 · {n}": "Hide Completed Today · {n}",
     "今天还有 {n} 件未完成任务": "{n} unfinished tasks for today",
     "Dotist 设置": "Dotist Settings",
     "设置…": "Settings…",
@@ -266,7 +264,12 @@
     "推迟提醒": "Snooze reminder",
     "到点提醒": "Reminder due",
     "还有 {n} 条提醒": "{n} more reminders",
-    "提醒已过期": "Reminder expired"
+    "提醒已过期": "Reminder expired",
+    "查看已完成": "View completed",
+    "返回待办": "Back to tasks",
+    "已打开已完成": "Viewing completed",
+    "待办列表": "Active tasks",
+    "更早": "Earlier"
   },
   "zh-TW": {
     "计划": "計畫",
@@ -298,8 +301,6 @@
     "全部顺延今天": "全部順延今天",
     "已顺延到今天": "已順延到今天",
     "已顺延 {n} 条到今天": "已順延 {n} 條到今天",
-    "显示今日已完成 · {n}": "顯示今日已完成 · {n}",
-    "隐藏今日已完成 · {n}": "隱藏今日已完成 · {n}",
     "今天还有 {n} 件未完成任务": "今天還有 {n} 件未完成任務",
     "Dotist 设置": "Dotist 設定",
     "设置…": "設定…",
@@ -535,7 +536,12 @@
     "推迟提醒": "延後提醒",
     "到点提醒": "到點提醒",
     "还有 {n} 条提醒": "還有 {n} 條提醒",
-    "提醒已过期": "提醒已過期"
+    "提醒已过期": "提醒已過期",
+    "查看已完成": "查看已完成",
+    "返回待办": "返回待辦",
+    "已打开已完成": "已開啟已完成",
+    "待办列表": "待辦清單",
+    "更早": "更早"
   },
   "fr": {
     "计划": "Planifier",
@@ -567,8 +573,6 @@
     "全部顺延今天": "Tout reporter à aujourd’hui",
     "已顺延到今天": "Reportée à aujourd’hui",
     "已顺延 {n} 条到今天": "{n} tâches reportées à aujourd’hui",
-    "显示今日已完成 · {n}": "Afficher terminées aujourd’hui · {n}",
-    "隐藏今日已完成 · {n}": "Masquer terminées aujourd’hui · {n}",
     "今天还有 {n} 件未完成任务": "{n} tâches non terminées aujourd’hui",
     "Dotist 设置": "Réglages de Dotist",
     "设置…": "Réglages…",
@@ -804,7 +808,12 @@
     "推迟提醒": "Reporter le rappel",
     "到点提醒": "Rappel échu",
     "还有 {n} 条提醒": "{n} autres rappels",
-    "提醒已过期": "Rappel expiré"
+    "提醒已过期": "Rappel expiré",
+    "查看已完成": "Voir les tâches terminées",
+    "返回待办": "Retour aux tâches",
+    "已打开已完成": "Tâches terminées ouvertes",
+    "待办列表": "Tâches actives",
+    "更早": "Plus ancien"
   },
   "de": {
     "计划": "Planen",
@@ -836,8 +845,6 @@
     "全部顺延今天": "Alle auf heute verschieben",
     "已顺延到今天": "Auf heute verschoben",
     "已顺延 {n} 条到今天": "{n} Aufgaben auf heute verschoben",
-    "显示今日已完成 · {n}": "Heute erledigte anzeigen · {n}",
-    "隐藏今日已完成 · {n}": "Heute erledigte ausblenden · {n}",
     "今天还有 {n} 件未完成任务": "{n} unerledigte Aufgaben für heute",
     "Dotist 设置": "Dotist-Einstellungen",
     "设置…": "Einstellungen…",
@@ -1073,6 +1080,11 @@
     "推迟提醒": "Erinnerung verschieben",
     "到点提醒": "Erinnerung fällig",
     "还有 {n} 条提醒": "{n} weitere Erinnerungen",
-    "提醒已过期": "Erinnerung abgelaufen"
+    "提醒已过期": "Erinnerung abgelaufen",
+    "查看已完成": "Erledigte ansehen",
+    "返回待办": "Zurück zu Aufgaben",
+    "已打开已完成": "Erledigte geöffnet",
+    "待办列表": "Offene Aufgaben",
+    "更早": "Früher"
   }
 }
