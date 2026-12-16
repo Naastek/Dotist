@@ -19,7 +19,7 @@ final class BubbleLayoutTests: XCTestCase {
 
     private func fixture(title: String, metadata: Bool, count: Int = 1) throws -> (AppModel, PanelMotion) {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("dotist-bubble-layout-\(UUID().uuidString)")
-        addTeardownBlock { try FileManager.default.removeItem(at: directory) }
+        addTeardownBlock { try? FileManager.default.removeItem(at: directory) }
         let store = try TaskStore(databasePath: directory.appendingPathComponent("tasks.sqlite").path)
         var settings = DotistSettingsPatch()
         settings.language = "en"

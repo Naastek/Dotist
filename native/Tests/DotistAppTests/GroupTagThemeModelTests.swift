@@ -8,7 +8,7 @@ import XCTest
 final class GroupTagThemeModelTests: XCTestCase {
     private func store() throws -> TaskStore {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("dotist-wG1-model-\(UUID().uuidString)")
-        addTeardownBlock { try FileManager.default.removeItem(at: directory) }
+        addTeardownBlock { try? FileManager.default.removeItem(at: directory) }
         return try TaskStore(databasePath: directory.appendingPathComponent("tasks.sqlite").path)
     }
 

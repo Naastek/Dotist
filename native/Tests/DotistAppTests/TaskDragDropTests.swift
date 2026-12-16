@@ -9,7 +9,7 @@ final class TaskDragDropTests: XCTestCase {
     private func store() throws -> TaskStore {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("dotist-reorder-\(UUID().uuidString)")
         let store = try TaskStore(databasePath: directory.appendingPathComponent("tasks.sqlite").path)
-        addTeardownBlock { try FileManager.default.removeItem(at: directory) }
+        addTeardownBlock { try? FileManager.default.removeItem(at: directory) }
         return store
     }
 

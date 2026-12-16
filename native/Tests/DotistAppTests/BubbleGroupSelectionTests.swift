@@ -15,7 +15,7 @@ final class BubbleGroupSelectionTests: XCTestCase {
         let root = ProcessInfo.processInfo.environment["DOTIST_DATA_DIR"].map { URL(fileURLWithPath: $0) }
             ?? FileManager.default.temporaryDirectory
         let directory = root.appendingPathComponent("bubble-selection-\(UUID().uuidString)")
-        addTeardownBlock { try FileManager.default.removeItem(at: directory) }
+        addTeardownBlock { try? FileManager.default.removeItem(at: directory) }
         let store = try TaskStore(databasePath: directory.appendingPathComponent("tasks.sqlite").path)
         let work = try store.addTask(title: "Work first #focus", category: "work", dueDate: "2027-02-12")
         _ = try store.addTask(title: "Work second #focus", category: "work", dueDate: "2027-02-12")

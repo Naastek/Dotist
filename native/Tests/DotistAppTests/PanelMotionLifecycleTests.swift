@@ -16,7 +16,7 @@ final class PanelMotionLifecycleTests: XCTestCase {
 
     private func model() throws -> AppModel {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("dotist-motion-lifecycle-\(UUID().uuidString)")
-        addTeardownBlock { try FileManager.default.removeItem(at: directory) }
+        addTeardownBlock { try? FileManager.default.removeItem(at: directory) }
         let store = try TaskStore(databasePath: directory.appendingPathComponent("tasks.sqlite").path)
         var settings = DotistSettingsPatch()
         settings.hoverExpand = true

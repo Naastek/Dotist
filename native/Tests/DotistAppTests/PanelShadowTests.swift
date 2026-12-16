@@ -9,7 +9,7 @@ final class PanelShadowTests: XCTestCase {
     private func model() throws -> AppModel {
         _ = NSApplication.shared
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("dotist-shadow-wN3-\(UUID().uuidString)")
-        addTeardownBlock { try FileManager.default.removeItem(at: directory) }
+        addTeardownBlock { try? FileManager.default.removeItem(at: directory) }
         return try AppModel(store: TaskStore(databasePath: directory.appendingPathComponent("tasks.sqlite").path))
     }
 

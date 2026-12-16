@@ -9,7 +9,7 @@ final class BubbleContentTests: XCTestCase {
     private func store() throws -> TaskStore {
         _ = NSApplication.shared
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("dotist-bubble-wJ3-\(UUID().uuidString)")
-        addTeardownBlock { try FileManager.default.removeItem(at: directory) }
+        addTeardownBlock { try? FileManager.default.removeItem(at: directory) }
         return try TaskStore(databasePath: directory.appendingPathComponent("tasks.sqlite").path)
     }
 

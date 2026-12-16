@@ -7,7 +7,7 @@ import XCTest
 final class PanelColorTests: XCTestCase {
     private func model() throws -> AppModel {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("dotist-color-wIB1-\(UUID().uuidString)")
-        addTeardownBlock { try FileManager.default.removeItem(at: directory) }
+        addTeardownBlock { try? FileManager.default.removeItem(at: directory) }
         return try AppModel(store: TaskStore(databasePath: directory.appendingPathComponent("tasks.sqlite").path))
     }
 

@@ -7,7 +7,7 @@ final class NativeStoreTests: XCTestCase {
     private func store() throws -> TaskStore {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("dotist-native-test-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        addTeardownBlock { try FileManager.default.removeItem(at: directory) }
+        addTeardownBlock { try? FileManager.default.removeItem(at: directory) }
         return try TaskStore(databasePath: directory.appendingPathComponent("tasks.sqlite").path)
     }
 

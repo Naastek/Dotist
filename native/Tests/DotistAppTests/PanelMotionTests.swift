@@ -20,7 +20,7 @@ final class PanelMotionTests: XCTestCase {
         patch.idleFade = false
         patch.autoCollapse = false
         _ = try store.updateSettings(patch)
-        addTeardownBlock { try FileManager.default.removeItem(at: directory) }
+        addTeardownBlock { try? FileManager.default.removeItem(at: directory) }
         return try AppModel(store: store)
     }
 

@@ -8,7 +8,7 @@ final class AppModelUndoTests: XCTestCase {
     private func fixture() throws -> (TaskStore, AppModel) {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("dotist-undo-model-\(UUID().uuidString)")
         let store = try TaskStore(databasePath: directory.appendingPathComponent("tasks.sqlite").path)
-        addTeardownBlock { try FileManager.default.removeItem(at: directory) }
+        addTeardownBlock { try? FileManager.default.removeItem(at: directory) }
         return (store, try AppModel(store: store))
     }
 

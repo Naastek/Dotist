@@ -58,7 +58,7 @@ finally:
             }
             observer.cancel()
             service.stop()
-            try FileManager.default.removeItem(at: directory)
+            try? FileManager.default.removeItem(at: directory)
             let expected = attempt < 0 ? 1 : 0
             XCTAssertEqual(count, expected, attempt < 0 ? "The real client must write while the service is enabled" : "Stopped service accepted a write on attempt \(attempt)")
             if count != expected { return }

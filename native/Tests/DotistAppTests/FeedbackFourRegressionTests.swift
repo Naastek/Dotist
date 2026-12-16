@@ -111,7 +111,7 @@ final class FeedbackFourRegressionTests: XCTestCase {
 
     private func model(language: String = "zh-CN", system: Bool = false) throws -> AppModel {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("dotist-feedback-\(UUID().uuidString)")
-        addTeardownBlock { try FileManager.default.removeItem(at: directory) }
+        addTeardownBlock { try? FileManager.default.removeItem(at: directory) }
         let store = try TaskStore(databasePath: directory.appendingPathComponent("tasks.sqlite").path)
         var patch = DotistSettingsPatch()
         patch.language = language
