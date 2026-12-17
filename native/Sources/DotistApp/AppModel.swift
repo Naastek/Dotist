@@ -672,6 +672,36 @@ final class AppModel: ObservableObject {
         }
     }
 
+    func undoCompletion(taskIDs: [String]) {
+        let targetIDs = Set(taskIDs)
+        guard !targetIDs.isEmpty else { return }
+        // Consume the top undo entry directly when it matches this exact completion so
+        // ⌘Z and the completion toast stay unified (including auto-completed subtasks).
+        if canUndoAction,
+           let lastEntry = undoEntries.last,
+           lastEntry.source == .user {
+            let patch = lastEntry.patch
+            let beforeByID = Dictionary(uniqueKeysWithValues: patch.before.tasks.map { ($0.id, $0) })
+            let newlyCompletedInPatch = Set(patch.after.tasks.compactMap { after -> String? in
+                guard after.completed, let before = beforeByID[after.id], !before.completed else { return nil }
+                return after.id
+            })
+            if newlyCompletedInPatch == targetIDs {
+                undoLast()
+                return
+            }
+        }
+        let stillCompletedIDs = tasks
+            .filter { targetIDs.contains($0.id) && $0.completed && $0.deletedAt == nil }
+            .map(\.id)
+        guard !stillCompletedIDs.isEmpty else { return }
+        change { store in
+            for id in stillCompletedIDs {
+                _ = try store.patchTask(id: id, completed: false)
+            }
+        }
+    }
+
     func setSchedule(
         _ task: DotistTask,
         dueDate: String?,

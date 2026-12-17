@@ -27,7 +27,8 @@ Dotist 为原生 macOS AppKit + Core Animation 应用（零 SwiftUI 依赖）。
 - **白名单落地路径**：所有构建产物、快照、隔离数据、备份与缓存一律写入项目内的 `.cache/` 子目录；除用户明确授权替换正式版 `/Applications/Dotist.app` 外，**严禁**向 `~/Applications/`、`~/Desktop/`、`~/Downloads/`、`~/DevProjects/` 同级、`~/Library/Caches/Dotist*` 或 `/tmp/` 写入候选 `.app`、备份、源码拷贝或临时脚本。
 - **唯一官方入口**：构建、测试、打包、本机安装与直发必须使用 `native/scripts/` 下的标准脚本（`test.sh`、`build.sh`、`install.sh`、`package.py`、`release.sh`、`hygiene.sh`），禁止临场手搓备份/安装命令，禁止运行无 `--scratch-path` 的 `swift build` / `swift test` 生成冗余 `native/.build/`。
 - **滚动保留上限**：安装前备份由 `install.sh` 写入 `.cache/install-backups/<YYYYMMDDTHHMMSS>` 并仅保留最近 **3** 份；QA/候选/UI/Updater 临时目录由脚本自动裁剪至最近 **2** 份。
-- **任务收尾门禁（Leave Clean）**：每次交付结束前，必须停掉自己拉起的 QA/候选进程，运行 `bash native/scripts/hygiene.sh --check` 通过，并确保 `git status` 无未跟踪临时文件。
+- **改完即构建独立 QA 测试包并灌入样例数据（2026-12-17 确认）**：本项目每次代码修改完成后，必须通过 `bash native/scripts/build.sh --qa` 构建独立的隔离测试应用（`.cache/native-migration/qa-build-*/Dotist-Native-QA.app`，**禁止直接替换正式版 `/Applications/Dotist.app`**，仅在用户明确要求安装/发布时才使用 `install.sh` / `release.sh`），并在其隔离 `data/` 目录中预置典型样例任务（涵盖无分组/分组、单任务分组、父子任务、今日/逾期任务等），再用 `open -n --env DOTIST_DATA_DIR=<qa-dir>/data <qa-dir>/Dotist-Native-QA.app` 拉起供用户直接实测；若同时存在两个或以上并行改动（如多分支/多 worktree/多任务），须先合并到一个工作树再统一构建一个带样例数据的 QA 测试包供用户一次测试。
+- **任务收尾门禁（Leave Clean）**：每次交付结束前，必须运行 `bash native/scripts/hygiene.sh --check` 通过，并确保 `git status` 无未跟踪临时文件；除留给用户正在实测的独立 QA 应用外，停掉多余的临时 QA/候选进程。
 
 ## 4. 代码与文档退役规范
 

@@ -164,8 +164,8 @@ public struct TaskFiltering {
             switch scope {
             case "all": return task.completed == completed
             case "done": return task.completed
-            case "overdue": return !task.completed && task.dueDate.map { $0 < today } == true
-            case "undated": return !task.completed && task.dueDate == nil
+            case "overdue": return task.completed == completed && task.dueDate.map { $0 < today } == true
+            case "undated": return task.completed == completed && task.dueDate == nil
             default: return task.completed == completed && task.dueDate.map(bounds.contains) == true
             }
         }

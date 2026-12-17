@@ -7,6 +7,7 @@ final class GroupCollapseHeaderView: FlippedView {
     let inkView = GroupHeaderInkView()
     private let motion: DisclosureMotion
     private let ownsMotion: Bool
+    private let emptyMotion: DisclosureMotion
     private var title: String
     private var language: String
     private var collapsed: Bool
@@ -31,6 +32,7 @@ final class GroupCollapseHeaderView: FlippedView {
         self.hovered = hovered
         self.empty = empty
         self.onToggle = toggle
+        self.emptyMotion = DisclosureMotion(expanded: !empty)
         if let sharedMotion {
             self.motion = sharedMotion
             self.ownsMotion = false
@@ -48,6 +50,9 @@ final class GroupCollapseHeaderView: FlippedView {
                 self?.syncInk()
             }
         }
+        emptyMotion.onFractionChanged = { [weak self] _ in
+            self?.syncInk()
+        }
         syncInk()
 
         typographyObserver = DotistTypography.shared.$preferences.dropFirst().sink { [weak self] _ in
@@ -58,6 +63,7 @@ final class GroupCollapseHeaderView: FlippedView {
     required init?(coder: NSCoder) { nil }
     isolated deinit {
         if ownsMotion { motion.stop() }
+        emptyMotion.stop()
     }
 
     override var acceptsFirstResponder: Bool { true }
@@ -69,8 +75,9 @@ final class GroupCollapseHeaderView: FlippedView {
         return true
     }
 
-    func configure(title: String, language: String, collapsed: Bool, hovered: Bool, empty: Bool) {
+    func configure(title: String, language: String, collapsed: Bool, hovered: Bool, empty: Bool, animateEmptyChange: Bool = true) {
         let collapsedChanged = self.collapsed != collapsed
+        let emptyChanged = self.empty != empty
         self.title = title
         self.language = language
         self.collapsed = collapsed
@@ -79,6 +86,12 @@ final class GroupCollapseHeaderView: FlippedView {
         if collapsedChanged && ownsMotion {
             motion.setExpanded(!collapsed, reduceMotion: DotistMotion.shouldReduceMotion)
         }
+        if emptyChanged {
+            let reduce = !animateEmptyChange || DotistMotion.shouldReduceMotion || window?.isVisible != true
+            emptyMotion.setExpanded(!empty, reduceMotion: reduce)
+        } else if !animateEmptyChange {
+            emptyMotion.setExpanded(!empty, reduceMotion: true)
+        }
         syncInk()
     }
 
@@ -86,9 +99,22 @@ final class GroupCollapseHeaderView: FlippedView {
         syncInk()
     }
 
+    private func resolvedTitleColor() -> NSColor {
+        let f = emptyMotion.fraction
+        if f >= 0.999 { return DotistDesign.ink }
+        if f <= 0.001 { return DotistDesign.faint }
+        var blended: NSColor = DotistDesign.ink
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            let from = DotistDesign.faint.usingColorSpace(.sRGB) ?? DotistDesign.faint
+            let to = DotistDesign.ink.usingColorSpace(.sRGB) ?? DotistDesign.ink
+            blended = from.blended(withFraction: f, of: to) ?? (f > 0.5 ? to : from)
+        }
+        return blended
+    }
+
     private func syncInk() {
         let font = DotistDesign.nativeFont(15, weight: .semibold, serif: false, language: language)
-        let color = empty ? DotistDesign.faint : DotistDesign.ink
+        let color = resolvedTitleColor()
         inkView.configure(
             title: title,
             font: font,

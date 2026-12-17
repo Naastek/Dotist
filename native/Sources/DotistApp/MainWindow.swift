@@ -122,10 +122,39 @@ final class MainPanelView: FlippedView {
     var manageGroups = false { didSet { if manageGroups != oldValue { updateManagerOverlay() } } }
     var manageTags = false { didSet { if manageTags != oldValue { updateManagerOverlay() } } }
 
-    static let completedArchiveGraceDuration: TimeInterval = 5.0
+    struct CompletedUndoEntry: Equatable {
+        let id: UUID
+        let taskIDs: [String]
+        let title: String
+        let rootCount: Int
+    }
+
+    @MainActor
+    final class TaskRowFoldBatch {
+        let id = UUID()
+        var taskIDs: Set<String>
+        let expanding: Bool
+        let motion: DisclosureMotion
+
+        init(taskIDs: Set<String>, expanding: Bool, initialFraction: CGFloat? = nil) {
+            self.taskIDs = taskIDs
+            self.expanding = expanding
+            if let initialFraction {
+                self.motion = DisclosureMotion(initialFraction: initialFraction)
+            } else {
+                self.motion = DisclosureMotion(expanded: !expanding)
+            }
+        }
+    }
+
+    static let completedArchiveGraceDuration: TimeInterval = 0.5
     var recentlyCompletedTaskIDs: [String: TimeInterval] = [:]
     private var knownCompletedTaskIDs: Set<String> = []
+    private var panelInitiatedCompletionIDs: Set<String> = []
     private var completedArchiveTimer: Timer?
+    var taskFoldBatches: [TaskRowFoldBatch] = []
+    var pendingExpandTaskIDs: Set<String> = []
+    var isFinalizingArchiveFold = false
     var previousScopeBeforeDone: String = "all"
     var previousCustomRangeBeforeDone: (String, String)? = nil
     var hoveredTaskID: String?
@@ -164,6 +193,8 @@ final class MainPanelView: FlippedView {
     var noticeLifetime = PausableToastLifetime(duration: 2)
     var undoToastLifetime = PausableToastLifetime(duration: 7)
     var undoToastVisible = false
+    var completedUndoEntry: CompletedUndoEntry?
+    var completedUndoToastLifetime = PausableToastLifetime(duration: 2.0)
     var repeatNoticeLifetime = PausableToastLifetime(duration: 7)
     var repeatNoticeVisible = false
     var activeReminderToastTask: DotistTask? = nil
@@ -337,6 +368,8 @@ final class MainPanelView: FlippedView {
         if drag != nil { model.endDrag() }
         for motion in groupCollapseMotions.values { motion.stop() }
         groupCollapseMotions.removeAll()
+        for batch in taskFoldBatches { batch.motion.stop() }
+        taskFoldBatches.removeAll()
         autoScrollTimer.stop()
         toastTimer.stop()
         filterPushdownMotion.stop()
@@ -479,6 +512,9 @@ final class MainPanelView: FlippedView {
 
         model.$undo.dropFirst().sink { [weak self] entry in
             guard let self else { return }
+            if entry != nil {
+                self.completedUndoEntry = nil
+            }
             self.undoToastVisible = entry != nil
             self.undoToastLifetime.restart(at: ProcessInfo.processInfo.systemUptime)
             self.updateToastVisibility()
@@ -486,6 +522,9 @@ final class MainPanelView: FlippedView {
 
         model.$repeatNotice.dropFirst().sink { [weak self] entry in
             guard let self else { return }
+            if entry != nil {
+                self.completedUndoEntry = nil
+            }
             self.repeatNoticeVisible = entry != nil
             self.repeatNoticeLifetime.restart(at: ProcessInfo.processInfo.systemUptime)
             self.updateToastVisibility()
@@ -553,6 +592,7 @@ final class MainPanelView: FlippedView {
 
         state.$groupID.dropFirst().sink { [weak self] id in
             guard let self else { return }
+            self.stopAllTaskFoldBatches()
             self.cancelReorder()
             self.category = id ?? DotistGroup.inboxID
             self.leaveInputs()
@@ -562,6 +602,7 @@ final class MainPanelView: FlippedView {
 
         state.$scope.dropFirst().sink { [weak self] scope in
             guard let self else { return }
+            self.stopAllTaskFoldBatches()
             if scope != "done" {
                 self.previousScopeBeforeDone = scope
             }
@@ -728,6 +769,7 @@ final class MainPanelView: FlippedView {
             let now = ProcessInfo.processInfo.systemUptime
             noticeLifetime.setHovered(true, at: now)
             undoToastLifetime.setHovered(true, at: now)
+            completedUndoToastLifetime.setHovered(true, at: now)
             repeatNoticeLifetime.setHovered(true, at: now)
             reminderToastLifetime.setHovered(true, at: now)
         }
@@ -742,6 +784,7 @@ final class MainPanelView: FlippedView {
             let now = ProcessInfo.processInfo.systemUptime
             noticeLifetime.setHovered(false, at: now)
             undoToastLifetime.setHovered(false, at: now)
+            completedUndoToastLifetime.setHovered(false, at: now)
             repeatNoticeLifetime.setHovered(false, at: now)
             reminderToastLifetime.setHovered(false, at: now)
         }
@@ -944,7 +987,11 @@ final class MainPanelView: FlippedView {
         focusBarContainer.setAccessibilityIdentifier("panel-focus-bar")
 
         focusDeckView.onComplete = { [weak self] task in
-            self?.model.complete(task)
+            guard let self else { return }
+            if !task.completed {
+                self.panelInitiatedCompletionIDs.insert(task.id)
+            }
+            self.model.complete(task)
         }
         focusDeckView.onJump = { [weak self] task in
             self?.jumpToTask(task)
@@ -1008,19 +1055,101 @@ final class MainPanelView: FlippedView {
         recentlyCompletedTaskIDs[taskID] != nil
     }
 
+    var archivingTaskIDs: Set<String> {
+        var ids: Set<String> = []
+        for batch in taskFoldBatches where !batch.expanding {
+            ids.formUnion(batch.taskIDs)
+        }
+        return ids
+    }
+
+    func isArchivingTask(_ taskID: String) -> Bool {
+        taskFoldBatches.contains { !$0.expanding && $0.taskIDs.contains(taskID) }
+    }
+
+    func taskFoldFraction(for taskID: String) -> CGFloat? {
+        taskFoldBatches.last { $0.taskIDs.contains(taskID) }?.motion.fraction
+    }
+
+    func stopAllTaskFoldBatches() {
+        for batch in taskFoldBatches { batch.motion.stop() }
+        taskFoldBatches.removeAll()
+        pendingExpandTaskIDs.removeAll()
+    }
+
+    func removeTaskIDsFromFoldBatches(_ ids: Set<String>) {
+        guard !ids.isEmpty else { return }
+        for batch in taskFoldBatches {
+            batch.taskIDs.subtract(ids)
+            if batch.taskIDs.isEmpty {
+                batch.motion.stop()
+            }
+        }
+        taskFoldBatches.removeAll { $0.taskIDs.isEmpty }
+    }
+
+    func startTaskFoldBatch(taskIDs: Set<String>, expanding: Bool, initialFraction: CGFloat? = nil) {
+        guard !taskIDs.isEmpty else { return }
+        removeTaskIDsFromFoldBatches(taskIDs)
+        let batch = TaskRowFoldBatch(taskIDs: taskIDs, expanding: expanding, initialFraction: initialFraction)
+        batch.motion.onFractionChanged = { [weak self, weak batch] _ in
+            guard let self, let batch else { return }
+            self.applyTaskFoldMotionTick(for: batch)
+        }
+        taskFoldBatches.append(batch)
+        batch.motion.setExpanded(expanding, reduceMotion: DotistMotion.shouldReduceMotion || window?.isVisible != true)
+    }
+
     func syncRecentlyCompletedTasks(from tasks: [DotistTask], now: TimeInterval = ProcessInfo.processInfo.systemUptime) {
         let currentCompleted = Set(tasks.filter(\.completed).map(\.id))
         let newlyCompleted = currentCompleted.subtracting(knownCompletedTaskIDs)
+        let newlyReopened = knownCompletedTaskIDs.subtracting(currentCompleted)
         knownCompletedTaskIDs = currentCompleted
 
         for id in Array(recentlyCompletedTaskIDs.keys) where !currentCompleted.contains(id) {
             recentlyCompletedTaskIDs.removeValue(forKey: id)
+            panelInitiatedCompletionIDs.remove(id)
+        }
+
+        if !newlyReopened.isEmpty {
+            let existingFractions = newlyReopened.compactMap { taskFoldFraction(for: $0) }
+            removeTaskIDsFromFoldBatches(newlyReopened)
+            let requestedExpand = pendingExpandTaskIDs.intersection(newlyReopened)
+            pendingExpandTaskIDs.subtract(newlyReopened)
+            let shouldExpandIDs = requestedExpand.isEmpty
+                ? (existingFractions.isEmpty ? Set<String>() : newlyReopened)
+                : requestedExpand
+            if !shouldExpandIDs.isEmpty,
+               !isViewingCompletedArchive,
+               !DotistMotion.shouldReduceMotion,
+               window?.isVisible == true {
+                let startFraction = existingFractions.min() ?? 0
+                startTaskFoldBatch(taskIDs: shouldExpandIDs, expanding: true, initialFraction: startFraction)
+            }
+        }
+
+        if let activeCompletedUndo = completedUndoEntry {
+            let remainingCompletedIDs = activeCompletedUndo.taskIDs.filter { currentCompleted.contains($0) }
+            if remainingCompletedIDs.isEmpty {
+                completedUndoEntry = nil
+                updateToastVisibility()
+            } else if remainingCompletedIDs.count != activeCompletedUndo.taskIDs.count {
+                completedUndoEntry = CompletedUndoEntry(
+                    id: activeCompletedUndo.id,
+                    taskIDs: remainingCompletedIDs,
+                    title: activeCompletedUndo.title,
+                    rootCount: activeCompletedUndo.rootCount
+                )
+            }
         }
 
         if !isViewingCompletedArchive {
             let expiry = now + Self.completedArchiveGraceDuration
             for id in newlyCompleted {
                 recentlyCompletedTaskIDs[id] = expiry
+            }
+            if !newlyCompleted.isEmpty {
+                removeTaskIDsFromFoldBatches(newlyCompleted)
             }
         }
         pruneAndScheduleCompletedArchiveTimer(now: now)
@@ -1030,13 +1159,59 @@ final class MainPanelView: FlippedView {
         completedArchiveTimer?.invalidate()
         completedArchiveTimer = nil
 
-        var expired = false
+        var expiredIDs: [String] = []
         for (id, expiry) in recentlyCompletedTaskIDs where expiry <= now {
             recentlyCompletedTaskIDs.removeValue(forKey: id)
-            expired = true
+            expiredIDs.append(id)
         }
-        if expired {
-            scheduleReload()
+        if !expiredIDs.isEmpty {
+            let initiatedIDs = panelInitiatedCompletionIDs
+            for id in expiredIDs { panelInitiatedCompletionIDs.remove(id) }
+            var startedAnimatedFold = false
+            if !isViewingCompletedArchive {
+                let presentedTaskIDs = Set(presentedEntries.compactMap { $0.row?.task.id })
+                let scopedPanelTaskIDs = Set(panelTasks.map(\.id))
+                let expiredSet = Set(expiredIDs)
+                let visibleExpired = model.tasks.filter { task in
+                    expiredSet.contains(task.id)
+                        && task.completed
+                        && task.deletedAt == nil
+                        && (presentedTaskIDs.contains(task.id) || scopedPanelTaskIDs.contains(task.id) || initiatedIDs.contains(task.id))
+                }
+                if !visibleExpired.isEmpty {
+                    let visibleIDSet = Set(visibleExpired.map(\.id))
+                    let batchRoots = visibleExpired.filter { task in
+                        task.parentId.map { !visibleIDSet.contains($0) } ?? true
+                    }
+                    let effectiveRoots = batchRoots.isEmpty ? visibleExpired : batchRoots
+                    let coveredByRepeatNotice = repeatNoticeVisible
+                        && model.repeatNotice != nil
+                        && effectiveRoots.allSatisfy { $0.repeatNextId != nil }
+                    if !coveredByRepeatNotice {
+                        completedUndoEntry = CompletedUndoEntry(
+                            id: UUID(),
+                            taskIDs: visibleExpired.map(\.id),
+                            title: effectiveRoots[0].title,
+                            rootCount: effectiveRoots.count
+                        )
+                        completedUndoToastLifetime.restart(at: now)
+                        undoToastVisible = false
+                        updateToastVisibility()
+                    }
+                    let mountedExpiredIDs = visibleIDSet.intersection(presentedTaskIDs)
+                    if !mountedExpiredIDs.isEmpty, !DotistMotion.shouldReduceMotion, window?.isVisible == true {
+                        startTaskFoldBatch(taskIDs: mountedExpiredIDs, expanding: false)
+                        startedAnimatedFold = true
+                    }
+                }
+            }
+            if startedAnimatedFold {
+                // Refresh group headers in place so any group whose last active task just began
+                // folding starts its smooth ink -> faint transition in lockstep with the row fold.
+                reloadListEntries()
+            } else {
+                scheduleReload()
+            }
         }
         if let nextExpiry = recentlyCompletedTaskIDs.values.min() {
             let delay = max(0.05, nextExpiry - now)
@@ -1049,6 +1224,7 @@ final class MainPanelView: FlippedView {
     }
 
     func toggleCompletedArchive() {
+        stopAllTaskFoldBatches()
         if isViewingCompletedArchive {
             let targetScope = previousScopeBeforeDone == "done" ? "all" : previousScopeBeforeDone
             if let range = previousCustomRangeBeforeDone {
@@ -1062,10 +1238,12 @@ final class MainPanelView: FlippedView {
             previousCustomRangeBeforeDone = customDateRange.map { ($0.start, $0.end) }
             customStart = nil
             customEnd = nil
+            completedUndoEntry = nil
             state.scope = "done"
         }
         pruneStaleInputState()
         reloadListEntries()
+        updateToastVisibility()
         updateToolbarButtonStates()
         updateToolbarVisibility(animated: true)
     }

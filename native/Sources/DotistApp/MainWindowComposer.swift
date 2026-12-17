@@ -76,28 +76,35 @@ extension MainPanelView: NSTextFieldDelegate {
         tagSuggestionsGlass.cornerRadius = 12
         tagSuggestionsPopup.addSubview(tagSuggestionsGlass)
 
-        // Toast pill
+        // Toast pill (38pt tall, R_outer = 19, concentric inner inset P = 5 -> 28pt inner pills R_inner = 14)
         toastContainer.wantsLayer = true
         toastContainer.isHidden = true
-        toastGlass.cornerRadius = 18
+        toastGlass.cornerRadius = 19
         toastGlass.interactive = true
         toastGlass.embeddedContentView = toastContentHost
         toastContainer.addSubview(toastGlass)
         toastContentHost.addSubview(toastLabel)
 
         toastUndoButton.title = ""
-        toastUndoLabel.autoresizingMask = [.width, .height]
+        toastUndoButton.pressedCornerRadius = 14
+        toastUndoButton.pressScale = DotistButtonFeedback.defaultPressScale
+        toastUndoButton.feedbackStyle = .subtle
         toastUndoButton.addSubview(toastUndoLabel)
         toastUndoButton.onAction = { [weak self] in self?.model.restore() }
         toastContentHost.addSubview(toastUndoButton)
 
         toastSecondaryButton.title = ""
-        toastSecondaryLabel.autoresizingMask = [.width, .height]
+        toastSecondaryButton.pressedCornerRadius = 14
+        toastSecondaryButton.pressScale = DotistButtonFeedback.defaultPressScale
+        toastSecondaryButton.feedbackStyle = .subtle
         toastSecondaryButton.addSubview(toastSecondaryLabel)
         toastSecondaryButton.isHidden = true
         toastContentHost.addSubview(toastSecondaryButton)
 
         toastCloseButton.title = ""
+        toastCloseButton.pressedCornerRadius = 14
+        toastCloseButton.pressScale = DotistButtonFeedback.defaultPressScale
+        toastCloseButton.feedbackStyle = .subtle
         let xIcon = OpticalSymbolView(name: "xmark", size: 11, color: DotistDesign.muted)
         xIcon.autoresizingMask = [.width, .height]
         toastCloseButton.addSubview(xIcon)
@@ -516,8 +523,10 @@ extension MainPanelView: NSTextFieldDelegate {
         } else if repeatNoticeVisible && model.repeatNotice != nil {
             repeatNoticeVisible = false
             model.clearRepeatNotice()
-        } else {
+        } else if undoToastVisible && model.undo != nil {
             undoToastVisible = false
+        } else {
+            completedUndoEntry = nil
         }
         updateToastVisibility()
     }
@@ -525,7 +534,9 @@ extension MainPanelView: NSTextFieldDelegate {
     func updateToastVisibility() {
         let hasRepeatNotice = repeatNoticeVisible && model.repeatNotice != nil
         let hasReminderToast = activeReminderToastTask != nil
-        let active = notice != nil || hasReminderToast || hasRepeatNotice || (undoToastVisible && model.undo != nil)
+        let hasDeleteUndo = undoToastVisible && model.undo != nil
+        let hasCompletedUndo = completedUndoEntry != nil
+        let active = notice != nil || hasReminderToast || hasRepeatNotice || hasDeleteUndo || hasCompletedUndo
         toastTimer.setActive(active, every: 0.1)
         if !active {
             if !toastContainer.isHidden {
@@ -534,14 +545,21 @@ extension MainPanelView: NSTextFieldDelegate {
                 if !DotistMotion.shouldReduceMotion && window?.isVisible == true {
                     DotistMotion.animate(duration: 0.15, timing: .easeOut, changes: {
                         self.toastContainer.animator().alphaValue = 0
+                        self.toastContainer.layer?.transform = CATransform3DMakeTranslation(0, 4, 0)
                     }, completion: { [weak self] in
                         guard let self, self.toastVisibilityToken == token else { return }
                         self.toastContainer.isHidden = true
+                        DotistMotion.disableActions {
+                            self.toastContainer.layer?.transform = CATransform3DIdentity
+                        }
                         self.updateUpdatePill(animated: true)
                     })
                 } else {
                     toastContainer.alphaValue = 0
                     toastContainer.isHidden = true
+                    DotistMotion.disableActions {
+                        toastContainer.layer?.transform = CATransform3DIdentity
+                    }
                     updateUpdatePill(animated: false)
                 }
             }
@@ -551,16 +569,23 @@ extension MainPanelView: NSTextFieldDelegate {
         let wasFullyHidden = toastContainer.isHidden
         let wasHidden = wasFullyHidden || toastContainer.alphaValue < 0.99
         if wasFullyHidden && !DotistMotion.shouldReduceMotion && window?.isVisible == true {
-            toastContainer.alphaValue = 0
+            DotistMotion.disableActions {
+                toastContainer.alphaValue = 0
+                toastContainer.layer?.transform = CATransform3DMakeTranslation(0, 6, 0)
+            }
         }
         toastContainer.isHidden = false
         if wasHidden {
             if !DotistMotion.shouldReduceMotion && window?.isVisible == true {
-                DotistMotion.animate(duration: 0.15, timing: .easeOut) {
+                DotistMotion.animate(duration: 0.16, timingFunction: DotistMotion.snappyEaseOut) {
                     self.toastContainer.animator().alphaValue = 1
+                    self.toastContainer.layer?.transform = CATransform3DIdentity
                 }
             } else {
                 toastContainer.alphaValue = 1
+                DotistMotion.disableActions {
+                    toastContainer.layer?.transform = CATransform3DIdentity
+                }
             }
         }
 
@@ -622,7 +647,7 @@ extension MainPanelView: NSTextFieldDelegate {
             toastUndoButton.isHidden = false
             toastSecondaryButton.isHidden = true
             toastCloseButton.isHidden = false
-        } else if let undo = model.undo {
+        } else if let undo = model.undo, undoToastVisible {
             let fmt = undo.group ? "已删除分组「{title}」，任务已移至无分组" : "已删除「{title}」"
             toastLabel.title = model.text(fmt).replacingOccurrences(of: "{title}", with: undo.title)
             toastLabel.language = model.language
@@ -634,6 +659,28 @@ extension MainPanelView: NSTextFieldDelegate {
             toastUndoButton.isHidden = false
             toastSecondaryButton.isHidden = true
             toastCloseButton.isHidden = false
+        } else if let completedUndo = completedUndoEntry {
+            if completedUndo.rootCount > 1 {
+                toastLabel.title = model.text("已完成 {n} 项任务").replacingOccurrences(of: "{n}", with: "\(completedUndo.rootCount)")
+            } else {
+                toastLabel.title = model.text("已完成「{title}」").replacingOccurrences(of: "{title}", with: completedUndo.title)
+            }
+            toastLabel.language = model.language
+            toastUndoLabel.title = model.text("撤销")
+            toastUndoLabel.language = model.language
+            toastUndoButton.setAccessibilityLabel(model.text("撤销"))
+            toastUndoButton.onAction = { [weak self] in
+                guard let self else { return }
+                let ids = completedUndo.taskIDs
+                self.completedUndoEntry = nil
+                self.updateToastVisibility()
+                self.pendingExpandTaskIDs.formUnion(ids)
+                self.model.undoCompletion(taskIDs: ids)
+            }
+            toastCloseButton.setAccessibilityLabel(model.text("关闭"))
+            toastUndoButton.isHidden = false
+            toastSecondaryButton.isHidden = true
+            toastCloseButton.isHidden = false
         }
         layoutToastAndSuggestions()
     }
@@ -641,36 +688,53 @@ extension MainPanelView: NSTextFieldDelegate {
     func layoutToastAndSuggestions() {
         updateUpdatePill(animated: false)
         if !toastContainer.isHidden {
-            let maxW = max(120, bounds.width - 32)
-            let undoW: CGFloat = toastUndoButton.isHidden ? 0 : ceil(toastUndoLabel.intrinsicContentSize.width)
-            let secondaryW: CGFloat = toastSecondaryButton.isHidden ? 0 : ceil(toastSecondaryLabel.intrinsicContentSize.width)
+            let pillH: CGFloat = 38
+            let innerPad: CGFloat = 5
+            let btnH: CGFloat = pillH - innerPad * 2 // 28pt, R_inner = 14 = R_outer(19) - 5
+            let btnPadX: CGFloat = 12
+            let maxW = max(140, bounds.width - 32)
+            let undoTextW: CGFloat = toastUndoButton.isHidden ? 0 : ceil(toastUndoLabel.intrinsicContentSize.width)
+            let undoBtnW: CGFloat = toastUndoButton.isHidden ? 0 : (undoTextW + btnPadX * 2)
+            let secTextW: CGFloat = toastSecondaryButton.isHidden ? 0 : ceil(toastSecondaryLabel.intrinsicContentSize.width)
+            let secBtnW: CGFloat = toastSecondaryButton.isHidden ? 0 : (secTextW + btnPadX * 2)
             var trailingW: CGFloat = 0
-            if !toastUndoButton.isHidden { trailingW += 8 + undoW }
-            if !toastSecondaryButton.isHidden { trailingW += 8 + secondaryW }
-            if !toastCloseButton.isHidden { trailingW += 8 + 22 + 6 } else { trailingW += 16 }
+            if !toastUndoButton.isHidden { trailingW += 10 + undoBtnW }
+            if !toastSecondaryButton.isHidden { trailingW += 4 + secBtnW }
+            if !toastCloseButton.isHidden {
+                let closeGap: CGFloat = (!toastUndoButton.isHidden || !toastSecondaryButton.isHidden) ? 4 : 8
+                trailingW += closeGap + btnH + innerPad
+            } else if !toastUndoButton.isHidden || !toastSecondaryButton.isHidden {
+                trailingW += innerPad
+            } else {
+                trailingW += 16
+            }
             let labelW = max(40, min(maxW - 16 - trailingW, ceil(toastLabel.intrinsicContentSize.width)))
             var x: CGFloat = 16
-            toastLabel.frame = CGRect(x: x, y: 0, width: labelW, height: 36)
+            toastLabel.frame = CGRect(x: x, y: 0, width: labelW, height: pillH)
             x += labelW
             if !toastUndoButton.isHidden {
-                x += 8
-                toastUndoButton.frame = CGRect(x: x, y: 0, width: undoW, height: 36)
-                x += undoW
+                x += 10
+                toastUndoButton.frame = CGRect(x: x, y: innerPad, width: undoBtnW, height: btnH)
+                toastUndoLabel.frame = CGRect(x: btnPadX, y: 0, width: undoTextW, height: btnH)
+                x += undoBtnW
             }
             if !toastSecondaryButton.isHidden {
-                x += 8
-                toastSecondaryButton.frame = CGRect(x: x, y: 0, width: secondaryW, height: 36)
-                x += secondaryW
+                x += 4
+                toastSecondaryButton.frame = CGRect(x: x, y: innerPad, width: secBtnW, height: btnH)
+                toastSecondaryLabel.frame = CGRect(x: btnPadX, y: 0, width: secTextW, height: btnH)
+                x += secBtnW
             }
             if !toastCloseButton.isHidden {
-                x += 8
-                toastCloseButton.frame = CGRect(x: x, y: 7, width: 22, height: 22)
-                x += 22 + 6
+                x += (!toastUndoButton.isHidden || !toastSecondaryButton.isHidden) ? 4 : 8
+                toastCloseButton.frame = CGRect(x: x, y: innerPad, width: btnH, height: btnH)
+                x += btnH + innerPad
+            } else if !toastUndoButton.isHidden || !toastSecondaryButton.isHidden {
+                x += innerPad
             } else {
                 x += 16
             }
             let totalW = x
-            toastContainer.frame = CGRect(x: (bounds.width - totalW) / 2, y: composerAreaView.frame.minY - 48, width: totalW, height: 36)
+            toastContainer.frame = CGRect(x: (bounds.width - totalW) / 2, y: composerAreaView.frame.minY - 48, width: totalW, height: pillH)
             toastGlass.frame = toastContainer.bounds
             toastGlass.updateAppearance()
             toastContentHost.frame = toastGlass.bounds
@@ -685,6 +749,10 @@ extension MainPanelView: NSTextFieldDelegate {
         var changed = false
         if undoToastVisible && !undoToastLifetime.isVisible(at: now) {
             undoToastVisible = false
+            changed = true
+        }
+        if completedUndoEntry != nil && !completedUndoToastLifetime.isVisible(at: now) {
+            completedUndoEntry = nil
             changed = true
         }
         if repeatNoticeVisible && !repeatNoticeLifetime.isVisible(at: now) {

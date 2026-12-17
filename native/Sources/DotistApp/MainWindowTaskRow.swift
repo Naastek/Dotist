@@ -932,6 +932,7 @@ final class GroupHeaderCellView: NSTableCellView {
     }
 
     func configure(panel: MainPanelView, group: DotistGroup, region: String, empty: Bool, afterTaskID: String?, topInset: CGFloat, visible: Bool) {
+        let sameGroup = self.group?.id == group.id
         self.panel = panel
         self.group = group
         self.region = region
@@ -963,7 +964,7 @@ final class GroupHeaderCellView: NSTableCellView {
                 let after = self.afterTaskID.flatMap { id in panel.model.tasks.first { $0.id == id } }
                 panel.showGroupHeaderContextMenu(group: group, after: after, event: event, in: view)
             }
-            hv.configure(title: group.name, language: panel.model.language, collapsed: collapsed, hovered: hovered, empty: empty)
+            hv.configure(title: group.name, language: panel.model.language, collapsed: collapsed, hovered: hovered, empty: empty, animateEmptyChange: sameGroup)
             hv.setAccessibilityLabel(panel.model.text(collapsed ? "展开 {name}" : "折叠 {name}").replacingOccurrences(of: "{name}", with: group.name))
             hv.setAccessibilityIdentifier("group-header:\(group.id)")
         }

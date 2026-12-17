@@ -949,6 +949,13 @@ final class DisclosureMotion {
         #endif
     }
 
+    init(initialFraction: CGFloat) {
+        fraction = max(0, min(1, initialFraction))
+        #if DEBUG
+        Self.activeMotions.add(self)
+        #endif
+    }
+
     func setExpanded(_ expanded: Bool, reduceMotion: Bool) {
         let target: CGFloat = expanded ? 1 : 0
         #if DEBUG

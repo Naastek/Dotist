@@ -76,7 +76,8 @@ extension MainPanelView: NSTableViewDataSource, NSTableViewDelegate {
         taskTableView.isRowAccessible = { [weak self] row in
             guard let self, self.presentedEntries.indices.contains(row) else { return false }
             let entry = self.presentedEntries[row]
-            return entry.row == nil || entry.expanded
+            guard let taskRow = entry.row else { return true }
+            return entry.expanded && !self.isArchivingTask(taskRow.task.id)
         }
 
         taskScrollView.documentView = taskTableView
@@ -165,7 +166,9 @@ extension MainPanelView: NSTableViewDataSource, NSTableViewDelegate {
             && Set(oldIDs).count == oldIDs.count
             && Set(newIDs).count == newIDs.count
         let hasActiveCollapseMotion = isFinalizingGroupCollapse
+            || isFinalizingArchiveFold
             || groupCollapseMotions.values.contains { $0.fraction > 0.001 && $0.fraction < 0.999 }
+            || !taskFoldBatches.isEmpty
         let shouldAnimateDrag = drag != nil && canDiffTable
         let sharedIDs = isAllGroupToggle ? Set(oldIDs).intersection(newIDs) : []
         let hasVisibleSharedRow: Bool = {
@@ -187,14 +190,21 @@ extension MainPanelView: NSTableViewDataSource, NSTableViewDelegate {
             && !oldIDs.isEmpty
             && !newIDs.isEmpty
             && hasVisibleSharedRow
+        let draftRowChanging = oldIDs.contains { $0.hasPrefix("draft:") || $0.hasPrefix("group-draft:") }
+            || newIDs.contains { $0.hasPrefix("draft:") || $0.hasPrefix("group-draft:") }
+        let editingRowChanging: Bool = {
+            guard let editingTaskID else { return false }
+            let oldEditing = oldIDs.filter { $0.hasSuffix(":\(editingTaskID)") }
+            let newEditing = newIDs.filter { $0.hasSuffix(":\(editingTaskID)") }
+            return oldEditing != newEditing
+        }()
         let shouldAnimateMutation = sameContext
             && drag == nil
             && !hasActiveCollapseMotion
             && canDiffTable
-            && editingTaskID == nil
-            && draftAfterTaskID == nil
-            && addingToGroup == nil
-            && !oldIDs.isEmpty
+            && !draftRowChanging
+            && !editingRowChanging
+            && (!oldIDs.isEmpty || !newIDs.isEmpty)
 
         if shouldAnimateGroupToggle && contentTransitionView.isTransitioning {
             contentTransitionView.stop(publishOpacity: true)
@@ -296,16 +306,20 @@ extension MainPanelView: NSTableViewDataSource, NSTableViewDelegate {
             case .taskRow(let info):
                 if let cell = existing as? TaskRowCellView {
                     cell.configure(panel: self, row: info)
-                    let fraction: CGFloat
+                    let groupFraction: CGFloat
                     if info.task.category != DotistGroup.inboxID, let motion = groupCollapseMotions[info.task.category] {
-                        fraction = motion.fraction
+                        groupFraction = motion.fraction
                     } else {
-                        fraction = entry.expanded ? 1 : 0
+                        groupFraction = entry.expanded ? 1 : 0
                     }
                     let pos = groupRowPosition(for: rowIdx, groupID: info.task.category)
-                    let metrics = Self.staggeredCollapseMetrics(groupRowIndex: pos.index, groupRowCount: pos.count, fraction: fraction)
-                    cell.applyCollapsePresentation(paintOnly: !entry.expanded, fade: metrics.fade, lift: metrics.lift)
-                    if entry.expanded {
+                    let groupMetrics = Self.staggeredCollapseMetrics(groupRowIndex: pos.index, groupRowCount: pos.count, fraction: groupFraction)
+                    let foldMetrics = taskFoldFraction(for: info.task.id).map(Self.completedRowFoldMetrics(fraction:))
+                    let fade = groupMetrics.fade * (foldMetrics?.fade ?? 1)
+                    let lift = groupMetrics.lift + (foldMetrics?.lift ?? 0)
+                    let paintOnly = !entry.expanded || isArchivingTask(info.task.id)
+                    cell.applyCollapsePresentation(paintOnly: paintOnly, fade: fade, lift: lift)
+                    if !paintOnly {
                         reorderRuntime.registerPickup(cell.contentArea, role: .row(.before(info.task.id, region: info.region)), row: info)
                     }
                 } else {
@@ -543,6 +557,71 @@ extension MainPanelView: NSTableViewDataSource, NSTableViewDelegate {
         }
     }
 
+    /// Smooth row-folding curve for completed tasks/subtasks hiding after the 0.5s grace period
+    /// (and unfolding in reverse on Undo). Fades and lifts cleanly while folding height to zero so
+    /// rows and groups below glide upward continuously with zero flash or text slicing.
+    static func completedRowFoldMetrics(fraction: CGFloat) -> (fade: CGFloat, lift: CGFloat, heightFactor: CGFloat) {
+        let t = max(0, min(1, fraction))
+        if t >= 0.999 { return (1, 0, 1) }
+        if t <= 0.001 { return (0, -6, 0) }
+        let fade = max(0, min(1, (t - 0.35) / 0.65))
+        let lift = (1 - fade) * -6
+        let rawH = max(0, min(1, t / 0.78))
+        let heightFactor = rawH * rawH * (3 - 2 * rawH)
+        return (fade, lift, heightFactor)
+    }
+
+    func applyTaskFoldMotionTick(for batch: TaskRowFoldBatch) {
+        let fraction = batch.motion.fraction
+        let fold = Self.completedRowFoldMetrics(fraction: fraction)
+        var affectedRows = IndexSet()
+
+        for (index, entry) in presentedEntries.enumerated() {
+            guard let row = entry.row, batch.taskIDs.contains(row.task.id) else { continue }
+            affectedRows.insert(index)
+            if let cell = taskTableView.view(atColumn: 0, row: index, makeIfNecessary: false) as? TaskRowCellView {
+                let groupFraction: CGFloat
+                if row.task.category != DotistGroup.inboxID, let gm = groupCollapseMotions[row.task.category] {
+                    groupFraction = gm.fraction
+                } else {
+                    groupFraction = entry.expanded ? 1 : 0
+                }
+                let pos = groupRowPosition(for: index, groupID: row.task.category)
+                let gmMetrics = Self.staggeredCollapseMetrics(groupRowIndex: pos.index, groupRowCount: pos.count, fraction: groupFraction)
+                let paintOnly = !entry.expanded || !batch.expanding
+                cell.applyCollapsePresentation(
+                    paintOnly: paintOnly,
+                    fade: gmMetrics.fade * fold.fade,
+                    lift: gmMetrics.lift + fold.lift
+                )
+            }
+        }
+
+        let settled = batch.expanding ? fraction >= 0.999 : fraction <= 0.001
+        if !affectedRows.isEmpty {
+            taskTableView.noteHeightOfRows(withIndexesChanged: affectedRows)
+            taskScrollView.layoutSubtreeIfNeeded()
+            taskTableView.layoutSubtreeIfNeeded()
+            if settled {
+                refreshCachedFramesFromTable()
+                updateGuardRowFrames()
+            }
+        }
+
+        if settled {
+            taskFoldBatches.removeAll { $0.id == batch.id }
+            if !batch.expanding {
+                isFinalizingArchiveFold = true
+                defer { isFinalizingArchiveFold = false }
+                reloadListEntries()
+            } else {
+                refreshVisibleCellsInPlace(isDrag: false, updateAllHeights: true)
+                refreshCachedFramesFromTable()
+                updateGuardRowFrames()
+            }
+        }
+    }
+
     func computePresentedListEntries() -> [TaskListEntry] {
         let entries = buildListEntries().filter { entry in
             guard let row = entry.row else { return true }
@@ -624,7 +703,8 @@ extension MainPanelView: NSTableViewDataSource, NSTableViewDelegate {
         func addTree(_ task: DotistTask, region: String, result: TaskFilterResult, previous: String?, next: String?) {
             addRow(task, region: region, context: result.contextIDs.contains(task.id), previous: previous, next: next)
             let children = model.visibleChildren(of: task).filter { child in
-                cachedPanelTaskIDs.contains(child.id) && (!child.completed || isRecentlyCompleted(child.id) || isViewingCompletedArchive)
+                cachedPanelTaskIDs.contains(child.id)
+                    && (!child.completed || isRecentlyCompleted(child.id) || isArchivingTask(child.id) || isViewingCompletedArchive || result.contextIDs.contains(child.id))
             }
             for (index, child) in children.enumerated() {
                 addTree(
@@ -690,7 +770,7 @@ extension MainPanelView: NSTableViewDataSource, NSTableViewDelegate {
             if open { addFlat(result, section: key) }
         }
 
-        let graceIDs = Set(recentlyCompletedTaskIDs.keys)
+        let graceIDs = Set(recentlyCompletedTaskIDs.keys).union(archivingTaskIDs)
         let filtering = TaskFiltering(model.tasks)
 
         if state.scope == "all" && customDateRange == nil {
@@ -703,12 +783,13 @@ extension MainPanelView: NSTableViewDataSource, NSTableViewDelegate {
                 let done = pinFiltered(model.filteredTasks(scope: "done", groupID: group.id, tag: state.activeTag), groupID: group.id, completed: true)
                 let merged = filtering.mergingRecentlyCompleted(into: open, from: done, graceIDs: graceIDs)
                 let activeRoots = merged.roots
+                let hasRemainingRoots = activeRoots.contains { !isArchivingTask($0.id) }
                 let visible = group.id != DotistGroup.inboxID
                 // Omit the hidden empty Inbox placeholder header when not dragging so switching between
                 // "All" and the first visible group keeps every group header and task at the exact same Y.
                 let needsHiddenInboxHeader = !visible && (!activeRoots.isEmpty || drag != nil || addingToGroup == group.id)
                 if visible || needsHiddenInboxHeader {
-                    addHeader(group, region: group.id, empty: activeRoots.isEmpty, after: activeRoots.last, inset: first ? 6 : 8, visible: visible)
+                    addHeader(group, region: group.id, empty: !hasRemainingRoots, after: activeRoots.last, inset: first ? 6 : 8, visible: visible)
                     if visible || !activeRoots.isEmpty { first = false }
                 }
                 for (index, task) in activeRoots.enumerated() {
@@ -726,16 +807,20 @@ extension MainPanelView: NSTableViewDataSource, NSTableViewDelegate {
             }
         } else if let values = state.todayAgenda(in: model) {
             var hasSection = false
-            let todayWithGrace = filtering.mergingRecentlyCompleted(into: values.today, from: values.completed, graceIDs: graceIDs)
-            if !values.overdue.matches.isEmpty {
-                addSection("已逾期", result: values.overdue, key: "overdue", gap: 0, actionTitle: model.text("全部顺延今天"))
+            let overdueDone = model.filteredTasks(scope: "overdue", groupID: state.groupID, tag: state.activeTag, completed: true)
+            let overdueWithGrace = filtering.mergingRecentlyCompleted(into: values.overdue, from: overdueDone, graceIDs: graceIDs)
+            let todayDone = model.filteredTasks(scope: "today", groupID: state.groupID, tag: state.activeTag, completed: true)
+            let todayWithGrace = filtering.mergingRecentlyCompleted(into: values.today, from: todayDone, graceIDs: graceIDs)
+            if !overdueWithGrace.matches.isEmpty {
+                let action = values.overdue.matches.isEmpty ? nil : model.text("全部顺延今天")
+                addSection("已逾期", result: overdueWithGrace, key: "overdue", gap: 0, actionTitle: action)
                 hasSection = true
             }
             if !todayWithGrace.matches.isEmpty {
                 if hasSection { entries.append(TaskListEntry(id: "today-gap", kind: .spacer(height: 20))) }
                 addFlat(todayWithGrace, section: "today", date: Date().dotistDay)
                 hasSection = true
-            } else if drag != nil, !values.overdue.matches.isEmpty || (upcomingOpen && !values.upcoming.matches.isEmpty) {
+            } else if drag != nil, !overdueWithGrace.matches.isEmpty || (upcomingOpen && !values.upcoming.matches.isEmpty) {
                 let targetGroupID = state.groupID ?? drag?.visibleBlock.first?.task.category ?? DotistGroup.inboxID
                 if let group = model.groups.first(where: { $0.id == targetGroupID }) ?? model.groups.first {
                     if hasSection { entries.append(TaskListEntry(id: "today-gap", kind: .spacer(height: 20))) }
@@ -758,18 +843,27 @@ extension MainPanelView: NSTableViewDataSource, NSTableViewDelegate {
                     hasSection = true
                 }
             }
-            if upcomingOpen && !values.upcoming.matches.isEmpty {
-                addDisclosure("接下来 {n} 天".replacingOccurrences(of: "{n}", with: "7"), result: values.upcoming, upcoming: true, gap: hasSection ? 20 : 0)
+            if upcomingOpen {
+                let upcomingRange = TaskDateRange(
+                    Calendar.current.date(byAdding: .day, value: 1, to: Date())!.dotistDay,
+                    Calendar.current.date(byAdding: .day, value: 7, to: Date())!.dotistDay
+                )
+                let upcomingDone = model.filteredTasks(scope: "today", groupID: state.groupID, tag: state.activeTag, customRange: upcomingRange, completed: true)
+                let upcomingWithGrace = filtering.mergingRecentlyCompleted(into: values.upcoming, from: upcomingDone, graceIDs: graceIDs)
+                if !upcomingWithGrace.matches.isEmpty {
+                    addDisclosure("接下来 {n} 天".replacingOccurrences(of: "{n}", with: "7"), result: upcomingWithGrace, upcoming: true, gap: hasSection ? 20 : 0)
+                }
             }
         } else {
             let result = dateFilterResult()
             if customDateRange == nil && state.scope == "overdue" {
                 let merged = filtering.mergingRecentlyCompleted(into: result, from: dateFilterResult(completed: true), graceIDs: graceIDs)
-                if !merged.matches.isEmpty { addSection("已逾期", result: merged, key: "overdue", actionTitle: model.text("全部顺延今天")) }
+                if !merged.matches.isEmpty {
+                    let action = result.matches.isEmpty ? nil : model.text("全部顺延今天")
+                    addSection("已逾期", result: merged, key: "overdue", actionTitle: action)
+                }
             } else if customDateRange == nil && state.scope == "undated" {
-                let done = model.filteredTasks(scope: "done", groupID: state.groupID, tag: state.activeTag)
-                let undatedGraceIDs = Set(done.matches.filter { $0.dueDate == nil && graceIDs.contains($0.id) }.map(\.id))
-                let merged = filtering.mergingRecentlyCompleted(into: result, from: done, graceIDs: undatedGraceIDs)
+                let merged = filtering.mergingRecentlyCompleted(into: result, from: dateFilterResult(completed: true), graceIDs: graceIDs)
                 addFlat(merged, section: "undated")
             } else if customDateRange == nil && state.scope == "done" {
                 let archiveSections = filtering.completedArchiveSections(from: result, groupOrder: dropGroupIDs)
@@ -855,23 +949,26 @@ extension MainPanelView: NSTableViewDataSource, NSTableViewDelegate {
     }
 
     var showsEmptyState: Bool {
-        let graceIDs = Set(recentlyCompletedTaskIDs.keys)
+        let graceIDs = Set(recentlyCompletedTaskIDs.keys).union(archivingTaskIDs)
         if customDateRange == nil && state.scope == "all" {
             return !panelTasks.contains { !$0.completed || graceIDs.contains($0.id) }
         }
         if let sections = state.todayAgenda(in: model) {
-            let hasGraceCompleted = !graceIDs.isEmpty && sections.completed.matches.contains { graceIDs.contains($0.id) }
+            let hasOverdueGrace = !graceIDs.isEmpty
+                && model.filteredTasks(scope: "overdue", groupID: state.groupID, tag: state.activeTag, completed: true)
+                    .matches.contains { graceIDs.contains($0.id) }
+            let hasTodayGrace = !graceIDs.isEmpty
+                && model.filteredTasks(scope: "today", groupID: state.groupID, tag: state.activeTag, completed: true)
+                    .matches.contains { graceIDs.contains($0.id) }
             return sections.openCount == 0
-                && !hasGraceCompleted
+                && !hasOverdueGrace
+                && !hasTodayGrace
                 && !(upcomingOpen && !sections.upcoming.matches.isEmpty)
         }
         let result = dateFilterResult()
         if !result.matches.isEmpty { return false }
         if !graceIDs.isEmpty && !isViewingCompletedArchive {
-            if state.scope == "undated" && customDateRange == nil {
-                let done = model.filteredTasks(scope: "done", groupID: state.groupID, tag: state.activeTag)
-                if done.matches.contains(where: { $0.dueDate == nil && graceIDs.contains($0.id) }) { return false }
-            } else if dateFilterResult(completed: true).matches.contains(where: { graceIDs.contains($0.id) }) {
+            if dateFilterResult(completed: true).matches.contains(where: { graceIDs.contains($0.id) }) {
                 return false
             }
         }
@@ -960,7 +1057,7 @@ extension MainPanelView: NSTableViewDataSource, NSTableViewDelegate {
             let paddedRect = CGRect(x: rawRect.minX + leftPad, y: rawRect.minY, width: max(0, rawRect.width - leftPad - TaskRowMetrics.inset), height: rawRect.height)
             let inPanel = convert(paddedRect, from: taskTableView)
             if var row = entry.row {
-                guard entry.expanded else { continue }
+                guard entry.expanded, !isArchivingTask(row.task.id) else { continue }
                 row.frame = inPanel
                 rows.append(row)
                 if let cell = taskTableView.view(atColumn: 0, row: index, makeIfNecessary: false) as? TaskRowCellView {
@@ -1076,11 +1173,18 @@ extension MainPanelView: NSTableViewDataSource, NSTableViewDelegate {
             } else {
                 baseHeight = TaskRowMetrics.height(info.depth, titleHeight: 20)
             }
+            var heightFactor: CGFloat = 1
             let hasHeader = info.task.category != DotistGroup.inboxID
             if hasHeader, let motion = groupCollapseMotions[info.task.category], motion.fraction < 0.999 {
                 let pos = groupRowPosition(for: row, groupID: info.task.category)
                 let metrics = Self.staggeredCollapseMetrics(groupRowIndex: pos.index, groupRowCount: pos.count, fraction: motion.fraction)
-                return max(0.5, baseHeight * metrics.heightFactor)
+                heightFactor *= metrics.heightFactor
+            }
+            if let foldFraction = taskFoldFraction(for: info.task.id) {
+                heightFactor *= Self.completedRowFoldMetrics(fraction: foldFraction).heightFactor
+            }
+            if heightFactor < 0.999 {
+                return max(0.5, baseHeight * heightFactor)
             }
             return baseHeight
         case .groupHeader(_, _, _, _, _, let inset, let visible):
@@ -1112,16 +1216,20 @@ extension MainPanelView: NSTableViewDataSource, NSTableViewDelegate {
                 return c
             }()
             cell.configure(panel: self, row: info)
-            let fraction: CGFloat
+            let groupFraction: CGFloat
             if info.task.category != DotistGroup.inboxID, let motion = groupCollapseMotions[info.task.category] {
-                fraction = motion.fraction
+                groupFraction = motion.fraction
             } else {
-                fraction = entry.expanded ? 1 : 0
+                groupFraction = entry.expanded ? 1 : 0
             }
             let pos = groupRowPosition(for: row, groupID: info.task.category)
-            let metrics = Self.staggeredCollapseMetrics(groupRowIndex: pos.index, groupRowCount: pos.count, fraction: fraction)
-            cell.applyCollapsePresentation(paintOnly: !entry.expanded, fade: metrics.fade, lift: metrics.lift)
-            if entry.expanded {
+            let groupMetrics = Self.staggeredCollapseMetrics(groupRowIndex: pos.index, groupRowCount: pos.count, fraction: groupFraction)
+            let foldMetrics = taskFoldFraction(for: info.task.id).map(Self.completedRowFoldMetrics(fraction:))
+            let fade = groupMetrics.fade * (foldMetrics?.fade ?? 1)
+            let lift = groupMetrics.lift + (foldMetrics?.lift ?? 0)
+            let paintOnly = !entry.expanded || isArchivingTask(info.task.id)
+            cell.applyCollapsePresentation(paintOnly: paintOnly, fade: fade, lift: lift)
+            if !paintOnly {
                 reorderRuntime.registerPickup(cell.contentArea, role: .row(.before(info.task.id, region: info.region)), row: info)
             }
             return cell
