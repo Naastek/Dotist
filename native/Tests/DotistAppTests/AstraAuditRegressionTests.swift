@@ -800,4 +800,92 @@ final class AstraAuditRegressionTests: XCTestCase {
         XCTAssertEqual(firstButton?.frame.minY ?? -1, 3, accuracy: 0.1, "Uniform 3pt concentric inset")
         XCTAssertEqual(firstButton?.frame.height ?? -1, 28, accuracy: 0.1, "Inner pill height 28 -> R=14 == 17-3")
     }
+
+    func testPolishFixesComposerNoNestingCompactRepeatMetadataAndStableViewsLayout() async throws {
+        let (model, store, _) = try makeModel()
+        let cal = Calendar.current
+        let yesterdayISO = cal.date(byAdding: .day, value: -1, to: Date())!.dotistDay
+        let t1 = try store.addTask(title: "Work repeat", category: "work", dueDate: yesterdayISO)
+        _ = try store.setSchedule(t1.id, dueDate: yesterdayISO, reminderAt: nil, repeatRule: TaskRecurrence(frequency: .daily))
+        let t2 = try store.addTask(title: "Life task", category: "life")
+        model.refresh()
+        try await Task.sleep(for: .milliseconds(80))
+
+        let (panel, window) = try makePanel(model)
+        defer { window.close() }
+        panel.reloadAll()
+        panel.layoutSubtreeIfNeeded()
+
+        // 1. Composer buttons inside the composer glass pill must not render a nested glass capsule.
+        XCTAssertEqual(panel.composerGroupButton.feedbackStyle, .none)
+        XCTAssertEqual(panel.composerDueButton.feedbackStyle, .none)
+
+        func allSubviews(_ root: NSView) -> [NSView] {
+            var result: [NSView] = [root]
+            for child in root.subviews {
+                result.append(contentsOf: allSubviews(child))
+            }
+            return result
+        }
+
+        // 2. Repeating task with visible due date shows compact due date paired with repeat icon (no "每天 · 昨天" duplication).
+        let workCell = try XCTUnwrap(
+            allSubviews(panel.taskTableView)
+                .compactMap { $0 as? TaskRowCellView }
+                .first { $0.accessibilityIdentifier() == "task-row:\(t1.id)" }
+        )
+        let dueBtn = try XCTUnwrap(
+            allSubviews(workCell)
+                .compactMap { $0 as? DotistPlainButton }
+                .first { $0.accessibilityIdentifier() == "task-due:\(t1.id)" }
+        )
+        let dueText = try XCTUnwrap(allSubviews(dueBtn).compactMap { $0 as? OpticalTextView }.first)
+        XCTAssertEqual(dueText.title, model.dueLabel(yesterdayISO))
+        XCTAssertFalse(dueText.title.contains("·"))
+
+        // 3. Switching group clears previous row keyboard focus so idle rows never display hover action buttons.
+        panel.focusTaskRow(t1.id)
+        panel.state.groupID = "life"
+        try await Task.sleep(for: .milliseconds(100))
+        panel.layoutSubtreeIfNeeded()
+        XCTAssertFalse(window.firstResponder is TaskRowCellView, "Switching group must clear prior row focus")
+        _ = t2
+
+        // 4. ToolbarIconButton clears stuck hover state when marked non-interactable.
+        let toolBtn = ToolbarIconButton(item: .pin, symbol: "pin", label: "Pin")
+        toolBtn.setInteractionStateForTesting(hovered: true, pressed: false)
+        XCTAssertEqual(toolBtn.currentInteractionState, .hover)
+        toolBtn.isInteractable = false
+        XCTAssertEqual(toolBtn.currentInteractionState, .rest)
+
+        // 5. ViewsWindow documentView height stays identical across repeated layout passes (no 52pt jump).
+        let views = ViewsWindowView(model: model)
+        views.frame = CGRect(x: 0, y: 0, width: 980, height: 680)
+        views.selectViewMode("board")
+        views.layoutSubtreeIfNeeded()
+        let scroll = try XCTUnwrap(views.subviews.compactMap { $0 as? NSScrollView }.first)
+        let initialDocHeight = try XCTUnwrap(scroll.documentView).frame.height
+        views.needsLayout = true
+        views.layoutSubtreeIfNeeded()
+        XCTAssertEqual(try XCTUnwrap(scroll.documentView).frame.height, initialDocHeight, accuracy: 0.5)
+
+        // 6. Filter strip, composer glass, and toolbar hover tint track the active panel theme color.
+        panel.state.groupID = "life"
+        panel.reloadAll()
+        let lifeColor = model.themeColor(forGroup: "life")
+        XCTAssertEqual(panel.filterStripGlass.groupColor, lifeColor)
+        XCTAssertEqual(panel.composerFocusGlass.groupColor, lifeColor)
+        let pinBtn = try XCTUnwrap(panel.toolbarItemViews[.pin] as? ToolbarIconButton)
+        XCTAssertEqual(pinBtn.glassTintColor, lifeColor)
+
+        // 7. Due dates 2-6 days ahead format as actual calendar dates (no weekday abbreviations).
+        let threeDaysOut = cal.date(byAdding: .day, value: 3, to: Date())!.dotistDay
+        let dueThree = model.dueLabel(threeDaysOut)
+        XCTAssertFalse(dueThree.hasPrefix("周"), "Due date must display calendar date rather than weekday: \(dueThree)")
+        XCTAssertTrue(dueThree.contains(where: \.isNumber), "Due date should include numeric day: \(dueThree)")
+
+        // 8. Toolbar hover reveal uses deliberate dwell delays (body slower than header).
+        XCTAssertGreaterThan(MainPanelView.headerToolbarHoverDelay, 0.15)
+        XCTAssertGreaterThan(MainPanelView.bodyToolbarHoverDelay, MainPanelView.headerToolbarHoverDelay)
+    }
 }

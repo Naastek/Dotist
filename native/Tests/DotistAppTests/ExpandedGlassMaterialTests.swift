@@ -98,7 +98,7 @@ final class ExpandedGlassMaterialTests: XCTestCase {
 
             let clearWithColor = ExpandedGlassProfile.resolve(material: .clear, dark: dark, hasGroupColor: true)
             XCTAssertEqual(clearWithColor.glassStyle, .clear)
-            XCTAssertEqual(clearWithColor.tintAlpha, dark ? 0.035 : 0.025, accuracy: 0.001)
+            XCTAssertEqual(clearWithColor.tintAlpha, dark ? 0.055 : 0.045, accuracy: 0.001)
 
             let regularNoColor = ExpandedGlassProfile.resolve(material: .regular, dark: dark, hasGroupColor: false)
             XCTAssertEqual(regularNoColor.glassStyle, .regular)

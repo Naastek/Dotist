@@ -4,7 +4,7 @@ import XCTest
 
 final class ResourceLoadingTests: XCTestCase {
     func testLocalizationResourcesAreAvailableAndDecodable() throws {
-        for name in ["locales", "native-locales"] {
+        for name in ["locales"] {
             let url = try XCTUnwrap(AppResources.url(forResource: name, withExtension: "json"))
             let dictionary = try JSONDecoder().decode([String: [String: String]].self, from: Data(contentsOf: url))
             XCTAssertFalse(dictionary.isEmpty, name)

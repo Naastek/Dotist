@@ -56,7 +56,7 @@ final class PanelShadowTests: XCTestCase {
         // global shortcuts. Check only its task-panel construction assignments.
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
             .deletingLastPathComponent().deletingLastPathComponent()
-        for file in ["DotistApp.swift", "TaskPanel.swift"] {
+        for file in ["App/DotistApp.swift", "App/TaskPanel.swift"] {
             let source = try String(contentsOf: root.appendingPathComponent("Sources/DotistApp/" + file), encoding: .utf8)
             let creation = try XCTUnwrap(source.range(of: "panel = DotistPanel("))
             let motion = try XCTUnwrap(source.range(of: "motion = PanelMotion(", range: creation.upperBound..<source.endIndex))

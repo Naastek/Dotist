@@ -499,7 +499,7 @@ final class BubbleReminderTests: XCTestCase {
         XCTAssertEqual(overdueDueBtn.feedbackLayer.frame.width, overdueDueBtn.bounds.width + 14, accuracy: 0.5)
         XCTAssertEqual(overdueDueBtn.feedbackLayer.frame.height, overdueDueBtn.bounds.height + 4, accuracy: 0.5)
         let overdueGlyph1 = try XCTUnwrap(allSubviews(in: overdueDueBtn).first { $0.accessibilityIdentifier() == "task-overdue-glyph" })
-        XCTAssertFalse(overdueGlyph1.isHidden, "Overdue due date must show overdue glyph")
+        XCTAssertTrue(overdueGlyph1.isHidden, "Overdue due date communicates overdue via danger text color without a redundant badge")
         XCTAssertTrue(overdueDueBtn.toolTip?.hasPrefix(model.text("已逾期")) == true)
         let overdueMeta = try XCTUnwrap(overdueDueBtn.superview)
         XCTAssertEqual(overdueCell.convert(overdueMeta.bounds, from: overdueMeta).maxX, 348, accuracy: 0.5)

@@ -40,7 +40,7 @@ final class LocalizationPunctuationTests: XCTestCase {
     }
 
     func testChineseKeysUseFullwidthPunctuation() throws {
-        let locales = try dictionary("native-locales")
+        let locales = try dictionary("locales")
         let chinese = Set(locales.values.flatMap { $0.keys })
         for value in chinese {
             XCTAssertFalse(try hasHalfwidthProsePunctuation(value), value)
@@ -51,7 +51,7 @@ final class LocalizationPunctuationTests: XCTestCase {
     }
 
     func testEnglishAndFrenchUseTheirOwnPunctuation() throws {
-        let locales = try dictionary("native-locales")
+        let locales = try dictionary("locales")
         XCTAssertEqual(Set(locales.keys), ["en", "fr"])
         for value in try XCTUnwrap(locales["en"]).values {
             XCTAssertFalse(try matches("[，。：；！？（）]", in: value), value)
@@ -73,14 +73,11 @@ final class LocalizationPunctuationTests: XCTestCase {
     }
 
     func testNativeLanguagesHaveIdenticalKeysAndLiteralTranslationsRemainCovered() throws {
-        let locales = try dictionary("native-locales")
+        let locales = try dictionary("locales")
         let englishKeys = Set(try XCTUnwrap(locales["en"]).keys)
         XCTAssertEqual(Set(locales.keys), ["en", "fr"])
         XCTAssertEqual(Set(try XCTUnwrap(locales["fr"]).keys), englishKeys, "fr")
-        let baseLocales = try dictionary("locales")
-        XCTAssertEqual(Set(baseLocales.keys), ["en", "fr"])
-        let inheritedEnglishKeys = Set(try XCTUnwrap(baseLocales["en"]).keys)
-        let translated = englishKeys.union(inheritedEnglishKeys)
+        let translated = englishKeys
         let literal = try NSRegularExpression(pattern: #"model\.text\(\s*"((?:\\.|[^"\\])*)""#)
         var missing = Set<String>()
         for source in try swiftSources() {

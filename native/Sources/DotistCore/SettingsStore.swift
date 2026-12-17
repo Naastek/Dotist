@@ -90,7 +90,6 @@ final class SettingsStore: @unchecked Sendable {
         if let value = patch.hoverPreviewTaskId { next.hoverPreviewTaskId = value.isEmpty ? nil : value }
         if let value = patch.todayFocusDate { next.todayFocusDate = value.isEmpty ? nil : value }
         if let value = patch.todayFocusTaskIds { next.todayFocusTaskIds = value }
-        if let value = patch.morningCarryoverHandledDate { next.morningCarryoverHandledDate = value.isEmpty ? nil : value }
         if let value = patch.idleFade { next.idleFade = value }
         if let value = patch.locked { next.locked = value }
         if let value = patch.windowWidth { next.windowWidth = value }
@@ -142,29 +141,16 @@ final class SettingsStore: @unchecked Sendable {
         }
     }
 
-    private static func shortcutBindings(_ settings: DotistSettings) -> [(key: String, field: String, value: String)] {
-        [("toggle", "toggle_shortcut", settings.toggleShortcut), ("quickAdd", "quick_add_shortcut", settings.quickAddShortcut),
-         ("settings", "settings_shortcut", settings.settingsShortcut), ("views", "views_shortcut", settings.viewsShortcut),
-         ("search", "search_shortcut", settings.searchShortcut)]
-    }
-
     private static func withoutConflictingDefaults(_ settings: DotistSettings, stored: [String: Any]) -> DotistSettings {
         var next = settings
-        let active = shortcutBindings(settings).filter { settings.shortcutScopes[$0.key] != "off" }
+        let active = DotistShortcutAction.allCases.filter { settings.shortcutScopes[$0.scopeKey] != "off" }
         // Explicit values win. Omitted defaults then reserve keys in action order.
         // Clear only an injected value, preserving even an explicit scope. This
         // migration is in memory; initialization never writes the settings file.
-        var used = Set(active.filter { stored[$0.field] != nil }.compactMap { DotistShortcutIdentity($0.value) })
-        for binding in active where stored[binding.field] == nil {
-            guard let identity = DotistShortcutIdentity(binding.value), !used.insert(identity).inserted else { continue }
-            switch binding.key {
-            case "toggle": next.toggleShortcut = ""
-            case "quickAdd": next.quickAddShortcut = ""
-            case "settings": next.settingsShortcut = ""
-            case "views": next.viewsShortcut = ""
-            case "search": next.searchShortcut = ""
-            default: break
-            }
+        var used = Set(active.filter { stored[$0.settingsField] != nil }.compactMap { DotistShortcutIdentity($0.binding(in: settings)) })
+        for action in active where stored[action.settingsField] == nil {
+            guard let identity = DotistShortcutIdentity(action.binding(in: settings)), !used.insert(identity).inserted else { continue }
+            action.clearBinding(in: &next)
         }
         return next
     }
@@ -197,7 +183,9 @@ final class SettingsStore: @unchecked Sendable {
             let scope = settings.shortcutScopes[key] ?? fallback
             next.shortcutScopes[key] = ["global", "app", "off"].contains(scope) ? scope : fallback
         }
-        let shortcuts = shortcutBindings(next).filter { next.shortcutScopes[$0.key] != "off" }.map(\.value)
+        let shortcuts = DotistShortcutAction.allCases
+            .filter { next.shortcutScopes[$0.scopeKey] != "off" }
+            .map { $0.binding(in: next) }
         if validateShortcuts, DotistShortcutIdentity.hasDuplicates(in: shortcuts) {
             throw TaskStoreError("不同的动作不能使用同一个快捷键")
         }

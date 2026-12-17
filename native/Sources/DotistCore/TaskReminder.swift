@@ -37,15 +37,18 @@ public struct TaskReminder: Equatable, Hashable, Sendable {
         return DateComponents(year: civil.year, month: civil.month, day: civil.day, hour: hour, minute: minute)
     }
 
-    public func fireDate(in calendar: Calendar = .current) -> Date? {
+    private static func gregorianCalendar(timeZone: TimeZone) -> Calendar {
         var civil = Calendar(identifier: .gregorian)
-        civil.timeZone = calendar.timeZone
-        return civil.date(from: dateComponents())
+        civil.timeZone = timeZone
+        return civil
+    }
+
+    public func fireDate(in calendar: Calendar = .current) -> Date? {
+        Self.gregorianCalendar(timeZone: calendar.timeZone).date(from: dateComponents())
     }
 
     public static func snoozed(minutes: Int, from now: Date = Date(), calendar: Calendar = .current) -> TaskReminder {
-        var civil = Calendar(identifier: .gregorian)
-        civil.timeZone = calendar.timeZone
+        let civil = gregorianCalendar(timeZone: calendar.timeZone)
         let target = civil.date(byAdding: .minute, value: minutes, to: now)
             ?? now.addingTimeInterval(TimeInterval(minutes * 60))
         let components = civil.dateComponents([.year, .month, .day, .hour, .minute], from: target)
@@ -62,7 +65,7 @@ public struct TaskReminder: Equatable, Hashable, Sendable {
         parseTimeHHMM(value) != nil
     }
 
-    private static func parseTimeHHMM(_ value: String) -> (Int, Int)? {
+    public static func parseTimeHHMM(_ value: String) -> (Int, Int)? {
         let bytes = Array(value.utf8)
         guard bytes.count == 5, bytes[2] == 58 else { return nil } // ':'
         guard let hour = CivilDate.parseDigits(bytes[0..<2]),

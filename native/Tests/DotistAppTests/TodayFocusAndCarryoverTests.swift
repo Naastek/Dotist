@@ -47,25 +47,21 @@ final class TodayFocusAndCarryoverTests: XCTestCase {
         XCTAssertEqual(model.toggleTodayFocus(t2, now: day1, calendar: cal), .removed)
         XCTAssertEqual(model.todayFocusTasks(now: day1, calendar: cal).map(\.id), [t1.id, t3.id])
 
-        // Midnight rollover clears active today focus and surfaces unfinished yesterday priorities first in morning carryover.
+        // Midnight rollover clears active today focus and flags unfinished yesterday priorities via yesterdayFocusTaskIDs.
         XCTAssertTrue(model.todayFocusTasks(now: day2, calendar: cal).isEmpty)
-        let carryover = model.morningCarryoverItems(now: day2, calendar: cal)
-        XCTAssertEqual(carryover.map(\.id), [t1.id, t3.id, overdue.id])
-        XCTAssertEqual(carryover.map(\.fromYesterdayFocus), [true, true, false])
+        XCTAssertEqual(model.yesterdayFocusTaskIDs(now: day2, calendar: cal), Set([t1.id, t3.id]))
+        XCTAssertTrue(model.isYesterdayFocusTask(t1.id, now: day2, calendar: cal))
+        XCTAssertFalse(model.isYesterdayFocusTask(overdue.id, now: day2, calendar: cal))
 
-        // Adding one yesterday priority into today's focus preserves the remaining yesterday priorities in carryover.
+        // Adding one yesterday priority into today's focus retains remaining yesterday priorities for badge display.
         XCTAssertEqual(model.addToTodayFocus(t1, now: day2, calendar: cal), .added)
         XCTAssertEqual(model.todayFocusTasks(now: day2, calendar: cal).map(\.id), [t1.id])
-        let remainingCarryover = model.morningCarryoverItems(now: day2, calendar: cal)
-        XCTAssertEqual(remainingCarryover.map(\.id), [t3.id, overdue.id])
-        XCTAssertEqual(remainingCarryover.map(\.fromYesterdayFocus), [true, false])
+        XCTAssertEqual(model.yesterdayFocusTaskIDs(now: day2, calendar: cal), Set([t3.id]))
 
-        // Dismissing carryover suppresses it for the rest of day2, then allows fresh triage on day3.
-        model.dismissMorningCarryover(now: day2, calendar: cal)
-        XCTAssertTrue(model.morningCarryoverItems(now: day2, calendar: cal).isEmpty)
-        let (day3, _) = utcDate(2026, 12, 18)
-        let day3Carryover = model.morningCarryoverItems(now: day3, calendar: cal)
-        XCTAssertEqual(day3Carryover.map(\.id), [t1.id, overdue.id])
+        // Deferring a yesterday priority to today clears its yesterday badge.
+        model.deferTaskToToday(t3, now: day2, calendar: cal)
+        try await waitUntil(timeout: 3) { !model.isYesterdayFocusTask(t3.id, now: day2, calendar: cal) }
+        XCTAssertTrue(model.yesterdayFocusTaskIDs(now: day2, calendar: cal).isEmpty)
     }
 
     func testCompletingTaskAutomaticallyRemovesItFromTodayFocus() async throws {

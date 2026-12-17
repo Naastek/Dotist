@@ -92,6 +92,16 @@ struct CivilDate: Equatable, Comparable, Hashable, Sendable {
 public struct TaskRecurrence: Codable, Equatable, Hashable, Sendable {
     public enum Frequency: String, Codable, CaseIterable, Sendable {
         case daily, weekdays, weekly, monthly, yearly
+
+        public var presetLabelKey: String {
+            switch self {
+            case .daily: return "每天"
+            case .weekdays: return "每个工作日"
+            case .weekly: return "每周"
+            case .monthly: return "每月"
+            case .yearly: return "每年"
+            }
+        }
     }
 
     public enum Anchor: String, Codable, CaseIterable, Sendable {

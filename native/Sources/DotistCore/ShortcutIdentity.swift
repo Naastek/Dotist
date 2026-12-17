@@ -1,5 +1,54 @@
 import Carbon
 
+/// Typed shortcut action identifiers shared across global hotkeys, local monitors, and settings persistence.
+public enum DotistShortcutAction: UInt32, CaseIterable, Hashable, Sendable {
+    case toggle = 1
+    case quickAdd = 2
+    case settings = 3
+    case views = 4
+    case search = 5
+
+    public var scopeKey: String {
+        switch self {
+        case .toggle: return "toggle"
+        case .quickAdd: return "quickAdd"
+        case .settings: return "settings"
+        case .views: return "views"
+        case .search: return "search"
+        }
+    }
+
+    public var settingsField: String {
+        switch self {
+        case .toggle: return "toggle_shortcut"
+        case .quickAdd: return "quick_add_shortcut"
+        case .settings: return "settings_shortcut"
+        case .views: return "views_shortcut"
+        case .search: return "search_shortcut"
+        }
+    }
+
+    public func binding(in settings: DotistSettings) -> String {
+        switch self {
+        case .toggle: return settings.toggleShortcut
+        case .quickAdd: return settings.quickAddShortcut
+        case .settings: return settings.settingsShortcut
+        case .views: return settings.viewsShortcut
+        case .search: return settings.searchShortcut
+        }
+    }
+
+    public func clearBinding(in settings: inout DotistSettings) {
+        switch self {
+        case .toggle: settings.toggleShortcut = ""
+        case .quickAdd: settings.quickAddShortcut = ""
+        case .settings: settings.settingsShortcut = ""
+        case .views: settings.viewsShortcut = ""
+        case .search: settings.searchShortcut = ""
+        }
+    }
+}
+
 /// The macOS virtual key and modifier identity shared by persistence and routing.
 /// CommandOrControl means Command on macOS; Control remains a separate modifier.
 public struct DotistShortcutIdentity: Hashable, Sendable {

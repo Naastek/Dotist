@@ -1,5 +1,23 @@
 import Foundation
 
+/// Canonical localization keys for built-in filter scopes.
+public enum TaskFilterScope {
+    public static func labelKey(_ scope: String) -> String {
+        switch scope {
+        case "all": return "全部"
+        case "today": return "今天"
+        case "tomorrow": return "明天"
+        case "week": return "本周"
+        case "nextweek": return "下周"
+        case "next7": return "未来 7 天"
+        case "overdue": return "已逾期"
+        case "undated": return "无日期"
+        case "done": return "已完成"
+        default: return scope
+        }
+    }
+}
+
 /// Inclusive Gregorian civil dates, in the same YYYY-MM-DD format as dueDate.
 public struct TaskDateRange: Hashable, Sendable {
     public let start: String
@@ -284,19 +302,7 @@ public struct CompletedArchiveSection: Sendable {
     }
 }
 
-public struct MorningCarryoverItem: Identifiable, Equatable, Sendable {
-    public var id: String { task.id }
-    public let task: DotistTask
-    public let fromYesterdayFocus: Bool
-
-    public init(task: DotistTask, fromYesterdayFocus: Bool) {
-        self.task = task
-        self.fromYesterdayFocus = fromYesterdayFocus
-    }
-}
-
-/// Deterministic rules for today's top priorities (max 3, no empty slots, midnight rollover)
-/// and gentle morning carryover triage for unfinished yesterday priorities & overdue tasks.
+/// Deterministic rules for today's top priorities (max 3, no empty slots, midnight rollover).
 public enum TodayFocusPolicy {
     public static let maxCount = 3
 
@@ -336,12 +342,7 @@ public enum TodayFocusPolicy {
     ) -> [DotistTask] {
         let ids = activeFocusIDs(in: tasks, settings: settings, now: now, calendar: calendar)
         guard !ids.isEmpty else { return [] }
-        let scoped: [DotistTask]
-        if let tag {
-            scoped = TaskTags.filter(tasks, tag: tag)
-        } else {
-            scoped = tasks
-        }
+        let scoped = tag.map { TaskTags.filter(tasks, tag: $0) } ?? tasks
         let allowedByID = Dictionary(
             uniqueKeysWithValues: scoped
                 .filter { !$0.completed && $0.deletedAt == nil && (groupID == nil || $0.category == groupID) }
@@ -361,57 +362,5 @@ public enum TodayFocusPolicy {
         let openIDs = Set(tasks.filter { !$0.completed && $0.deletedAt == nil }.map(\.id))
         var seen: Set<String> = []
         return settings.todayFocusTaskIds.filter { openIDs.contains($0) && seen.insert($0).inserted }
-    }
-
-    public static func morningCarryoverItems(
-        in tasks: [DotistTask],
-        settings: DotistSettings,
-        retainedYesterdayFocusIDs: [String]? = nil,
-        groupID: String? = nil,
-        tag: String? = nil,
-        now: Date = Date(),
-        calendar: Calendar = .current
-    ) -> [MorningCarryoverItem] {
-        let today = todayDateKey(now: now, calendar: calendar)
-        guard settings.morningCarryoverHandledDate != today else { return [] }
-
-        let activeFocusSet = Set(activeFocusIDs(in: tasks, settings: settings, now: now, calendar: calendar))
-        let scoped = tag.map { TaskTags.filter(tasks, tag: $0) } ?? tasks
-        let eligible = scoped.filter {
-            !$0.completed && $0.deletedAt == nil && (groupID == nil || $0.category == groupID)
-        }
-        let eligibleByID = Dictionary(uniqueKeysWithValues: eligible.map { ($0.id, $0) })
-
-        let yesterdayIDs = retainedYesterdayFocusIDs
-            ?? yesterdayFocusTaskIDs(in: tasks, settings: settings, now: now, calendar: calendar)
-
-        var seen: Set<String> = []
-        var items: [MorningCarryoverItem] = []
-
-        for id in yesterdayIDs where !activeFocusSet.contains(id) {
-            guard let task = eligibleByID[id] else { continue }
-            // Once rescheduled to today or later, it has already been triaged out of carryover.
-            if let due = task.dueDate, due >= today { continue }
-            if seen.insert(id).inserted {
-                items.append(MorningCarryoverItem(task: task, fromYesterdayFocus: true))
-            }
-        }
-
-        let overdue = eligible
-            .filter { task in
-                guard !activeFocusSet.contains(task.id), !seen.contains(task.id) else { return false }
-                return task.dueDate.map { $0 < today } == true
-            }
-            .sorted { a, b in
-                let ad = a.dueDate ?? ""
-                let bd = b.dueDate ?? ""
-                if ad != bd { return ad < bd }
-                return a.position == b.position ? a.id < b.id : a.position < b.position
-            }
-
-        for task in overdue where seen.insert(task.id).inserted {
-            items.append(MorningCarryoverItem(task: task, fromYesterdayFocus: false))
-        }
-        return items
     }
 }

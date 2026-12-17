@@ -4,6 +4,16 @@ import GRDB
 public enum TaskTags {
     private static let pattern = try! NSRegularExpression(pattern: #"(^|\s)#([^\s#]+)"#)
 
+    /// Canonicalizes user-entered tag text (trims whitespace, strips leading `#`, removes internal spaces, caps at 24 chars).
+    public static func normalize(_ raw: String) -> String {
+        String(
+            raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                .drop(while: { $0 == "#" })
+                .filter { !$0.isWhitespace }
+                .prefix(24)
+        )
+    }
+
     public static func orderedCounts(_ counts: [DotistTagCount], order: [String]) -> [DotistTagCount] {
         var ranks: [String: Int] = [:]
         for (index, tag) in order.enumerated() where ranks[tag] == nil { ranks[tag] = index }
@@ -61,7 +71,7 @@ extension TaskStore {
     }
 
     public func retag(_ tag: String, replacement: String?) throws {
-        let replacement = replacement.map { String($0.trimmingCharacters(in: .whitespacesAndNewlines).drop(while: { $0 == "#" }).filter { !$0.isWhitespace }.prefix(24)) }
+        let replacement = replacement.map(TaskTags.normalize)
         if replacement == "" || replacement == tag { return }
         let regex = try NSRegularExpression(pattern: #"(^|\s)#"# + NSRegularExpression.escapedPattern(for: tag) + #"(?=\s|$)"#)
         try write { db in

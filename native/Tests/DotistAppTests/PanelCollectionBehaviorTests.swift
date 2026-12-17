@@ -38,7 +38,7 @@ final class PanelCollectionBehaviorTests: XCTestCase {
         // windows. Check its actual assignment without those desktop side effects.
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
             .deletingLastPathComponent().deletingLastPathComponent()
-        let source = try String(contentsOf: root.appendingPathComponent("Sources/DotistApp/DotistApp.swift"), encoding: .utf8)
+        let source = try String(contentsOf: root.appendingPathComponent("Sources/DotistApp/App/DotistApp.swift"), encoding: .utf8)
         let assignment = try XCTUnwrap(source.split(separator: "\n").first { $0.contains("panel.collectionBehavior =") })
         for option in [".stationary", ".canJoinAllSpaces", ".fullScreenAuxiliary", ".fullScreenDisallowsTiling"] {
             XCTAssertTrue(assignment.contains(option), "Main panel must retain \(option)")

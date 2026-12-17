@@ -35,7 +35,7 @@ if [[ "$mode" == "local" ]]; then
   python3 native/scripts/package.py validate-version "$build_version"
 fi
 
-for resource in locales.json native-locales.json; do
+for resource in locales.json; do
   if [[ ! -f "native/Sources/DotistApp/Resources/$resource" ]]; then
     printf 'Missing required localization resource: %s\n' "$resource" >&2
     exit 1
@@ -112,7 +112,7 @@ clone_file THIRD_PARTY_NOTICES.md "$app/Contents/Resources/Licenses/THIRD_PARTY_
 clone_file third_party/Tic-LICENSE.txt "$app/Contents/Resources/Licenses/Tic-LICENSE.txt"
 clone_file "$product/DotistNative" "$app/Contents/MacOS/dotist"
 chmod +x "$app/Contents/MacOS/dotist"
-for f in native/Sources/DotistApp/Resources/locales.json native/Sources/DotistApp/Resources/native-locales.json native/Sources/DotistApp/Resources/settings-*.svg; do
+for f in native/Sources/DotistApp/Resources/locales.json native/Sources/DotistApp/Resources/settings-*.svg; do
   clone_file "$f" "$app/Contents/Resources/$(basename "$f")"
 done
 clone_file native/Assets/menubar.png "$app/Contents/Resources/menubar.png"

@@ -428,4 +428,32 @@ final class LiquidGlassOpticsTests: XCTestCase {
             }
         }
     }
+
+    func testHDRAndSDRBrightnessAdaptationAcrossTintsAndInteriorGlow() throws {
+        func luminance(_ color: NSColor) throws -> CGFloat {
+            let c = try XCTUnwrap(color.usingColorSpace(.displayP3) ?? color.usingColorSpace(.sRGB))
+            return 0.22897 * c.redComponent + 0.69174 * c.greenComponent + 0.07929 * c.blueComponent
+        }
+
+        for color in DotistGroupColor.allCases where color != .none {
+            // Light mode: SDR chroma alpha > HDR airy alpha, while both remain bright and sunlit.
+            let lightHDR = DotistTheme.tint(color, .light, profile: .standardHDR, largeSurface: true)
+            let lightSDR = DotistTheme.tint(color, .light, profile: .standardSDR, largeSurface: true)
+            XCTAssertGreaterThan(lightSDR.alphaComponent, lightHDR.alphaComponent)
+            XCTAssertGreaterThan(try luminance(lightSDR), try luminance(lightHDR), "Light SDR tint adds brightness lift to resist dullness")
+
+            // Interior glow brightens above raw swatch so Light glass never dims from overlaying pigment.
+            let rawSwatch = DotistTheme.swatch(color, scheme: .light)
+            let glowHDR = DotistTheme.interiorGlow(color, .light, profile: .standardHDR)
+            let glowSDR = DotistTheme.interiorGlow(color, .light, profile: .standardSDR)
+            XCTAssertGreaterThan(try luminance(glowHDR), try luminance(rawSwatch))
+            XCTAssertGreaterThan(try luminance(glowSDR), try luminance(glowHDR))
+
+            // Dark mode: SDR IPS gets firmer chroma + brightness lift over HDR Mini-LED.
+            let darkHDR = DotistTheme.tint(color, .dark, profile: .standardHDR, largeSurface: true)
+            let darkSDR = DotistTheme.tint(color, .dark, profile: .standardSDR, largeSurface: true)
+            XCTAssertGreaterThan(darkSDR.alphaComponent, darkHDR.alphaComponent)
+            XCTAssertGreaterThan(try luminance(darkSDR), try luminance(darkHDR))
+        }
+    }
 }

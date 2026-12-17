@@ -57,75 +57,80 @@ public struct TaskMutationPatch: Equatable, Sendable {
     /// Combines two sequential patches (`self` followed by `next`) into one
     /// atomic patch while cancelling identities whose net change is a no-op.
     public func merged(with next: TaskMutationPatch) -> TaskMutationPatch {
-        let firstBeforeTasks = Dictionary(uniqueKeysWithValues: before.tasks.map { ($0.id, $0) })
-        let firstAfterTasks = Dictionary(uniqueKeysWithValues: after.tasks.map { ($0.id, $0) })
-        let nextBeforeTasks = Dictionary(uniqueKeysWithValues: next.before.tasks.map { ($0.id, $0) })
-        let nextAfterTasks = Dictionary(uniqueKeysWithValues: next.after.tasks.map { ($0.id, $0) })
+        let tasks = Self.mergeEntities(
+            firstBefore: before.tasks,
+            firstAfter: after.tasks,
+            firstBeforeMissing: before.missingTaskIDs,
+            firstAfterMissing: after.missingTaskIDs,
+            nextBefore: next.before.tasks,
+            nextAfter: next.after.tasks,
+            nextBeforeMissing: next.before.missingTaskIDs,
+            nextAfterMissing: next.after.missingTaskIDs,
+            id: \.id,
+            unchanged: { $0.hasSameHistoryContent(as: $1) }
+        )
+        let groups = Self.mergeEntities(
+            firstBefore: before.groups,
+            firstAfter: after.groups,
+            firstBeforeMissing: before.missingGroupIDs,
+            firstAfterMissing: after.missingGroupIDs,
+            nextBefore: next.before.groups,
+            nextAfter: next.after.groups,
+            nextBeforeMissing: next.before.missingGroupIDs,
+            nextAfterMissing: next.after.missingGroupIDs,
+            id: \.group.id,
+            unchanged: { $0.group == $1.group && $0.deletedAt == $1.deletedAt }
+        )
+        return TaskMutationPatch(
+            before: TaskRestorePoint(
+                tasks: tasks.before,
+                missingTaskIDs: tasks.beforeMissing,
+                groups: groups.before,
+                missingGroupIDs: groups.beforeMissing
+            ),
+            after: TaskRestorePoint(
+                tasks: tasks.after,
+                missingTaskIDs: tasks.afterMissing,
+                groups: groups.after,
+                missingGroupIDs: groups.afterMissing
+            )
+        )
+    }
 
-        let firstTouchedTaskIDs = Set(firstBeforeTasks.keys)
-            .union(firstAfterTasks.keys)
-            .union(before.missingTaskIDs)
-            .union(after.missingTaskIDs)
-        let nextTouchedTaskIDs = Set(nextBeforeTasks.keys)
-            .union(nextAfterTasks.keys)
-            .union(next.before.missingTaskIDs)
-            .union(next.after.missingTaskIDs)
+    private static func mergeEntities<Entity>(
+        firstBefore: [Entity],
+        firstAfter: [Entity],
+        firstBeforeMissing: Set<String>,
+        firstAfterMissing: Set<String>,
+        nextBefore: [Entity],
+        nextAfter: [Entity],
+        nextBeforeMissing: Set<String>,
+        nextAfterMissing: Set<String>,
+        id: (Entity) -> String,
+        unchanged: (Entity, Entity) -> Bool
+    ) -> (before: [Entity], after: [Entity], beforeMissing: Set<String>, afterMissing: Set<String>) {
+        let firstBeforeMap = Dictionary(uniqueKeysWithValues: firstBefore.map { (id($0), $0) })
+        let firstAfterMap = Dictionary(uniqueKeysWithValues: firstAfter.map { (id($0), $0) })
+        let nextBeforeMap = Dictionary(uniqueKeysWithValues: nextBefore.map { (id($0), $0) })
+        let nextAfterMap = Dictionary(uniqueKeysWithValues: nextAfter.map { (id($0), $0) })
 
-        var mergedBeforeTasks: [DotistTask] = []
-        var mergedAfterTasks: [DotistTask] = []
+        let firstTouched = Set(firstBeforeMap.keys).union(firstAfterMap.keys).union(firstBeforeMissing).union(firstAfterMissing)
+        let nextTouched = Set(nextBeforeMap.keys).union(nextAfterMap.keys).union(nextBeforeMissing).union(nextAfterMissing)
+
+        var mergedBefore: [Entity] = []
+        var mergedAfter: [Entity] = []
         var mergedBeforeMissing: Set<String> = []
         var mergedAfterMissing: Set<String> = []
 
-        for id in firstTouchedTaskIDs.union(nextTouchedTaskIDs).sorted() {
-            let startTask = firstTouchedTaskIDs.contains(id) ? firstBeforeTasks[id] : nextBeforeTasks[id]
-            let endTask = nextTouchedTaskIDs.contains(id) ? nextAfterTasks[id] : firstAfterTasks[id]
-            if let startTask, let endTask, startTask.hasSameHistoryContent(as: endTask) { continue }
-            if startTask == nil && endTask == nil { continue }
-            if let startTask { mergedBeforeTasks.append(startTask) } else { mergedBeforeMissing.insert(id) }
-            if let endTask { mergedAfterTasks.append(endTask) } else { mergedAfterMissing.insert(id) }
+        for key in firstTouched.union(nextTouched).sorted() {
+            let start = firstTouched.contains(key) ? firstBeforeMap[key] : nextBeforeMap[key]
+            let end = nextTouched.contains(key) ? nextAfterMap[key] : firstAfterMap[key]
+            if let start, let end, unchanged(start, end) { continue }
+            if start == nil && end == nil { continue }
+            if let start { mergedBefore.append(start) } else { mergedBeforeMissing.insert(key) }
+            if let end { mergedAfter.append(end) } else { mergedAfterMissing.insert(key) }
         }
-
-        let firstBeforeGroups = Dictionary(uniqueKeysWithValues: before.groups.map { ($0.group.id, $0) })
-        let firstAfterGroups = Dictionary(uniqueKeysWithValues: after.groups.map { ($0.group.id, $0) })
-        let nextBeforeGroups = Dictionary(uniqueKeysWithValues: next.before.groups.map { ($0.group.id, $0) })
-        let nextAfterGroups = Dictionary(uniqueKeysWithValues: next.after.groups.map { ($0.group.id, $0) })
-
-        let firstTouchedGroupIDs = Set(firstBeforeGroups.keys)
-            .union(firstAfterGroups.keys)
-            .union(before.missingGroupIDs)
-            .union(after.missingGroupIDs)
-        let nextTouchedGroupIDs = Set(nextBeforeGroups.keys)
-            .union(nextAfterGroups.keys)
-            .union(next.before.missingGroupIDs)
-            .union(next.after.missingGroupIDs)
-
-        var mergedBeforeGroups: [TaskHistoryGroup] = []
-        var mergedAfterGroups: [TaskHistoryGroup] = []
-        var mergedBeforeMissingGroups: Set<String> = []
-        var mergedAfterMissingGroups: Set<String> = []
-
-        for id in firstTouchedGroupIDs.union(nextTouchedGroupIDs).sorted() {
-            let startGroup = firstTouchedGroupIDs.contains(id) ? firstBeforeGroups[id] : nextBeforeGroups[id]
-            let endGroup = nextTouchedGroupIDs.contains(id) ? nextAfterGroups[id] : firstAfterGroups[id]
-            if startGroup?.group == endGroup?.group && startGroup?.deletedAt == endGroup?.deletedAt { continue }
-            if let startGroup { mergedBeforeGroups.append(startGroup) } else { mergedBeforeMissingGroups.insert(id) }
-            if let endGroup { mergedAfterGroups.append(endGroup) } else { mergedAfterMissingGroups.insert(id) }
-        }
-
-        return TaskMutationPatch(
-            before: TaskRestorePoint(
-                tasks: mergedBeforeTasks,
-                missingTaskIDs: mergedBeforeMissing,
-                groups: mergedBeforeGroups,
-                missingGroupIDs: mergedBeforeMissingGroups
-            ),
-            after: TaskRestorePoint(
-                tasks: mergedAfterTasks,
-                missingTaskIDs: mergedAfterMissing,
-                groups: mergedAfterGroups,
-                missingGroupIDs: mergedAfterMissingGroups
-            )
-        )
+        return (mergedBefore, mergedAfter, mergedBeforeMissing, mergedAfterMissing)
     }
 }
 
@@ -170,9 +175,7 @@ extension TaskStore {
             var result: T?
             try db.inSavepoint {
                 result = try operation(db)
-                if outermost {
-                    noteWriteCommitted()
-                }
+                if outermost { noteWriteCommitted() }
                 return .commit
             }
             return result!
@@ -254,13 +257,7 @@ extension TaskStore {
                 } else {
                     continue
                 }
-                let group = restored.group
-                try db.execute(sql: """
-                    INSERT INTO task_groups (id,name,color,position,created_at,updated_at,deleted_at)
-                    VALUES (?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET
-                    name=excluded.name,color=excluded.color,position=excluded.position,
-                    created_at=excluded.created_at,updated_at=excluded.updated_at,deleted_at=excluded.deleted_at
-                    """, arguments: [group.id, group.name, group.color, group.position, restored.createdAt, restored.updatedAt, restored.deletedAt])
+                try Self.upsertHistoryGroup(db, restored)
             }
 
             // 2. Revert modified or deleted tasks field-by-field, keeping any field
@@ -312,22 +309,7 @@ extension TaskStore {
                 } else {
                     continue
                 }
-                let revision = max(current?.revision ?? 0, nextState.revision) + 1
-                try db.execute(sql: """
-                    INSERT INTO tasks (id,title,category,completed,status,position,created_at,updated_at,deleted_at,revision,parent_id,due_date,start_date,reminder_at,repeat_rule,repeat_next_id)
-                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET
-                    title=excluded.title,category=excluded.category,completed=excluded.completed,status=excluded.status,
-                    position=excluded.position,created_at=excluded.created_at,updated_at=excluded.updated_at,
-                    deleted_at=excluded.deleted_at,revision=excluded.revision,parent_id=excluded.parent_id,
-                    due_date=excluded.due_date,start_date=excluded.start_date,
-                    reminder_at=excluded.reminder_at,repeat_rule=excluded.repeat_rule,repeat_next_id=excluded.repeat_next_id
-                    """, arguments: [nextState.id, nextState.title, nextState.category, nextState.completed, nextState.status.rawValue, nextState.position,
-                                      nextState.createdAt, nextState.updatedAt, nextState.deletedAt, revision, nextState.parentId, nextState.dueDate,
-                                      nextState.startDate,
-                                      nextState.reminderAt, nextState.repeatRule, nextState.repeatNextId])
-                let restored = try Self.task(db, nextState.id, deleted: true)
-                let kind = nextState.deletedAt != nil ? "delete" : current == nil ? "create" : current?.deletedAt != nil ? "restore" : "update"
-                try Self.record(db, restored, kind: kind, base: current?.revision)
+                try Self.upsertHistoryTask(db, state: nextState, current: current)
             }
 
             // 3. Soft-delete tasks created by the agent only if the user has not
@@ -419,13 +401,7 @@ extension TaskStore {
                 } else {
                     state = targetGroup
                 }
-                let group = state.group
-                try db.execute(sql: """
-                    INSERT INTO task_groups (id,name,color,position,created_at,updated_at,deleted_at)
-                    VALUES (?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET
-                    name=excluded.name,color=excluded.color,position=excluded.position,
-                    created_at=excluded.created_at,updated_at=excluded.updated_at,deleted_at=excluded.deleted_at
-                    """, arguments: [group.id, group.name, group.color, group.position, state.createdAt, state.updatedAt, state.deletedAt])
+                try Self.upsertHistoryGroup(db, state)
             }
             for id in patch.missingGroupIDs {
                 try db.execute(sql: "UPDATE task_groups SET deleted_at=?,updated_at=? WHERE id=? AND deleted_at IS NULL", arguments: [now, now, id])
@@ -479,23 +455,7 @@ extension TaskStore {
                     merged.repeatNextId = repeatNextId
                     state = merged
                 } else { state = target }
-                // Redo/undo is a new sync mutation; revisions never move back.
-                let revision = max(old?.revision ?? 0, state.revision) + 1
-                try db.execute(sql: """
-                    INSERT INTO tasks (id,title,category,completed,status,position,created_at,updated_at,deleted_at,revision,parent_id,due_date,start_date,reminder_at,repeat_rule,repeat_next_id)
-                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET
-                    title=excluded.title,category=excluded.category,completed=excluded.completed,status=excluded.status,
-                    position=excluded.position,created_at=excluded.created_at,updated_at=excluded.updated_at,
-                    deleted_at=excluded.deleted_at,revision=excluded.revision,parent_id=excluded.parent_id,
-                    due_date=excluded.due_date,start_date=excluded.start_date,
-                    reminder_at=excluded.reminder_at,repeat_rule=excluded.repeat_rule,repeat_next_id=excluded.repeat_next_id
-                    """, arguments: [state.id, state.title, state.category, state.completed, state.status.rawValue, state.position,
-                                      state.createdAt, state.updatedAt, state.deletedAt, revision, state.parentId, state.dueDate,
-                                      state.startDate,
-                                      state.reminderAt, state.repeatRule, state.repeatNextId])
-                let restored = try Self.task(db, state.id, deleted: true)
-                let kind = state.deletedAt != nil ? "delete" : old == nil ? "create" : old?.deletedAt != nil ? "restore" : "update"
-                try Self.record(db, restored, kind: kind, base: old?.revision)
+                try Self.upsertHistoryTask(db, state: state, current: old)
             }
             for id in patch.missingTaskIDs {
                 guard let old = try DotistTask.fetchOne(db, sql: "SELECT * FROM tasks WHERE id=? AND deleted_at IS NULL", arguments: [id]) else { continue }
@@ -504,6 +464,36 @@ extension TaskStore {
             }
             try Self.validateRestoredGraph(db)
         }
+    }
+
+    private static func upsertHistoryGroup(_ db: Database, _ entry: TaskHistoryGroup) throws {
+        let group = entry.group
+        try db.execute(sql: """
+            INSERT INTO task_groups (id,name,color,position,created_at,updated_at,deleted_at)
+            VALUES (?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET
+            name=excluded.name,color=excluded.color,position=excluded.position,
+            created_at=excluded.created_at,updated_at=excluded.updated_at,deleted_at=excluded.deleted_at
+            """, arguments: [group.id, group.name, group.color, group.position, entry.createdAt, entry.updatedAt, entry.deletedAt])
+    }
+
+    private static func upsertHistoryTask(_ db: Database, state: DotistTask, current: DotistTask?) throws {
+        // Redo/undo is a new sync mutation; revisions never move back.
+        let revision = max(current?.revision ?? 0, state.revision) + 1
+        try db.execute(sql: """
+            INSERT INTO tasks (id,title,category,completed,status,position,created_at,updated_at,deleted_at,revision,parent_id,due_date,start_date,reminder_at,repeat_rule,repeat_next_id)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET
+            title=excluded.title,category=excluded.category,completed=excluded.completed,status=excluded.status,
+            position=excluded.position,created_at=excluded.created_at,updated_at=excluded.updated_at,
+            deleted_at=excluded.deleted_at,revision=excluded.revision,parent_id=excluded.parent_id,
+            due_date=excluded.due_date,start_date=excluded.start_date,
+            reminder_at=excluded.reminder_at,repeat_rule=excluded.repeat_rule,repeat_next_id=excluded.repeat_next_id
+            """, arguments: [state.id, state.title, state.category, state.completed, state.status.rawValue, state.position,
+                              state.createdAt, state.updatedAt, state.deletedAt, revision, state.parentId, state.dueDate,
+                              state.startDate,
+                              state.reminderAt, state.repeatRule, state.repeatNextId])
+        let restored = try Self.task(db, state.id, deleted: true)
+        let kind = state.deletedAt != nil ? "delete" : current == nil ? "create" : current?.deletedAt != nil ? "restore" : "update"
+        try Self.record(db, restored, kind: kind, base: current?.revision)
     }
 
     private static func prepareHistoryJournal(_ db: Database) throws {

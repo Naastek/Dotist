@@ -109,18 +109,21 @@ final class FocusAndGuardTests: XCTestCase {
         XCTAssertTrue(panel.handleRowKeyDown(fEvent, row: row))
         XCTAssertEqual(model.focusedTaskID, task.id)
 
+        // Focused task is promoted to the top focus bar and omitted from the list below (no duplication).
         panel.reloadAll()
         panel.layoutSubtreeIfNeeded()
-        let cell = try XCTUnwrap(allSubviews(in: panel).compactMap { $0 as? TaskRowCellView }.first {
-            $0.accessibilityIdentifier() == "task-row:\(task.id)"
-        })
-        let indicator = try XCTUnwrap(allSubviews(in: cell).compactMap { $0 as? DotistPlainButton }.first {
-            $0.accessibilityIdentifier() == "task-focus-indicator"
-        })
-        XCTAssertFalse(indicator.isHidden)
+        XCTAssertNil(
+            allSubviews(in: panel).compactMap { $0 as? TaskRowCellView }.first {
+                $0.accessibilityIdentifier() == "task-row:\(task.id)"
+            },
+            "Focused task shown in FocusDeckView must not duplicate in the task list below"
+        )
 
-        // Clicking the indicator clears focus and hides the bottom focus bar.
-        indicator.onAction?()
+        // Clicking the crosshair clear button in FocusDeckView clears focus and restores the row below.
+        let clearBtn = try XCTUnwrap(allSubviews(in: panel.focusDeckView).compactMap { $0 as? DotistPlainButton }.first {
+            $0.accessibilityIdentifier() == "panel-focus-clear"
+        })
+        clearBtn.onAction?()
         XCTAssertNil(model.focusedTaskID)
         panel.reloadAll()
         panel.layoutSubtreeIfNeeded()
@@ -132,6 +135,26 @@ final class FocusAndGuardTests: XCTestCase {
             $0.accessibilityIdentifier() == "task-focus-indicator"
         })
         XCTAssertTrue(updatedIndicator.isHidden)
+
+        // Focusing a parent task deduplicates only the parent while preserving visible subtasks,
+        // and clicking the FocusDeck title from another group navigates back to the task's group.
+        let workParent = try store.addTask(title: "Work parent", category: "work")
+        let workChild = try store.addTask(title: "Child step", category: "work", parentId: workParent.id)
+        _ = try store.addTask(title: "Life errand", category: "life")
+        model.refresh()
+        try await Task.sleep(for: .milliseconds(120))
+        model.setFocusedTask(workParent.id)
+        panel.state.groupID = "life"
+        panel.reloadAll()
+        panel.layoutSubtreeIfNeeded()
+
+        let jumpBtn = try XCTUnwrap(allSubviews(in: panel.focusDeckView).compactMap { $0 as? DotistPlainButton }.first {
+            $0.accessibilityIdentifier() == "panel-focus-jump"
+        })
+        jumpBtn.onAction?()
+        XCTAssertEqual(panel.state.groupID, "work", "Clicking FocusDeck title must navigate to the focused task's group")
+        XCTAssertNil(panel.presentedEntries.first { $0.row?.task.id == workParent.id }, "Focused parent stays deduplicated")
+        XCTAssertNotNil(panel.presentedEntries.first { $0.row?.task.id == workChild.id }, "Visible subtasks of a focused parent must stay visible")
     }
 
     func testBubbleShowsFocusCompleteButtonAndCompletesFocusedTask() async throws {

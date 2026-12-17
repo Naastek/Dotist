@@ -35,7 +35,7 @@ import XCTest
         for y in max(0, Int(rect.minY * scale))..<min(image.pixelsHigh, Int(rect.maxY * scale)) {
             for x in max(0, Int(rect.minX * scale))..<min(image.pixelsWide, Int(rect.maxX * scale)) {
                 guard let color = image.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB) else { continue }
-                if color.alphaComponent > 0.1 && max(color.redComponent, color.greenComponent, color.blueComponent) < 0.8 {
+                if color.alphaComponent > 0.1 && min(color.redComponent, color.greenComponent, color.blueComponent) < 0.8 {
                     first = min(first, y); last = max(last, y)
                 }
             }
