@@ -22,21 +22,21 @@ jobs:
       - uses: actions/checkout@v4
       - name: Set the native build version
         id: version
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          python3 - <<'PY'
-          import json, os, re
+          version="$(python3 native/scripts/package.py next-version --mode release --source gh)"
+          python3 native/scripts/package.py validate-version "$version"
+          python3 - "$version" <<'PY'
+          import json, sys
           from pathlib import Path
+          version = sys.argv[1]
           path = Path('native/app.json')
           config = json.loads(path.read_text())
-          match = re.fullmatch(r'(\d+)\.(\d+)\.0', config['version'])
-          if not match:
-              raise SystemExit('The source version must end in .0')
-          version = f'{match[1]}.{match[2]}.{os.environ["GITHUB_RUN_NUMBER"]}'
           config['version'] = version
           path.write_text(json.dumps(config, indent=2) + '\n')
-          with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
-              output.write(f'version={version}\n')
           PY
+          echo "version=$version" >> "$GITHUB_OUTPUT"
       - name: Cache bundled fonts and Sparkle
         uses: actions/cache@v4
         with:

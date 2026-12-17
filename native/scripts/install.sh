@@ -46,52 +46,7 @@ clone_dir() {
 }
 
 resolve_install_version() {
-  python3 - "$project_dir" <<'PY'
-import json, plistlib, re, subprocess, sys
-from pathlib import Path
-
-project = Path(sys.argv[1])
-base = json.loads((project / "native/app.json").read_text())["version"]
-match = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)", base)
-if not match:
-    raise SystemExit(f"Invalid native/app.json version: {base}")
-major, minor, base_patch = int(match[1]), int(match[2]), int(match[3])
-prefix = f"{major}.{minor}."
-tag_re = re.compile(rf"^v{major}\.{minor}\.(\d+)$")
-
-def git(*args):
-    r = subprocess.run(["git", *args], cwd=project, capture_output=True, text=True)
-    return r.stdout.splitlines() if r.returncode == 0 else []
-
-all_tag_patches = [int(m[1]) for t in git("tag", "--list", f"v{major}.{minor}.*") if (m := tag_re.fullmatch(t.strip()))]
-latest_tag_patch = max(all_tag_patches) if all_tag_patches else None
-
-dirty = bool(git("status", "--porcelain"))
-head_tag_patches = [int(m[1]) for t in git("tag", "--points-at", "HEAD") if (m := tag_re.fullmatch(t.strip()))]
-head_tag_patch = max(head_tag_patches) if (head_tag_patches and not dirty) else None
-
-installed_patch = None
-installed_plist = Path("/Applications/Dotist.app/Contents/Info.plist")
-if installed_plist.is_file():
-    try:
-        with installed_plist.open("rb") as fh:
-            installed_ver = str(plistlib.load(fh).get("CFBundleShortVersionString", ""))
-        if installed_ver.startswith(prefix) and installed_ver[len(prefix):].isdigit():
-            installed_patch = int(installed_ver[len(prefix):])
-    except Exception:
-        pass
-
-if head_tag_patch is not None:
-    patch = max(head_tag_patch, installed_patch or 0)
-elif latest_tag_patch is not None:
-    patch = max(latest_tag_patch + 1, installed_patch or 0)
-elif installed_patch is not None:
-    patch = installed_patch
-else:
-    patch = base_patch
-
-print(f"{major}.{minor}.{patch}")
-PY
+  python3 native/scripts/package.py next-version --mode install --source git
 }
 
 candidate_dir=""

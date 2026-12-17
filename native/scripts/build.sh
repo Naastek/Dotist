@@ -31,10 +31,8 @@ if [[ "$mode" == "local" ]]; then
   if [[ -z "$build_version" ]]; then
     build_version="$version"
   fi
-  if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ || ! "$build_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-    echo "Version and build must be numeric X.Y.Z: version=$version build=$build_version" >&2
-    exit 2
-  fi
+  python3 native/scripts/package.py validate-version "$version"
+  python3 native/scripts/package.py validate-version "$build_version"
 fi
 
 for resource in locales.json native-locales.json; do

@@ -1,7 +1,7 @@
 {
   "name": "Dotist",
   "identifier": "com.dotist.app",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "minimumMacOS": "26.0",
   "updateFeed": "https://github.com/Naastek/Dotist/releases/latest/download/appcast.xml",
   "updatePublicKey": "E6myrF5ifiDDl4Cuu8NKWz5KpWR5nNyF5xJqpJTEfXY="

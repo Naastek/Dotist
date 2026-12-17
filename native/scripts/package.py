@@ -5,6 +5,8 @@ Subcommands:
   package.py update <Dotist.app> --output <dir> [--key-file PATH] [--download-prefix URL]
   package.py dmg    <Dotist.app> --output <dir> [--version X.Y.Z]
   package.py verify-notes
+  package.py next-version [--mode release|install] [--source gh|git]
+  package.py validate-version <X.Y.Z>
 """
 import argparse
 import datetime
@@ -23,6 +25,9 @@ import xml.etree.ElementTree as ET
 ROOT = Path(__file__).resolve().parents[2]
 SUPPORTED_LANGUAGES = ('en', 'zh-CN', 'fr')
 DEFAULT_LANGUAGE = 'en'
+VERSION_MAX_SEGMENT = 99
+_VERSION_ANY_RE = re.compile(r'^(\d+)\.(\d+)\.(\d+)$')
+_TAG_VERSION_RE = re.compile(r'^v(\d+)\.(\d+)\.(\d+)$')
 _HEADING_RE = re.compile(r'^##\s+.+?<!--\s*lang:([A-Za-z0-9-]+)\s*-->\s*$')
 _SPARKLE_NS = 'http://www.andymatuschak.org/xml-namespaces/sparkle'
 _DOTIST_NS = 'https://dotist.app/ns/appcast'
@@ -42,6 +47,119 @@ guard args.count == 4,
     exit(1)
 }
 """
+
+
+def parse_version_tuple(raw: str) -> tuple[int, int, int] | None:
+    match = _VERSION_ANY_RE.fullmatch(raw.strip())
+    if not match:
+        return None
+    return (int(match[1]), int(match[2]), int(match[3]))
+
+
+def format_version(ver: tuple[int, int, int]) -> str:
+    return f'{ver[0]}.{ver[1]}.{ver[2]}'
+
+
+def validate_two_digit_version(raw: str) -> tuple[int, int, int]:
+    """Enforce X.Y.Z with every segment in 0..99 (max 2 digits, carry over after 99)."""
+    ver = parse_version_tuple(raw)
+    if ver is None or any(part > VERSION_MAX_SEGMENT for part in ver):
+        raise SystemExit(
+            f'Invalid version "{raw}": each segment of X.Y.Z must be 0..{VERSION_MAX_SEGMENT} (no 3-digit segments; carry over after 99)'
+        )
+    return ver
+
+
+def normalize_version(ver: tuple[int, int, int]) -> tuple[int, int, int]:
+    """Carry any legacy >99 segment upward so the result never has 3-digit segments."""
+    major, minor, patch = ver
+    if patch > VERSION_MAX_SEGMENT:
+        minor += 1
+        patch = 0
+    if minor > VERSION_MAX_SEGMENT:
+        major += 1
+        minor = 0
+        patch = 0
+    if major > VERSION_MAX_SEGMENT:
+        raise SystemExit(f'Version major segment exceeds {VERSION_MAX_SEGMENT}: {major}.{minor}.{patch}')
+    return (major, minor, patch)
+
+
+def bump_version(ver: tuple[int, int, int]) -> tuple[int, int, int]:
+    """Increment version with max 99 per segment and carry-over (0.4.99 -> 0.5.0, 0.99.99 -> 1.0.0)."""
+    major, minor, patch = ver
+    if patch >= VERSION_MAX_SEGMENT:
+        minor += 1
+        patch = 0
+    else:
+        patch += 1
+    if minor > VERSION_MAX_SEGMENT:
+        major += 1
+        minor = 0
+        patch = 0
+    if major > VERSION_MAX_SEGMENT:
+        raise SystemExit(f'Version major segment exceeds {VERSION_MAX_SEGMENT}: {major}.{minor}.{patch}')
+    return (major, minor, patch)
+
+
+def _git_lines(*git_args: str) -> list[str]:
+    result = subprocess.run(['git', *git_args], cwd=ROOT, capture_output=True, text=True)
+    return result.stdout.splitlines() if result.returncode == 0 else []
+
+
+def _parse_tag_versions(tags: list[str]) -> list[tuple[int, int, int]]:
+    versions: list[tuple[int, int, int]] = []
+    for raw in tags:
+        match = _TAG_VERSION_RE.fullmatch(raw.strip())
+        if match:
+            versions.append((int(match[1]), int(match[2]), int(match[3])))
+    return versions
+
+
+def resolve_next_version(mode: str = 'release', source: str = 'gh') -> str:
+    config = json.loads((ROOT / 'native/app.json').read_text(encoding='utf-8'))
+    base = validate_two_digit_version(str(config['version']))
+
+    tag_names: list[str] = _git_lines('tag', '--list', 'v*')
+    if source == 'gh':
+        gh = subprocess.run(
+            ['gh', 'release', 'list', '--limit', '50', '--json', 'tagName'],
+            cwd=ROOT, capture_output=True, text=True, check=True,
+        )
+        tag_names.extend(item['tagName'] for item in json.loads(gh.stdout) if item.get('tagName'))
+
+    all_tags = _parse_tag_versions(tag_names)
+    latest_tag = max(all_tags) if all_tags else None
+
+    if mode == 'install':
+        dirty = bool(_git_lines('status', '--porcelain'))
+        head_tags = [] if dirty else _parse_tag_versions(_git_lines('tag', '--points-at', 'HEAD'))
+        head_tag = max(head_tags) if head_tags else None
+
+        installed_ver: tuple[int, int, int] | None = None
+        installed_plist = Path('/Applications/Dotist.app/Contents/Info.plist')
+        if installed_plist.is_file():
+            try:
+                raw_installed = str(plistlib.loads(installed_plist.read_bytes()).get('CFBundleShortVersionString', ''))
+                parsed = parse_version_tuple(raw_installed)
+                if parsed is not None:
+                    installed_ver = normalize_version(parsed)
+            except Exception:
+                pass
+
+        if head_tag is not None:
+            candidate = normalize_version(head_tag)
+        elif latest_tag is not None:
+            candidate = bump_version(latest_tag)
+        else:
+            candidate = base
+        candidates = [base, candidate]
+        if installed_ver is not None:
+            candidates.append(installed_ver)
+        return format_version(validate_two_digit_version(format_version(max(candidates))))
+
+    candidate = bump_version(latest_tag) if latest_tag is not None else base
+    return format_version(validate_two_digit_version(format_version(max(base, candidate))))
 
 
 def update_config() -> dict:
@@ -103,11 +221,12 @@ def validate_app_metadata(app: Path, expected_version: str | None = None) -> tup
     config = update_config()
     if (info.get('CFBundleIdentifier') != 'com.dotist.app' or
             info.get('CFBundleExecutable') != 'dotist' or
-            not isinstance(version, str) or not re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+', version) or
+            not isinstance(version, str) or
             info.get('CFBundleVersion') != version or
             (expected_version is not None and version != expected_version) or
             any(info.get(k) != v for k, v in config.items())):
         raise SystemExit('Invalid production identity, version, or Sparkle update configuration')
+    validate_two_digit_version(version)
     archs = subprocess.run(
         ['lipo', '-archs', str(app / 'Contents/MacOS/dotist')],
         check=True, capture_output=True, text=True,
@@ -233,6 +352,14 @@ def cmd_verify_notes(_args: argparse.Namespace) -> None:
     print(f'Release notes verified ({len(notes)} languages): {", ".join(notes.keys())}')
 
 
+def cmd_next_version(args: argparse.Namespace) -> None:
+    print(resolve_next_version(mode=args.mode, source=args.source))
+
+
+def cmd_validate_version(args: argparse.Namespace) -> None:
+    validate_two_digit_version(args.version)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest='command', required=True)
@@ -252,6 +379,15 @@ def main() -> None:
 
     p_notes = sub.add_parser('verify-notes', help='Validate docs/release-notes.md')
     p_notes.set_defaults(func=cmd_verify_notes)
+
+    p_next = sub.add_parser('next-version', help='Resolve next two-digit-per-segment version (max 99, carry over)')
+    p_next.add_argument('--mode', choices=('release', 'install'), default='release')
+    p_next.add_argument('--source', choices=('gh', 'git'), default='gh')
+    p_next.set_defaults(func=cmd_next_version)
+
+    p_val = sub.add_parser('validate-version', help='Validate X.Y.Z has no segment > 99')
+    p_val.add_argument('version')
+    p_val.set_defaults(func=cmd_validate_version)
 
     args = parser.parse_args()
     args.func(args)

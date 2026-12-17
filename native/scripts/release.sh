@@ -60,30 +60,11 @@ MSG
   fi
 fi
 
-# 3. Resolve next release version from GitHub latest tag + native/app.json
+# 3. Resolve next release version (max 99 per segment, carry over: 0.4.99 -> 0.5.0)
 if [[ -z "$version" ]]; then
-  version="$(python3 - <<'PY'
-import json, re, subprocess
-from pathlib import Path
-
-base = json.loads(Path("native/app.json").read_text())["version"]
-m = re.fullmatch(r"(\d+)\.(\d+)\.\d+", base)
-if not m:
-    raise SystemExit(f"Invalid native/app.json version: {base}")
-major, minor = int(m[1]), int(m[2])
-tag_re = re.compile(rf"^v{major}\.{minor}\.(\d+)$")
-
-r = subprocess.run(["gh", "release", "list", "--limit", "20", "--json", "tagName"], capture_output=True, text=True, check=True)
-patches = [int(tm[1]) for item in json.loads(r.stdout) if (tm := tag_re.fullmatch(item["tagName"]))]
-next_patch = (max(patches) + 1) if patches else 1
-print(f"{major}.{minor}.{next_patch}")
-PY
-)"
+  version="$(python3 native/scripts/package.py next-version --mode release --source gh)"
 fi
-if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-  echo "Invalid version: $version" >&2
-  exit 2
-fi
+python3 native/scripts/package.py validate-version "$version"
 tag="v$version"
 echo "==> Releasing Dotist $tag from $(git rev-parse --short HEAD)"
 
