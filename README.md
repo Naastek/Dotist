@@ -5,14 +5,20 @@
 **A native, local-first floating task window for macOS.** Built purely with AppKit and Core Animation (zero SwiftUI), Dotist rests on your desktop as a Liquid Glass panel, stores everything in a local SQLite database, and shares the same task engine between the native UI and an optional local MCP interface.
 
 <p align="center">
-  <img src="docs/images/dotist-main-en.png" width="265" alt="Dotist main floating panel in Light mode with Focus bookmark band and Today's Top 3">
-  &nbsp;
-  <img src="docs/images/dotist-today-en.png" width="265" alt="Dotist pure Today view with Focus bookmark band and centered completed toggle">
-  &nbsp;
-  <img src="docs/images/dotist-dark-en.png" width="265" alt="Dotist floating panel in Dark mode Liquid Glass">
+  <img src="docs/images/dotist-demo.webp" width="640" alt="Dotist live Liquid Glass demo: animated completion fold-hide with concentric Undo pill, floating side rail with group tinting, and compact floating bubble">
 </p>
 
-<p align="center"><sub>Floating Liquid Glass panel across All view, pure Today view, and Dark mode — shown with fictional demo tasks.</sub></p>
+<p align="center"><sub>Live macOS Liquid Glass in motion — 0.5 s fold-hide with concentric Undo pill, auto-hiding side rail with live group tinting, and compact floating bubble.</sub></p>
+
+<p align="center">
+  <img src="docs/images/dotist-main-en.png" width="265" alt="Dotist main floating panel in Light mode over an alpine lake backdrop">
+  &nbsp;
+  <img src="docs/images/dotist-today-en.png" width="265" alt="Dotist pure Today view over a colorful mesh gradient backdrop">
+  &nbsp;
+  <img src="docs/images/dotist-dark-en.png" width="265" alt="Dotist floating panel in Dark mode Liquid Glass over a twilight aurora backdrop">
+</p>
+
+<p align="center"><sub>Floating Liquid Glass across All view (Light), pure Today view, and Dark mode — shown with fictional demo tasks.</sub></p>
 
 ## Highlights
 
@@ -26,14 +32,14 @@
 - **Full-bleed Focus bookmark band**: Hover any task and click **Focus** (or press `F` / right-click) to pin it as a translucent Liquid Glass bookmark band across the top of the panel, synced live with the floating bubble and menu bar text modes.
 - **Today’s Top 3 & pure Today view**: Star up to 3 daily priorities (rolling over automatically at midnight, with gentle yesterday-priority badges and one-click **Move All to Today** in Overdue). The **Today** view stays uncluttered, placing a centered toggle at the bottom for tasks completed today.
 - **Reminders & recurrence**: Schedule due times, flexible repeat rules (daily, weekdays, weekly, monthly, yearly, or custom — including subtasks), and an optional daily summary notification.
-- **Clear hierarchy & smooth motion**: Up to 5 levels of subtasks, 8 pt visual indentation under group headers, staggered cascade group collapse, subtree drag-and-drop reordering, and multi-select batch actions.
+- **Clear hierarchy & smooth motion**: Up to 5 levels of subtasks, 8 pt visual indentation under group headers, 0.5 s animated fold-hide on completion with a 2 s concentric Liquid Glass Undo pill (synchronizing empty group header color fades), staggered cascade group collapse, subtree drag-and-drop reordering, and multi-select batch actions.
 - **Auto-hiding floating side rail**: Groups live in a concentric Liquid Glass pill rail along the left edge — hidden cleanly on **All** and gliding out on left-edge hover or task drag.
 - **Tags, date filters & Task Views**: Inline `#tag` suggestions, quick date filters (All, Today, Tomorrow, This Week, Next Week, Next 7 Days, Overdue, No Date, Completed, or custom range), plus a dedicated **Task Views** window for **Calendar**, **Board**, and **Gantt** planning.
 
 **Keyboard-first & calm**
 - **Guarded interactions**: `⌘K` command palette, 100-step undo/redo, IME-safe hierarchical `Esc` unwinding, auto-collapse guards while typing or editing, and automatic stripping of Markdown `- [ ]` prefixes on new tasks.
 - **Customizable shortcuts & toolbar**: Configure five actions as global, in-app, or off; set toolbar icons to always show, show on hover, hide, or `⌘`-drag to reorder.
-- **Unified sans-serif typography & 5 languages**: Pick Latin and CJK sans-serif fonts independently, with built-in English, Simplified Chinese, Traditional Chinese, French, and German localization.
+- **Unified sans-serif typography & 3 languages**: Pick Latin and CJK sans-serif fonts independently, with built-in English, Simplified Chinese, and French localization.
 - **Accessibility**: Respects macOS Reduce Motion, Reduce Transparency, and Increase Contrast.
 
 **Local-first by design**
