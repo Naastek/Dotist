@@ -884,8 +884,10 @@ final class AstraAuditRegressionTests: XCTestCase {
         XCTAssertFalse(dueThree.hasPrefix("周"), "Due date must display calendar date rather than weekday: \(dueThree)")
         XCTAssertTrue(dueThree.contains(where: \.isNumber), "Due date should include numeric day: \(dueThree)")
 
-        // 8. Toolbar hover reveal uses deliberate dwell delays (body slower than header).
-        XCTAssertGreaterThan(MainPanelView.headerToolbarHoverDelay, 0.15)
+        // 8. Toolbar hover reveal uses responsive, calibrated dwell delays (body gently slower than header).
+        XCTAssertGreaterThanOrEqual(MainPanelView.headerToolbarHoverDelay, 0.05)
+        XCTAssertLessThanOrEqual(MainPanelView.headerToolbarHoverDelay, 0.12)
         XCTAssertGreaterThan(MainPanelView.bodyToolbarHoverDelay, MainPanelView.headerToolbarHoverDelay)
+        XCTAssertLessThanOrEqual(MainPanelView.bodyToolbarHoverDelay, 0.20)
     }
 }

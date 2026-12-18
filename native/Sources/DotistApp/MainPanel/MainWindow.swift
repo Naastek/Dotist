@@ -77,8 +77,8 @@ final class MainPanelView: FlippedView {
     var toolbarRevealGeneration: UInt64 = 0
     private var toolbarHoverRevealWorkItem: DispatchWorkItem?
     private var pendingToolbarHoverRevealDeadline: CFTimeInterval = 0
-    static let headerToolbarHoverDelay: TimeInterval = 0.22
-    static let bodyToolbarHoverDelay: TimeInterval = 0.48
+    static let headerToolbarHoverDelay: TimeInterval = 0.06
+    static let bodyToolbarHoverDelay: TimeInterval = 0.15
     var composerHovered = false { didSet { if composerHovered != oldValue { updateComposerBar(); updateComposerGlassState(animated: true) } } }
     var composerFocused = false { didSet { if composerFocused != oldValue { handleComposerFocusChanged() } } }
     var composerCueVisible = false { didSet { updateComposerCue() } }

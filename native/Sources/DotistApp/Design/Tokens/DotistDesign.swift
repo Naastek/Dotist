@@ -56,15 +56,15 @@ enum DotistDesign {
         case .system:
             return NSColor.controlAccentColor
         case .bamboo:
-            return rgb(dark ? (high ? 0xb4f5d6 : 0x7ee6b4) : (high ? 0x1b6e4c : 0x288a62))
+            return rgb(dark ? (high ? 0xaef0d4 : 0x7ad9b2) : (high ? 0x1e6149 : 0x2c7a5e))
         case .blue:
-            return rgb(dark ? (high ? 0xadceff : 0x75b8ff) : (high ? 0x1554cc : 0x2272eb))
+            return rgb(dark ? (high ? 0xb0d3ff : 0x7db5f5) : (high ? 0x2054a3 : 0x326ec2))
         case .purple:
-            return rgb(dark ? (high ? 0xddc9ff : 0xc09eff) : (high ? 0x5c36bd : 0x7c52e6))
+            return rgb(dark ? (high ? 0xd5ccff : 0xb2a3fa) : (high ? 0x5340b5 : 0x6e5cd4))
         case .pink:
-            return rgb(dark ? (high ? 0xffc2db : 0xff94c0) : (high ? 0xb32966 : 0xe04688))
+            return rgb(dark ? (high ? 0xffc2d7 : 0xf598b8) : (high ? 0x9e365a : 0xc7527a))
         case .orange:
-            return rgb(dark ? (high ? 0xffc79e : 0xffa666) : (high ? 0xb84f14 : 0xe56d22))
+            return rgb(dark ? (high ? 0xffc9a8 : 0xf5a87a) : (high ? 0xa34e1f : 0xcc6b35))
         case .graphite:
             return rgb(dark ? (high ? 0xe0e0e6 : 0xb8b8c0) : (high ? 0x242428 : 0x3d3d43))
         }
@@ -76,7 +76,7 @@ enum DotistDesign {
         }
     }
 
-    static let danger = dynamic(0xd64038, 0xff8575, highLight: 0xb02820, highDark: 0xffaca1)
+    static let danger = dynamic(0xc7433a, 0xf5837a, highLight: 0xa12b23, highDark: 0xffb0a8)
     /// Opaque accessibility fallback surface used when Reduce Transparency or Increase Contrast is active.
     static let solidFallbackSurface = dynamic(0xf5f5f6, 0x1c1c1e)
     static let rule = NSColor(name: nil) { appearance in

@@ -426,6 +426,9 @@ class DotistPlainButton: NSButton {
             }
             self.topSheenLayer.colors = sheenColors
             self.topSheenLayer.opacity = sheenOpacity
+            if state == .press {
+                self.layer?.removeAnimation(forKey: "dotist.toolbar.transform")
+            }
             self.layer?.transform = targetTransform
         }
         if DotistMotion.shouldReduceMotion || window?.isVisible != true {

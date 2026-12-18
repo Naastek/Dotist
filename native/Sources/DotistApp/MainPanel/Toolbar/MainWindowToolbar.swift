@@ -378,41 +378,48 @@ extension MainPanelView {
             || isToolbarItemActive(item, filterOpenOverride: filterOpenOverride)
     }
 
-    private static let toolbarSilkTiming = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
-    private static let toolbarRevealDuration: TimeInterval = 0.36
-    private static let toolbarHideDuration: TimeInterval = 0.26
-    private static let toolbarStaggerStep: TimeInterval = 0.028
-    private static let toolbarHiddenDriftX: CGFloat = 6
+    private static let toolbarSilkTiming = CAMediaTimingFunction(controlPoints: 0.16, 1.0, 0.30, 1.0)
+    private static let toolbarRevealDuration: TimeInterval = 0.24
+    private static let toolbarHideDuration: TimeInterval = 0.18
+    private static let toolbarStaggerStep: TimeInterval = 0.012
+    private static let toolbarHiddenDriftX: CGFloat = 4
 
     func updateToolbarVisibility(animated: Bool, filterOpenOverride: Bool? = nil) {
         toolbarRevealGeneration &+= 1
-        let generation = toolbarRevealGeneration
         let revealHoverItems = isToolbarHoverRevealed()
-        let shouldAnimate = animated && !DotistMotion.shouldReduceMotion
+        let shouldAnimate = animated && !DotistMotion.shouldReduceMotion && window?.isVisible == true
         let duration = revealHoverItems ? Self.toolbarRevealDuration : Self.toolbarHideDuration
 
-        // Precompute revealed slot X for every item so hidden buttons fade in smoothly
-        // from just 6pt beside their final slot rather than shooting across the header.
+        // Precompute revealed slot X for every item so hidden buttons materialize smoothly
+        // right beside their final slot with zero flight across the header.
         let layout = computeToolbarLayout(revealHoverItems: revealHoverItems, filterOpenOverride: filterOpenOverride)
         let items = sortableToolbarItems
 
-        // Count newly appearing items right-to-left for a gentle, unhurried cascade.
+        // Tight right-to-left GPU timeline stagger (12ms step -> unified liquid ripple, zero main-thread timer jitter).
         var revealOrder = 0
         var staggerDelays: [ToolbarItem: TimeInterval] = [:]
         if shouldAnimate && revealHoverItems {
             for item in items.reversed() {
                 guard let view = toolbarItemViews[item] else { continue }
                 let visible = isToolbarItemVisible(item, revealHoverItems: revealHoverItems, filterOpenOverride: filterOpenOverride)
-                if visible && view.alphaValue < 0.95 {
+                let currentAlpha = CGFloat(view.layer?.presentation()?.opacity ?? Float(view.alphaValue))
+                if visible && currentAlpha < 0.95 {
                     staggerDelays[item] = Double(revealOrder) * Self.toolbarStaggerStep
                     revealOrder += 1
                 }
             }
         }
 
-        let applyItem: (ToolbarItem, Bool) -> Void = { [weak self] item, useAnim in
-            guard let self, let view = self.toolbarItemViews[item] else { return }
-            let visible = self.isToolbarItemVisible(item, revealHoverItems: revealHoverItems, filterOpenOverride: filterOpenOverride)
+        // Apply static chrome (collapse, close) and active filter title immediately.
+        applyToolbarStaticLayout(layout, animated: shouldAnimate, duration: duration)
+
+        let now = CACurrentMediaTime()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+
+        for item in items {
+            guard let view = toolbarItemViews[item] else { continue }
+            let visible = isToolbarItemVisible(item, revealHoverItems: revealHoverItems, filterOpenOverride: filterOpenOverride)
             let targetAlpha: CGFloat = visible ? 1 : 0
             let targetFrame = layout.frames[item] ?? view.frame
             view.setAccessibilityHidden(!visible)
@@ -422,33 +429,83 @@ extension MainPanelView {
                     btn.resetInteractionState()
                 }
             }
-            if useAnim {
-                NSAnimationContext.runAnimationGroup { ctx in
-                    ctx.duration = duration
-                    ctx.timingFunction = Self.toolbarSilkTiming
-                    ctx.allowsImplicitAnimation = true
-                    view.animator().alphaValue = targetAlpha
-                    view.animator().frame = targetFrame
-                }
-            } else {
-                view.alphaValue = targetAlpha
+
+            if shouldAnimate, let layer = view.layer {
+                let pres = layer.presentation()
+                let fromOpacity = pres?.opacity ?? Float(view.alphaValue)
+                let fromPos = pres?.position ?? layer.position
+                let fromTransform = pres?.transform ?? layer.transform
+
+                layer.removeAnimation(forKey: "dotist.toolbar.opacity")
+                layer.removeAnimation(forKey: "dotist.toolbar.position")
+                layer.removeAnimation(forKey: "dotist.toolbar.transform")
+
                 view.frame = targetFrame
-            }
-        }
+                view.alphaValue = targetAlpha
+                layer.opacity = Float(targetAlpha)
+                let toPos = layer.position
+                let delay = staggerDelays[item] ?? 0
+                let beginTime = delay > 0 ? (now + delay) : 0
 
-        // Apply static chrome (collapse, close) and active filter title immediately in the main group.
-        applyToolbarStaticLayout(layout, animated: shouldAnimate, duration: duration)
+                if abs(fromOpacity - Float(targetAlpha)) > 0.002 {
+                    let opacityAnim = CABasicAnimation(keyPath: "opacity")
+                    opacityAnim.fromValue = fromOpacity
+                    opacityAnim.toValue = Float(targetAlpha)
+                    opacityAnim.duration = duration
+                    opacityAnim.timingFunction = Self.toolbarSilkTiming
+                    if beginTime > 0 {
+                        opacityAnim.beginTime = beginTime
+                        opacityAnim.fillMode = .backwards
+                    }
+                    opacityAnim.isRemovedOnCompletion = true
+                    layer.add(opacityAnim, forKey: "dotist.toolbar.opacity")
 
-        for item in items {
-            if let delay = staggerDelays[item], delay > 0 {
-                DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
-                    guard let self, self.toolbarRevealGeneration == generation else { return }
-                    applyItem(item, true)
+                    let scaleAnim = CABasicAnimation(keyPath: "transform")
+                    if visible {
+                        let startTransform = fromOpacity < 0.05
+                            ? CATransform3D.centeredScale(0.86, in: view.bounds)
+                            : fromTransform
+                        scaleAnim.fromValue = NSValue(caTransform3D: startTransform)
+                        scaleAnim.toValue = NSValue(caTransform3D: CATransform3DIdentity)
+                    } else {
+                        scaleAnim.fromValue = NSValue(caTransform3D: fromTransform)
+                        scaleAnim.toValue = NSValue(caTransform3D: CATransform3D.centeredScale(0.90, in: view.bounds))
+                    }
+                    scaleAnim.duration = duration
+                    scaleAnim.timingFunction = Self.toolbarSilkTiming
+                    if beginTime > 0 {
+                        scaleAnim.beginTime = beginTime
+                        scaleAnim.fillMode = .backwards
+                    }
+                    scaleAnim.isRemovedOnCompletion = true
+                    layer.add(scaleAnim, forKey: "dotist.toolbar.transform")
+                }
+
+                if hypot(fromPos.x - toPos.x, fromPos.y - toPos.y) > 0.25 {
+                    let posAnim = CABasicAnimation(keyPath: "position")
+                    posAnim.fromValue = NSValue(point: fromPos)
+                    posAnim.toValue = NSValue(point: toPos)
+                    posAnim.duration = duration
+                    posAnim.timingFunction = Self.toolbarSilkTiming
+                    if beginTime > 0 {
+                        posAnim.beginTime = beginTime
+                        posAnim.fillMode = .backwards
+                    }
+                    posAnim.isRemovedOnCompletion = true
+                    layer.add(posAnim, forKey: "dotist.toolbar.position")
                 }
             } else {
-                applyItem(item, shouldAnimate)
+                view.layer?.removeAnimation(forKey: "dotist.toolbar.opacity")
+                view.layer?.removeAnimation(forKey: "dotist.toolbar.position")
+                view.layer?.removeAnimation(forKey: "dotist.toolbar.transform")
+                view.alphaValue = targetAlpha
+                view.layer?.opacity = Float(targetAlpha)
+                if view.frame != targetFrame {
+                    view.frame = targetFrame
+                }
             }
         }
+        CATransaction.commit()
     }
 
     func syncAllToolbarHoverStates() {
@@ -574,7 +631,10 @@ extension MainPanelView {
                     view.animator().frame = shifted
                 }
             } else {
-                view.frame = shifted
+                if view.frame != shifted {
+                    view.layer?.removeAnimation(forKey: "dotist.toolbar.position")
+                    view.frame = shifted
+                }
             }
         }
     }
@@ -922,6 +982,11 @@ final class ToolbarIconButton: DotistPlainButton {
 
     override func hitTest(_ point: NSPoint) -> NSView? {
         guard isInteractable else { return nil }
+        if layer?.animation(forKey: "dotist.toolbar.opacity") != nil,
+           let pres = layer?.presentation(),
+           pres.opacity < 0.15 {
+            return nil
+        }
         return super.hitTest(point)
     }
 
