@@ -42,6 +42,7 @@ final class TaskRowCellView: NSTableCellView {
 
     private var inlineEditor: TaskEditorView?
     var hasActiveInlineEditor: Bool { inlineEditor != nil }
+    func focusInlineEditor() { inlineEditor?.focus() }
     private var trackingArea: NSTrackingArea?
     private var isHovered = false
     private var paintOnly = false
@@ -261,8 +262,6 @@ final class TaskRowCellView: NSTableCellView {
         // Inline editor vs static title + tags
         if isEditing {
             titleClipView.isHidden = true
-            metadataContainer.isHidden = true
-            actionsContainer.isHidden = true
             let minH = TaskRowMetrics.height(depth, titleHeight: 20)
             if let existing = inlineEditor {
                 existing.minRowHeight = minH
@@ -293,9 +292,10 @@ final class TaskRowCellView: NSTableCellView {
                     panel?.indentEditingTask(task.id, reverse: reverse)
                 }
                 ed.onBlur = { [weak panel] in
-                    _ = panel?.settleEditing(for: task.id, sealHistory: true)
+                    guard let panel, panel.activePopoverKind != .taskDue(task.id) else { return }
+                    _ = panel.settleEditing(for: task.id, sealHistory: true)
                 }
-                contentArea.addSubview(ed)
+                contentArea.addSubview(ed, positioned: .below, relativeTo: metadataContainer)
                 inlineEditor = ed
                 ed.focus(atWindowPoint: panel.editClickWindowPoint)
             }
@@ -304,7 +304,6 @@ final class TaskRowCellView: NSTableCellView {
             inlineEditor?.removeFromSuperview()
             inlineEditor = nil
             titleClipView.isHidden = isCarried
-            metadataContainer.isHidden = isCarried
 
             let titleParts = model.tags(for: task)
             titleLabel.title = (titleParts?.tags.isEmpty ?? true) ? task.title : (titleParts?.text ?? task.title)
@@ -340,215 +339,239 @@ final class TaskRowCellView: NSTableCellView {
                 titleClipView.addSubview(btn)
                 tagButtons.append(btn)
             }
+        }
 
-            // Metadata
-            let isCurrentFocus = model.isFocusedTask(task.id)
-            focusButton.isHidden = !isCurrentFocus
-            focusGlyph.tintColor = DotistDesign.accent
-            if isCurrentFocus {
-                focusButton.toolTip = model.text("当前聚焦，点击取消")
-                focusButton.setAccessibilityLabel(model.text("当前聚焦，点击取消"))
-                focusButton.onAction = { [weak panel] in
-                    panel?.model.setFocusedTask(nil)
-                    panel?.showNotice("已取消当前聚焦")
-                }
-            } else {
-                focusButton.toolTip = nil
-                focusButton.onAction = nil
-            }
-
-            let isTodayFocus = model.isTodayFocusTask(task.id)
-            todayFocusButton.isHidden = !isTodayFocus
-            todayFocusGlyph.tintColor = DotistDesign.accent
-            if isTodayFocus {
-                todayFocusButton.toolTip = model.text("今日重点，点击移出")
-                todayFocusButton.setAccessibilityLabel(model.text("今日重点，点击移出"))
-                todayFocusButton.onAction = { [weak panel] in
-                    panel?.model.removeFromTodayFocus(task.id)
-                    panel?.showNotice("已移出今日重点")
-                }
-            } else {
-                todayFocusButton.toolTip = nil
-                todayFocusButton.onAction = nil
-            }
-
-            let isYesterdayFocus = !task.completed && model.isYesterdayFocusTask(task.id)
-            yesterdayFocusLabel.isHidden = !isYesterdayFocus
-            if isYesterdayFocus {
-                yesterdayFocusLabel.title = model.text("昨日重点")
-                yesterdayFocusLabel.language = model.language
-                yesterdayFocusLabel.textColor = DotistDesign.accent
-            }
-
-            let showDueText = task.dueDate != nil && !row.hideDue
-            let parsedReminder = task.parsedReminder
-            let parsedRepeat = task.parsedRepeat
-            if showDueText || parsedReminder != nil || parsedRepeat != nil {
-                dueButton.isHidden = false
-                let now = Date()
-                let todayISO = now.dotistDay
-                let isOverdueDue = !task.completed && (task.dueDate.map { $0 < todayISO } ?? false)
-                let isExpiredReminder = !task.completed && (parsedReminder?.fireDate().map { $0 <= now } ?? false)
-                let isOverdue = isOverdueDue || isExpiredReminder
-                let isPendingReminder = !task.completed && model.notifications.pendingReminderTaskIDs.contains(task.id)
-                let metaColor: NSColor
-                if isOverdue {
-                    metaColor = DotistDesign.danger
-                } else if task.dueDate == todayISO || isPendingReminder {
-                    metaColor = DotistDesign.accent
-                } else {
-                    metaColor = DotistDesign.muted
-                }
-
-                // Red overdue date text already communicates overdue cleanly; reserve the
-                // exclamation badge for expired reminders whose due date is not itself overdue.
-                overdueGlyph.isHidden = !(isExpiredReminder && !isOverdueDue)
-                overdueGlyph.tintColor = DotistDesign.danger
-                repeatGlyph.isHidden = parsedRepeat == nil
-                repeatGlyph.tintColor = metaColor
-                reminderGlyph.isHidden = parsedReminder == nil
-                reminderGlyph.tintColor = metaColor
-
-                // Keep the trailing date compact: when a due date is visible, pair it with the
-                // repeat/reminder icon rather than duplicating prose like "每天 · 昨天" (full detail
-                // stays in the hover tooltip). Show repeat summary text when no due date is shown.
-                let labelText: String
-                if showDueText, let due = task.dueDate {
-                    labelText = model.dueLabel(due)
-                } else if let parsedRepeat {
-                    let repeatText = model.repeatSummary(for: parsedRepeat)
-                    if let reminder = parsedReminder {
-                        labelText = "\(repeatText) · \(reminder.timeString)"
-                    } else {
-                        labelText = repeatText
-                    }
-                } else if let reminder = parsedReminder {
-                    labelText = reminder.timeString
-                } else {
-                    labelText = ""
-                }
-                dueLabel.title = labelText
-                dueLabel.language = model.language
-                dueLabel.textColor = metaColor
-                dueLabel.isHidden = labelText.isEmpty
-
-                var tooltipParts: [String] = []
-                if isOverdueDue {
-                    tooltipParts.append(model.text("已逾期"))
-                } else if isExpiredReminder {
-                    tooltipParts.append(model.text("提醒已过期"))
-                }
-                if let due = task.dueDate { tooltipParts.append(model.dueLabel(due)) }
-                if let parsedRepeat { tooltipParts.append(model.repeatSummary(for: parsedRepeat)) }
-                if let parsedReminder { tooltipParts.append(model.reminderLabel(parsedReminder.rawValue)) }
-                let tooltip = tooltipParts.joined(separator: " · ")
-                dueButton.toolTip = tooltip.isEmpty ? nil : tooltip
-
-                if showDueText, let due = task.dueDate {
-                    let dueStr = model.dueLabel(due)
-                    dueButton.setAccessibilityLabel(model.text("到期日 {date}，点击修改").replacingOccurrences(of: "{date}", with: dueStr))
-                } else {
-                    dueButton.setAccessibilityLabel(tooltip)
-                }
-                dueButton.setAccessibilityIdentifier("task-due:\(task.id)")
-                dueButton.onAction = { [weak panel, weak dueButton] in
-                    guard let panel, let dueButton else { return }
-                    panel.openDuePopover(for: task, anchor: dueButton)
-                }
-            } else {
-                dueButton.isHidden = true
-                overdueGlyph.isHidden = true
-                repeatGlyph.isHidden = true
-                reminderGlyph.isHidden = true
-                dueLabel.isHidden = true
-                dueButton.toolTip = nil
-            }
-
-            if row.allTasks, panel.state.groupID == nil, let grp = model.group(for: task) {
-                groupLabel.isHidden = false
-                groupLabel.title = grp.name
-                groupLabel.language = model.language
-            } else {
-                groupLabel.isHidden = true
-            }
-
-            if !children.isEmpty {
-                progressLabel.isHidden = false
-                let done = children.filter(\.completed).count
-                progressLabel.title = "\(done)/\(children.count)"
-                progressLabel.language = model.language
-                progressLabel.setAccessibilityIdentifier("task-progress:\(task.id)")
-                progressLabel.setAccessibilityLabel(
-                    model.text("子任务 {done}/{total}")
-                        .replacingOccurrences(of: "{done}", with: "\(done)")
-                        .replacingOccurrences(of: "{total}", with: "\(children.count)")
-                )
-            } else {
-                progressLabel.isHidden = true
-            }
-
-            // Hover actions & panel theme hover tint
-            let panelTint = model.themeColor(forGroup: panel.state.groupID)
-            for btn in [focusButton, todayFocusButton, dueButton, focusActionBtn, addSubtaskBtn, deleteBtn, pickDueBtn, deferTodayBtn] {
-                btn.glassTintColor = panelTint
-            }
-
-            let canFocus = isCurrentFocus || !task.completed
-            focusActionBtn.isHidden = !canFocus
-            if canFocus {
-                focusActionGlyph.tintColor = isCurrentFocus ? DotistDesign.accent : DotistDesign.muted
-                focusActionBtn.onHoverChange = { [weak focusActionGlyph] hovering in
-                    focusActionGlyph?.tintColor = (isCurrentFocus || hovering) ? DotistDesign.accent : DotistDesign.muted
-                }
-                let focusTip = model.text(isCurrentFocus ? "取消当前聚焦" : "设为当前聚焦")
-                focusActionBtn.toolTip = focusTip
-                focusActionBtn.setAccessibilityLabel(focusTip)
-                focusActionBtn.onAction = { [weak panel] in
-                    guard let panel else { return }
-                    let nowFocused = panel.model.toggleFocusedTask(task)
-                    panel.showNotice(nowFocused ? "已设为当前聚焦" : "已取消当前聚焦")
-                }
-            } else {
-                focusActionBtn.onHoverChange = nil
-                focusActionBtn.toolTip = nil
-                focusActionBtn.onAction = nil
-            }
-
-            addSubtaskBtn.isHidden = depth >= 4
-            addSubtaskBtn.toolTip = model.text("添加子任务")
-            addSubtaskBtn.setAccessibilityLabel(model.text("添加子任务 {title}").replacingOccurrences(of: "{title}", with: task.title))
-            addSubtaskBtn.onAction = { [weak panel] in panel?.startDraft(after: task, asChild: true) }
-
-            pickDueBtn.isHidden = task.dueDate != nil || task.parsedReminder != nil || task.parsedRepeat != nil
-            pickDueBtn.toolTip = model.text("设置到期日")
-            pickDueBtn.setAccessibilityLabel(model.text("设置到期日 {title}").replacingOccurrences(of: "{title}", with: task.title))
-            pickDueBtn.onAction = { [weak panel, weak pickDueBtn] in
-                guard let panel, let pickDueBtn else { return }
-                panel.openDuePopover(for: task, anchor: pickDueBtn)
-            }
-
-            let isOverdueOpenTask = !task.completed && (task.dueDate.map { $0 < Date().dotistDay } ?? false)
-            deferTodayBtn.isHidden = !isOverdueOpenTask
-            if isOverdueOpenTask {
-                deferTodayBtn.toolTip = model.text("顺延到今天")
-                deferTodayBtn.setAccessibilityLabel(model.text("顺延到今天"))
-                deferTodayBtn.onAction = { [weak panel] in
-                    panel?.model.deferTaskToToday(task)
-                    panel?.showNotice("已顺延到今天")
-                }
-            } else {
-                deferTodayBtn.toolTip = nil
-                deferTodayBtn.onAction = nil
-            }
-
-            deleteBtn.toolTip = model.text("删除")
-            deleteBtn.setAccessibilityLabel(model.text("删除 {title}").replacingOccurrences(of: "{title}", with: task.title))
-            deleteBtn.onAction = { [weak panel] in
+        // Metadata (kept visible & interactive during inline editing too)
+        metadataContainer.isHidden = isCarried
+        let isCurrentFocus = model.isFocusedTask(task.id)
+        focusButton.isHidden = !isCurrentFocus
+        focusGlyph.tintColor = DotistDesign.accent
+        if isCurrentFocus {
+            focusButton.toolTip = model.text("当前聚焦，点击取消")
+            focusButton.setAccessibilityLabel(model.text("当前聚焦，点击取消"))
+            focusButton.onAction = { [weak self, weak panel] in
                 guard let panel else { return }
-                if panel.editingTaskID == task.id { panel.clearEditing() }
-                if panel.draftAfterTaskID == task.id { panel.clearInputs() }
-                panel.model.delete(task)
+                let wasEditing = panel.editingTaskID == task.id
+                if wasEditing { panel.checkpointEditingForCaretMove(for: task.id) }
+                panel.model.setFocusedTask(nil)
+                panel.showNotice("已取消当前聚焦")
+                if wasEditing { self?.focusInlineEditor() }
             }
+        } else {
+            focusButton.toolTip = nil
+            focusButton.onAction = nil
+        }
+
+        let isTodayFocus = model.isTodayFocusTask(task.id)
+        todayFocusButton.isHidden = !isTodayFocus
+        todayFocusGlyph.tintColor = DotistDesign.accent
+        if isTodayFocus {
+            todayFocusButton.toolTip = model.text("今日重点，点击移出")
+            todayFocusButton.setAccessibilityLabel(model.text("今日重点，点击移出"))
+            todayFocusButton.onAction = { [weak self, weak panel] in
+                guard let panel else { return }
+                let wasEditing = panel.editingTaskID == task.id
+                if wasEditing { panel.checkpointEditingForCaretMove(for: task.id) }
+                panel.model.removeFromTodayFocus(task.id)
+                panel.showNotice("已移出今日重点")
+                if wasEditing { self?.focusInlineEditor() }
+            }
+        } else {
+            todayFocusButton.toolTip = nil
+            todayFocusButton.onAction = nil
+        }
+
+        let isYesterdayFocus = !task.completed && model.isYesterdayFocusTask(task.id)
+        yesterdayFocusLabel.isHidden = !isYesterdayFocus
+        if isYesterdayFocus {
+            yesterdayFocusLabel.title = model.text("昨日重点")
+            yesterdayFocusLabel.language = model.language
+            yesterdayFocusLabel.textColor = DotistDesign.accent
+        }
+
+        let showDueText = task.dueDate != nil && !row.hideDue
+        let parsedReminder = task.parsedReminder
+        let parsedRepeat = task.parsedRepeat
+        if showDueText || parsedReminder != nil || parsedRepeat != nil {
+            dueButton.isHidden = false
+            let now = Date()
+            let todayISO = now.dotistDay
+            let isOverdueDue = !task.completed && (task.dueDate.map { $0 < todayISO } ?? false)
+            let isExpiredReminder = !task.completed && (parsedReminder?.fireDate().map { $0 <= now } ?? false)
+            let isOverdue = isOverdueDue || isExpiredReminder
+            let isPendingReminder = !task.completed && model.notifications.pendingReminderTaskIDs.contains(task.id)
+            let metaColor: NSColor
+            if isOverdue {
+                metaColor = DotistDesign.danger
+            } else if task.dueDate == todayISO || isPendingReminder {
+                metaColor = DotistDesign.accent
+            } else {
+                metaColor = DotistDesign.muted
+            }
+
+            // Red overdue date text already communicates overdue cleanly; reserve the
+            // exclamation badge for expired reminders whose due date is not itself overdue.
+            overdueGlyph.isHidden = !(isExpiredReminder && !isOverdueDue)
+            overdueGlyph.tintColor = DotistDesign.danger
+            repeatGlyph.isHidden = parsedRepeat == nil
+            repeatGlyph.tintColor = metaColor
+            reminderGlyph.isHidden = parsedReminder == nil
+            reminderGlyph.tintColor = metaColor
+
+            // Keep the trailing date compact: when a due date is visible, pair it with the
+            // repeat/reminder icon rather than duplicating prose like "每天 · 昨天" (full detail
+            // stays in the hover tooltip). Show repeat summary text when no due date is shown.
+            let labelText: String
+            if showDueText, let due = task.dueDate {
+                labelText = model.dueLabel(due)
+            } else if let parsedRepeat {
+                let repeatText = model.repeatSummary(for: parsedRepeat)
+                if let reminder = parsedReminder {
+                    labelText = "\(repeatText) · \(reminder.timeString)"
+                } else {
+                    labelText = repeatText
+                }
+            } else if let reminder = parsedReminder {
+                labelText = reminder.timeString
+            } else {
+                labelText = ""
+            }
+            dueLabel.title = labelText
+            dueLabel.language = model.language
+            dueLabel.textColor = metaColor
+            dueLabel.isHidden = labelText.isEmpty
+
+            var tooltipParts: [String] = []
+            if isOverdueDue {
+                tooltipParts.append(model.text("已逾期"))
+            } else if isExpiredReminder {
+                tooltipParts.append(model.text("提醒已过期"))
+            }
+            if let due = task.dueDate { tooltipParts.append(model.dueLabel(due)) }
+            if let parsedRepeat { tooltipParts.append(model.repeatSummary(for: parsedRepeat)) }
+            if let parsedReminder { tooltipParts.append(model.reminderLabel(parsedReminder.rawValue)) }
+            let tooltip = tooltipParts.joined(separator: " · ")
+            dueButton.toolTip = tooltip.isEmpty ? nil : tooltip
+
+            if showDueText, let due = task.dueDate {
+                let dueStr = model.dueLabel(due)
+                dueButton.setAccessibilityLabel(model.text("到期日 {date}，点击修改").replacingOccurrences(of: "{date}", with: dueStr))
+            } else {
+                dueButton.setAccessibilityLabel(tooltip)
+            }
+            dueButton.setAccessibilityIdentifier("task-due:\(task.id)")
+            dueButton.onAction = { [weak panel, weak dueButton] in
+                guard let panel, let dueButton else { return }
+                if panel.editingTaskID == task.id { panel.checkpointEditingForCaretMove(for: task.id) }
+                panel.openDuePopover(for: task, anchor: dueButton)
+            }
+        } else {
+            dueButton.isHidden = true
+            overdueGlyph.isHidden = true
+            repeatGlyph.isHidden = true
+            reminderGlyph.isHidden = true
+            dueLabel.isHidden = true
+            dueButton.toolTip = nil
+        }
+
+        if row.allTasks, panel.state.groupID == nil, let grp = model.group(for: task) {
+            groupLabel.isHidden = false
+            groupLabel.title = grp.name
+            groupLabel.language = model.language
+        } else {
+            groupLabel.isHidden = true
+        }
+
+        if !children.isEmpty {
+            progressLabel.isHidden = false
+            let done = children.filter(\.completed).count
+            progressLabel.title = "\(done)/\(children.count)"
+            progressLabel.language = model.language
+            progressLabel.setAccessibilityIdentifier("task-progress:\(task.id)")
+            progressLabel.setAccessibilityLabel(
+                model.text("子任务 {done}/{total}")
+                    .replacingOccurrences(of: "{done}", with: "\(done)")
+                    .replacingOccurrences(of: "{total}", with: "\(children.count)")
+            )
+        } else {
+            progressLabel.isHidden = true
+        }
+
+        // Hover / editing actions & panel theme hover tint
+        let panelTint = model.themeColor(forGroup: panel.state.groupID)
+        for btn in [focusButton, todayFocusButton, dueButton, focusActionBtn, addSubtaskBtn, deleteBtn, pickDueBtn, deferTodayBtn] {
+            btn.glassTintColor = panelTint
+        }
+
+        let canFocus = isCurrentFocus || !task.completed
+        focusActionBtn.isHidden = !canFocus
+        if canFocus {
+            focusActionGlyph.tintColor = isCurrentFocus ? DotistDesign.accent : DotistDesign.muted
+            focusActionBtn.onHoverChange = { [weak focusActionGlyph] hovering in
+                focusActionGlyph?.tintColor = (isCurrentFocus || hovering) ? DotistDesign.accent : DotistDesign.muted
+            }
+            let focusTip = model.text(isCurrentFocus ? "取消当前聚焦" : "设为当前聚焦")
+            focusActionBtn.toolTip = focusTip
+            focusActionBtn.setAccessibilityLabel(focusTip)
+            focusActionBtn.onAction = { [weak self, weak panel] in
+                guard let panel else { return }
+                let wasEditing = panel.editingTaskID == task.id
+                if wasEditing { panel.checkpointEditingForCaretMove(for: task.id) }
+                let nowFocused = panel.model.toggleFocusedTask(task)
+                panel.showNotice(nowFocused ? "已设为当前聚焦" : "已取消当前聚焦")
+                if wasEditing { self?.focusInlineEditor() }
+            }
+        } else {
+            focusActionBtn.onHoverChange = nil
+            focusActionBtn.toolTip = nil
+            focusActionBtn.onAction = nil
+        }
+
+        addSubtaskBtn.isHidden = depth >= 4
+        addSubtaskBtn.toolTip = model.text("添加子任务")
+        addSubtaskBtn.setAccessibilityLabel(model.text("添加子任务 {title}").replacingOccurrences(of: "{title}", with: task.title))
+        addSubtaskBtn.onAction = { [weak panel] in
+            guard let panel else { return }
+            if panel.editingTaskID == task.id {
+                _ = panel.settleEditing(for: task.id, sealHistory: true, restorePendingDraft: false)
+            }
+            panel.startDraft(after: task, asChild: true)
+        }
+
+        pickDueBtn.isHidden = task.dueDate != nil || task.parsedReminder != nil || task.parsedRepeat != nil
+        pickDueBtn.toolTip = model.text("设置到期日")
+        pickDueBtn.setAccessibilityLabel(model.text("设置到期日 {title}").replacingOccurrences(of: "{title}", with: task.title))
+        pickDueBtn.onAction = { [weak panel, weak pickDueBtn] in
+            guard let panel, let pickDueBtn else { return }
+            if panel.editingTaskID == task.id { panel.checkpointEditingForCaretMove(for: task.id) }
+            panel.openDuePopover(for: task, anchor: pickDueBtn)
+        }
+
+        let isOverdueOpenTask = !task.completed && (task.dueDate.map { $0 < Date().dotistDay } ?? false)
+        deferTodayBtn.isHidden = !isOverdueOpenTask
+        if isOverdueOpenTask {
+            deferTodayBtn.toolTip = model.text("顺延到今天")
+            deferTodayBtn.setAccessibilityLabel(model.text("顺延到今天"))
+            deferTodayBtn.onAction = { [weak self, weak panel] in
+                guard let panel else { return }
+                let wasEditing = panel.editingTaskID == task.id
+                if wasEditing { panel.checkpointEditingForCaretMove(for: task.id) }
+                panel.model.deferTaskToToday(task)
+                panel.showNotice("已顺延到今天")
+                if wasEditing { self?.focusInlineEditor() }
+            }
+        } else {
+            deferTodayBtn.toolTip = nil
+            deferTodayBtn.onAction = nil
+        }
+
+        deleteBtn.toolTip = model.text("删除")
+        deleteBtn.setAccessibilityLabel(model.text("删除 {title}").replacingOccurrences(of: "{title}", with: task.title))
+        deleteBtn.onAction = { [weak panel] in
+            guard let panel else { return }
+            if panel.editingTaskID == task.id { panel.clearEditing() }
+            if panel.draftAfterTaskID == task.id { panel.clearInputs() }
+            panel.model.delete(task)
         }
 
         checkmark.isHidden = isCarried
@@ -565,7 +588,7 @@ final class TaskRowCellView: NSTableCellView {
         let focused = focusedOverride ?? (window?.firstResponder === self)
         let isEditing = panel.editingTaskID == task.id
         let isDragging = panel.drag != nil || panel.model.dragId != nil
-        let showActions = !isEditing && !carried && !isDragging && (isHovered || focused || panel.activePopoverKind == .taskDue(task.id))
+        let showActions = !carried && !isDragging && (isEditing || isHovered || focused || panel.activePopoverKind == .taskDue(task.id))
 
         let bgState = TaskRowBackgroundState(hovered: isHovered, selected: selected, editing: isEditing, dragging: isDragging, carried: carried)
         let bgColor = DotistDesign.resolve(DotistDesign.rule, opacity: bgState.opacity, in: effectiveAppearance)
@@ -744,7 +767,16 @@ final class TaskRowCellView: NSTableCellView {
         let tWidth = TaskRowLayout.titleWidth(rowWidth: cb.width, depth: depth, editing: isEditing, metadataWidth: mx)
         if let ed = inlineEditor {
             let lead = TaskRowMetrics.textX(depth) - TaskRowMetrics.inset
-            ed.frame = CGRect(x: lead, y: 0, width: max(40, cb.width - lead), height: cb.height)
+            let rightLimit: CGFloat
+            if !actionsContainer.isHidden && actionW > 0 {
+                rightLimit = actionsContainer.frame.minX - 6
+            } else if !metadataContainer.isHidden && mx > 0 {
+                rightLimit = metadataContainer.frame.minX - 8
+            } else {
+                rightLimit = cb.width
+            }
+            ed.frame = CGRect(x: lead, y: 0, width: max(40, rightLimit - lead), height: cb.height)
+            titleClipView.layer?.mask = nil
         } else {
             let tFrame = TaskRowLayout.titleFrame(in: cb, depth: depth, titleWidth: tWidth, titleHeight: 20)
             titleClipView.frame = tFrame

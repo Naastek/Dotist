@@ -25,9 +25,11 @@ extension MainPanelView {
         let submittedDate = composerDate
         let submittedReminderAt = composerReminderAt
         let submittedRepeatRule = composerRepeatRule
+        let submittedFocus = composerWillFocus
         let shouldAutoEnableNotifications = submittedReminderAt != nil && !model.settings.notificationsEnabled
         let selectedCategory = dropGroupIDs.contains(category) ? category : DotistGroup.inboxID
         composerSubmitting = true
+        var created: DotistTask?
         model.change(completed: { [weak self] in
             guard let self else { return }
             self.composerSubmitting = false
@@ -44,12 +46,18 @@ extension MainPanelView {
             if self.composerRepeatRule == submittedRepeatRule {
                 self.composerRepeatRule = nil
             }
+            if self.composerWillFocus == submittedFocus {
+                self.composerWillFocus = false
+            }
+            if submittedFocus, let created {
+                self.model.setFocusedTask(created.id)
+            }
             if shouldAutoEnableNotifications {
                 self.model.enableNotificationsForReminderIfNeeded()
             }
             self.updateComposerBar()
         }, failed: { [weak self] in self?.composerSubmitting = false }) {
-            _ = try $0.addTask(
+            created = try $0.addTask(
                 title: entry.title,
                 category: selectedCategory,
                 dueDate: entry.day,
@@ -72,13 +80,29 @@ extension MainPanelView {
         }
     }
 
-    func saveGroupDraft(_ group: DotistGroup, continuing: Bool) {
+    func saveGroupDraft(_ group: DotistGroup, continuing: Bool, asChildAfterSave: Bool = false) {
         guard addingToGroup == group.id, !groupSubmitting else { return }
         let rawTitle = groupTitles[group.id] ?? ""
         guard let title = TaskDraftFlow.newTaskTitleToSave(rawTitle) else { clearInputs(); reloadListEntries(); return }
         let sessionToken = draftSessionToken
         savingGroupDraftSessionToken = sessionToken
-        let snapshot = FailedDraftSnapshot(sessionToken: sessionToken, anchorID: nil, groupID: group.id, title: rawTitle, parentID: nil, height: 32)
+        let submittedDueDate = draftDueDate
+        let submittedReminderAt = draftReminderAt
+        let submittedRepeatRule = draftRepeatRule
+        let submittedFocused = draftFocused
+        let shouldAutoEnableNotifications = submittedReminderAt != nil && !model.settings.notificationsEnabled
+        let snapshot = FailedDraftSnapshot(
+            sessionToken: sessionToken,
+            anchorID: nil,
+            groupID: group.id,
+            title: rawTitle,
+            parentID: nil,
+            height: 32,
+            dueDate: submittedDueDate,
+            reminderAt: submittedReminderAt,
+            repeatRule: submittedRepeatRule,
+            focused: submittedFocused
+        )
         var created: DotistTask?
         model.change(completed: { [weak self] in
             guard let self else { return }
@@ -86,12 +110,18 @@ extension MainPanelView {
                 self.savingGroupDraftSessionToken = nil
             }
             self.failedDraftRecoveryQueue.removeAll { $0.sessionToken == sessionToken }
+            if submittedFocused, let created {
+                self.model.setFocusedTask(created.id)
+            }
+            if shouldAutoEnableNotifications {
+                self.model.enableNotificationsForReminderIfNeeded()
+            }
             guard self.addingToGroup == group.id,
                   self.editingTaskID == nil,
                   self.draftAfterTaskID == nil,
                   self.draftSessionToken == sessionToken else { return }
             self.clearInputs()
-            if continuing, let created { self.startDraft(after: created) }
+            if continuing, let created { self.startDraft(after: created, asChild: asChildAfterSave) }
             else { self.reloadListEntries() }
         }, failed: { [weak self] in
             guard let self else { return }
@@ -102,7 +132,13 @@ extension MainPanelView {
             self.showNotice(self.model.error ?? self.model.text("无法保存任务"))
             self.model.error = nil
         }) {
-            created = try $0.addTask(title: title, category: group.id)
+            created = try $0.addTask(
+                title: title,
+                category: group.id,
+                dueDate: submittedDueDate,
+                reminderAt: submittedReminderAt,
+                repeatRule: submittedRepeatRule
+            )
         }
     }
 
@@ -173,6 +209,10 @@ extension MainPanelView {
 
     private func restoreDraftSnapshot(_ snapshot: FailedDraftSnapshot) {
         draftSessionToken &+= 1
+        draftDueDate = snapshot.dueDate
+        draftReminderAt = snapshot.reminderAt
+        draftRepeatRule = snapshot.repeatRule
+        draftFocused = snapshot.focused
         if let anchorID = snapshot.anchorID, model.tasks.contains(where: { $0.id == anchorID }) {
             draftAfterTaskID = anchorID
             draftTitle = snapshot.title
@@ -202,22 +242,53 @@ extension MainPanelView {
         let titleToSave = TaskDraftFlow.newTaskTitleToSave(rawDraft)
         let parent = draftParentID
         let savedHeight = draftHeight
+        let submittedDueDate = draftDueDate
+        let submittedReminderAt = draftReminderAt
+        let submittedRepeatRule = draftRepeatRule
+        let submittedFocused = draftFocused
+        let shouldAutoEnableNotifications = submittedReminderAt != nil && !model.settings.notificationsEnabled
         let task = model.tasks.first(where: { $0.id == anchorID })
         let sessionToken = draftSessionToken
-        let snapshot = FailedDraftSnapshot(sessionToken: sessionToken, anchorID: anchorID, groupID: nil, title: rawDraft, parentID: parent, height: savedHeight)
+        let snapshot = FailedDraftSnapshot(
+            sessionToken: sessionToken,
+            anchorID: anchorID,
+            groupID: nil,
+            title: rawDraft,
+            parentID: parent,
+            height: savedHeight,
+            dueDate: submittedDueDate,
+            reminderAt: submittedReminderAt,
+            repeatRule: submittedRepeatRule,
+            focused: submittedFocused
+        )
         clearDraft()
         reloadListEntries()
         if let task, let titleToSave {
+            var created: DotistTask?
             model.change(sealHistory: sealHistory, completed: { [weak self] in
-                self?.failedDraftRecoveryQueue.removeAll { $0.sessionToken == sessionToken }
+                guard let self else { return }
+                self.failedDraftRecoveryQueue.removeAll { $0.sessionToken == sessionToken }
+                if submittedFocused, let created {
+                    self.model.setFocusedTask(created.id)
+                }
+                if shouldAutoEnableNotifications {
+                    self.model.enableNotificationsForReminderIfNeeded()
+                }
             }, failed: { [weak self] in
                 self?.preserveFailedDraft(snapshot)
             }) { store in
-                let newTask = try store.addTask(title: titleToSave, category: task.category, parentId: parent,
-                                                dueDate: task.dueDate)
+                let newTask = try store.addTask(
+                    title: titleToSave,
+                    category: task.category,
+                    parentId: parent,
+                    dueDate: submittedDueDate,
+                    reminderAt: submittedReminderAt,
+                    repeatRule: submittedRepeatRule
+                )
                 let hierarchy = TaskHierarchy(try store.listTasks())
                 let anchor = ([task] + hierarchy.ancestors(of: task.id)).first { $0.parentId == parent }
                 if let anchor { try store.reorder(newTask.id, relativeTo: anchor.id, after: true, allTasks: false) }
+                created = newTask
             }
             return true
         }
@@ -234,17 +305,50 @@ extension MainPanelView {
         }
         let rawTitle = groupTitles[groupID] ?? ""
         let titleToSave = TaskDraftFlow.newTaskTitleToSave(rawTitle)
+        let submittedDueDate = draftDueDate
+        let submittedReminderAt = draftReminderAt
+        let submittedRepeatRule = draftRepeatRule
+        let submittedFocused = draftFocused
+        let shouldAutoEnableNotifications = submittedReminderAt != nil && !model.settings.notificationsEnabled
         let sessionToken = draftSessionToken
-        let snapshot = FailedDraftSnapshot(sessionToken: sessionToken, anchorID: nil, groupID: groupID, title: rawTitle, parentID: nil, height: 32)
+        let snapshot = FailedDraftSnapshot(
+            sessionToken: sessionToken,
+            anchorID: nil,
+            groupID: groupID,
+            title: rawTitle,
+            parentID: nil,
+            height: 32,
+            dueDate: submittedDueDate,
+            reminderAt: submittedReminderAt,
+            repeatRule: submittedRepeatRule,
+            focused: submittedFocused
+        )
         addingToGroup = nil
         groupTitles.removeValue(forKey: groupID)
+        clearDraft()
         reloadListEntries()
         if let titleToSave, model.groups.contains(where: { $0.id == groupID }) {
+            var created: DotistTask?
             model.change(sealHistory: sealHistory, completed: { [weak self] in
-                self?.failedDraftRecoveryQueue.removeAll { $0.sessionToken == sessionToken }
+                guard let self else { return }
+                self.failedDraftRecoveryQueue.removeAll { $0.sessionToken == sessionToken }
+                if submittedFocused, let created {
+                    self.model.setFocusedTask(created.id)
+                }
+                if shouldAutoEnableNotifications {
+                    self.model.enableNotificationsForReminderIfNeeded()
+                }
             }, failed: { [weak self] in
                 self?.preserveFailedDraft(snapshot)
-            }) { _ = try $0.addTask(title: titleToSave, category: groupID) }
+            }) {
+                created = try $0.addTask(
+                    title: titleToSave,
+                    category: groupID,
+                    dueDate: submittedDueDate,
+                    reminderAt: submittedReminderAt,
+                    repeatRule: submittedRepeatRule
+                )
+            }
             return true
         }
         if sealHistory { model.sealUndoHistory() }
@@ -331,9 +435,72 @@ extension MainPanelView {
     }
 
     func clearEditing() { editingTaskID = nil; editedTitle = ""; editHeight = 32; editClickWindowPoint = nil; pendingEdit = nil }
-    func clearDraft() { draftAfterTaskID = nil; draftTitle = ""; draftParentID = nil; draftHeight = 32 }
+    func clearDraft() {
+        draftAfterTaskID = nil
+        draftTitle = ""
+        draftParentID = nil
+        draftHeight = 32
+        draftDueDate = nil
+        draftReminderAt = nil
+        draftRepeatRule = nil
+        draftFocused = false
+        if activePopoverKind == .draftDue {
+            activePopover?.close()
+            clearPopoverState(closedKind: .draftDue, recordRecentClose: false)
+        }
+    }
     func clearInputs() {
         clearDraft(); clearEditing(); addingToGroup = nil; groupTitles.removeAll()
+    }
+
+    func openDraftDuePopover(anchor: NSView) {
+        togglePopover(.draftDue, anchor: anchor) { [weak self] pop in
+            guard let self else { return nil }
+            let config = TaskScheduleConfig(
+                reminderAt: self.draftReminderAt,
+                repeatRule: self.draftRepeatRule,
+                allowsRepeat: true,
+                onScheduleChange: { [weak self] dueDate, reminderAt, repeatRule in
+                    guard let self else { return }
+                    self.draftDueDate = dueDate
+                    self.draftReminderAt = reminderAt
+                    self.draftRepeatRule = repeatRule
+                    self.reloadListEntries()
+                }
+            )
+            return RangeCalendarViewController(
+                model: self.model,
+                start: self.draftDueDate ?? "",
+                end: self.draftDueDate ?? "",
+                single: true,
+                choose: { _, _ in },
+                close: { [weak pop] in pop?.close() },
+                clear: { [weak self] in
+                    guard let self else { return }
+                    self.draftDueDate = nil
+                    self.reloadListEntries()
+                },
+                scheduleConfig: config
+            )
+        }
+    }
+
+    func focusActiveInlineEditor() {
+        let visible = taskTableView.rows(in: taskTableView.visibleRect)
+        let rowIndices = visible.length > 0
+            ? Array(visible.location..<(visible.location + visible.length))
+            : Array(0..<taskTableView.numberOfRows)
+        for rowIdx in rowIndices {
+            let cell = taskTableView.view(atColumn: 0, row: rowIdx, makeIfNecessary: false)
+            if let taskCell = cell as? TaskRowCellView, taskCell.hasActiveInlineEditor {
+                taskCell.focusInlineEditor()
+                return
+            }
+            if let draftCell = cell as? DraftRowCellView, draftCell.hasActiveEditor {
+                draftCell.focusEditor()
+                return
+            }
+        }
     }
 
     func startDraft(after task: DotistTask, asChild: Bool = false) {
@@ -341,12 +508,13 @@ extension MainPanelView {
         draftSessionToken &+= 1
         draftAfterTaskID = task.id
         draftParentID = asChild && model.depth(of: task) < 4 ? task.id : task.parentId
+        draftDueDate = task.dueDate
         let depth = draftParentID.flatMap { id in model.tasks.first { $0.id == id } }.map { model.depth(of: $0) + 1 } ?? 0
         draftHeight = TaskRowMetrics.height(depth, titleHeight: 20)
         reloadListEntries()
     }
 
-    func saveDraft(after task: DotistTask, continueEditing: Bool) {
+    func saveDraft(after task: DotistTask, continueEditing: Bool, asChildAfterSave: Bool = false) {
         guard draftAfterTaskID == task.id, !draftSaving else { return }
         let rawDraft = draftTitle
         guard let title = TaskDraftFlow.newTaskTitleToSave(rawDraft) else { clearDraft(); reloadListEntries(); return }
@@ -354,7 +522,23 @@ extension MainPanelView {
         savingDraftSessionToken = sessionToken
         let parent = draftParentID
         let savedHeight = draftHeight
-        let snapshot = FailedDraftSnapshot(sessionToken: sessionToken, anchorID: task.id, groupID: nil, title: rawDraft, parentID: parent, height: savedHeight)
+        let submittedDueDate = draftDueDate
+        let submittedReminderAt = draftReminderAt
+        let submittedRepeatRule = draftRepeatRule
+        let submittedFocused = draftFocused
+        let shouldAutoEnableNotifications = submittedReminderAt != nil && !model.settings.notificationsEnabled
+        let snapshot = FailedDraftSnapshot(
+            sessionToken: sessionToken,
+            anchorID: task.id,
+            groupID: nil,
+            title: rawDraft,
+            parentID: parent,
+            height: savedHeight,
+            dueDate: submittedDueDate,
+            reminderAt: submittedReminderAt,
+            repeatRule: submittedRepeatRule,
+            focused: submittedFocused
+        )
         var created: DotistTask?
         model.change(completed: { [weak self] in
             guard let self else { return }
@@ -362,12 +546,18 @@ extension MainPanelView {
                 self.savingDraftSessionToken = nil
             }
             self.failedDraftRecoveryQueue.removeAll { $0.sessionToken == sessionToken }
+            if submittedFocused, let created {
+                self.model.setFocusedTask(created.id)
+            }
+            if shouldAutoEnableNotifications {
+                self.model.enableNotificationsForReminderIfNeeded()
+            }
             guard self.draftAfterTaskID == task.id,
                   self.editingTaskID == nil,
                   self.addingToGroup == nil,
                   self.draftSessionToken == sessionToken else { return }
             self.clearDraft()
-            if continueEditing, let created { self.startDraft(after: created) }
+            if continueEditing, let created { self.startDraft(after: created, asChild: asChildAfterSave) }
             else { self.reloadListEntries() }
         }, failed: { [weak self] in
             guard let self else { return }
@@ -378,8 +568,14 @@ extension MainPanelView {
             self.showNotice(self.model.error ?? self.model.text("无法保存任务"))
             self.model.error = nil
         }) { store in
-            let newTask = try store.addTask(title: title, category: task.category, parentId: parent,
-                                            dueDate: task.dueDate)
+            let newTask = try store.addTask(
+                title: title,
+                category: task.category,
+                parentId: parent,
+                dueDate: submittedDueDate,
+                reminderAt: submittedReminderAt,
+                repeatRule: submittedRepeatRule
+            )
             let hierarchy = TaskHierarchy(try store.listTasks())
             let anchor = ([task] + hierarchy.ancestors(of: task.id)).first { $0.parentId == parent }
             if let anchor { try store.reorder(newTask.id, relativeTo: anchor.id, after: true, allTasks: false) }

@@ -27,6 +27,10 @@ extension DotistDelegate {
                 self.closeWindow(event.window ?? NSApp.keyWindow)
                 return nil
             }
+            if mods == .command, event.charactersIgnoringModifiers == "," {
+                self.showSettings()
+                return nil
+            }
             for action in DotistShortcutAction.allCases where self.model.settings.shortcutScopes[action.scopeKey] == "app" {
                 let value = action.binding(in: self.model.settings)
                 // Menu key equivalents and this monitor both see the event; let exactly one of them act.

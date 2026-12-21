@@ -50,8 +50,8 @@ final class EditDragAndInteractionRegressionTests: XCTestCase {
         panel.refreshCachedFramesFromTable()
     }
 
-    /// F-05 + Optical Baseline: editing row expands horizontally across hidden metadata
-    /// and vertically across full row height while keeping the text line optically centered.
+    /// F-05 + Optical Baseline: editing row keeps right-side actions & metadata visible,
+    /// reserves non-overlapping width for them, and keeps text optically centered across single/multi-line edits.
     func testEditingRowFillsFullWidthAndHeightAndPreservesOpticalBaseline() async throws {
         XCTAssertEqual(TaskRowLayout.titleWidth(rowWidth: 332, depth: 0, editing: true, metadataWidth: 110), 306, accuracy: 0.5)
         XCTAssertEqual(TaskRowLayout.titleWidth(rowWidth: 332, depth: 0, editing: false, metadataWidth: 110), 188, accuracy: 0.5)
@@ -79,13 +79,25 @@ final class EditDragAndInteractionRegressionTests: XCTestCase {
         panel.beginEditing(task)
         try await pumpPanel(panel)
 
-        let editorView = try XCTUnwrap(firstView(of: TaskEditorView.self, in: panel))
+        let cell = try XCTUnwrap(
+            allSubviews(in: panel).compactMap { $0 as? TaskRowCellView }.first {
+                $0.accessibilityIdentifier() == "task-row:\(task.id)"
+            }
+        )
+        let editorView = try XCTUnwrap(firstView(of: TaskEditorView.self, in: cell))
         let editor = editorView.textView
         let editorFrameInPanel = panel.convert(editor.bounds, from: editor)
-        // Grouped row spans x = 24..348 (width 324, with 8pt group child indent). textX(0) - inset = 26,
-        // so editor width must be 324 - 26 = 298 instead of being truncated by the hidden metadata column.
-        XCTAssertEqual(editorFrameInPanel.width, 298, accuracy: 1.5,
-                       "Editing TaskTextView must expand across hidden metadata width")
+        let focusBtn = try XCTUnwrap(
+            allSubviews(in: cell).compactMap { $0 as? DotistPlainButton }.first {
+                $0.accessibilityIdentifier() == "task-focus-action"
+            }
+        )
+        let focusFrameInPanel = panel.convert(focusBtn.bounds, from: focusBtn)
+        XCTAssertFalse(focusBtn.isHiddenOrHasHiddenAncestor, "Right-side action buttons must remain visible while editing")
+        XCTAssertLessThanOrEqual(editorFrameInPanel.maxX, focusFrameInPanel.minX - 5.0,
+                                 "Editing TaskTextView must leave room for visible right-side actions without overlapping them")
+        XCTAssertGreaterThan(editorFrameInPanel.width, 120,
+                             "Editing TaskTextView must retain usable editing width alongside right-side actions")
         XCTAssertEqual(editorFrameInPanel.height, 32, accuracy: 1.0,
                        "Editing TaskTextView must span full 32pt single-line row height")
         XCTAssertEqual(editor.textContainerInset.height, 6, accuracy: 0.5,
@@ -706,9 +718,11 @@ final class EditDragAndInteractionRegressionTests: XCTestCase {
         XCTAssertFalse(hold.pointerInsideEditor)
         XCTAssertNotNil(firstView(of: TaskTextView.self, in: panel), "Text press/release must keep editor mounted")
 
-        // (2) Right blank space press: passes through TaskEditorScrollView, dismisses & saves synchronously,
+        // (2) Right blank space press (between title end and visible right-side actions):
+        // passes through TaskEditorScrollView, dismisses & saves synchronously,
         // allows same-press pickup, commits title + reorder, and supports undo/redo.
-        let rightBlankWindowPoint = editor.convert(NSPoint(x: 240, y: 16), to: nil)
+        let rightBlankX = max(80, editor.bounds.width - 12)
+        let rightBlankWindowPoint = editor.convert(NSPoint(x: rightBlankX, y: 16), to: nil)
         _ = guardView.handleLocalEvent(try makeMouseEvent(type: .leftMouseDown, windowPoint: rightBlankWindowPoint, window: window))
         XCTAssertFalse(hold.pointerInsideEditor, "Press in right blank area must not mark pointerInsideEditor")
         XCTAssertFalse(window.firstResponder === editor, "Right blank press must resign TaskTextView first responder")
@@ -795,7 +809,8 @@ final class EditDragAndInteractionRegressionTests: XCTestCase {
         let clickGuard = clickPanel.interactionGuardView
         let clickEditor = try XCTUnwrap(firstView(of: TaskTextView.self, in: clickPanel))
         window.makeFirstResponder(clickEditor)
-        let clickBlankPoint = clickEditor.convert(NSPoint(x: 240, y: 16), to: nil)
+        let clickBlankX = max(120, clickEditor.bounds.width - 12)
+        let clickBlankPoint = clickEditor.convert(NSPoint(x: clickBlankX, y: 16), to: nil)
         _ = clickGuard.handleLocalEvent(try makeMouseEvent(type: .leftMouseDown, windowPoint: clickBlankPoint, window: window))
         _ = clickGuard.handleLocalEvent(try makeMouseEvent(type: .leftMouseUp, windowPoint: clickBlankPoint, window: window))
         clickPanel.clickRow(taskB)
@@ -840,8 +855,9 @@ final class EditDragAndInteractionRegressionTests: XCTestCase {
         let editor = try XCTUnwrap(firstView(of: TaskTextView.self, in: panel))
         window.makeFirstResponder(editor)
 
-        // Press right blank space of taskA (which just removed #work).
-        let blankPoint = editor.convert(NSPoint(x: 220, y: 16), to: nil)
+        // Press right blank space of taskA (between title text and right-side action buttons).
+        let blankX = max(80, editor.bounds.width - 12)
+        let blankPoint = editor.convert(NSPoint(x: blankX, y: 16), to: nil)
         _ = guardView.handleLocalEvent(try makeMouseEvent(type: .leftMouseDown, windowPoint: blankPoint, window: window))
         XCTAssertEqual(model.tasks.first { $0.id == taskA.id }?.title, "写周报")
 
@@ -1196,6 +1212,233 @@ final class EditDragAndInteractionRegressionTests: XCTestCase {
             window.contentView?.hitTest(ptAfter) === deleteBtn,
             "In-place reload with unchanged row IDs must keep hovered row action buttons visible and hit-testable"
         )
+    }
+
+    /// While editing an existing task inline, right-side actions (focus, schedule, add subtask, delete)
+    /// must stay visible & clickable, preserving unsaved title edits without premature dismissal.
+    func testInlineEditingRowActionsFocusScheduleAndAddSubtask() async throws {
+        let clock = LayoutMotionTestClock(reduceMotion: true)
+        defer { clock.restore() }
+        let (dir, store) = try makeStore()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let group = try store.addGroup(name: "编辑操作组")
+        let task = try store.addTask(title: "原标题", category: group.id)
+        let model = try AppModel(store: store)
+
+        let state = TaskPanelState(groupID: group.id)
+        let panel = MainPanelView(
+            model: model,
+            state: state,
+            showViews: {},
+            showSearch: {},
+            showSettings: {},
+            showGroupPanel: { _ in },
+            collapse: {}
+        )
+        let window = mountPanel(panel)
+        defer { window.makeFirstResponder(nil); window.close() }
+
+        panel.beginEditing(task)
+        panel.editedTitle = "改后的标题"
+        panel.reloadListEntries()
+        try await pumpPanel(panel)
+
+        let cell = try XCTUnwrap(
+            allSubviews(in: panel).compactMap { $0 as? TaskRowCellView }.first {
+                $0.accessibilityIdentifier() == "task-row:\(task.id)"
+            }
+        )
+        let focusBtn = try XCTUnwrap(
+            allSubviews(in: cell).compactMap { $0 as? DotistPlainButton }.first {
+                $0.accessibilityIdentifier() == "task-focus-action"
+            }
+        )
+        let addSubBtn = try XCTUnwrap(
+            allSubviews(in: cell).compactMap { $0 as? DotistPlainButton }.first {
+                $0.toolTip == model.text("添加子任务")
+            }
+        )
+        let pickDueBtn = try XCTUnwrap(
+            allSubviews(in: cell).compactMap { $0 as? DotistPlainButton }.first {
+                $0.toolTip == model.text("设置到期日")
+            }
+        )
+        XCTAssertFalse(focusBtn.isHiddenOrHasHiddenAncestor)
+        XCTAssertFalse(addSubBtn.isHiddenOrHasHiddenAncestor)
+        XCTAssertFalse(pickDueBtn.isHiddenOrHasHiddenAncestor)
+
+        // 1. Clicking Focus while editing keeps editing alive, toggles focus, and checkpoints edited title.
+        let focusCenter = focusBtn.convert(NSPoint(x: focusBtn.bounds.midX, y: focusBtn.bounds.midY), to: nil)
+        _ = panel.interactionGuardView.handleLocalEvent(try makeMouseEvent(type: .leftMouseDown, windowPoint: focusCenter, window: window))
+        XCTAssertTrue(window.contentView?.hitTest(focusCenter) === focusBtn)
+        XCTAssertTrue(focusBtn.accessibilityPerformPress())
+        _ = panel.interactionGuardView.handleLocalEvent(try makeMouseEvent(type: .leftMouseUp, windowPoint: focusCenter, window: window))
+        try await pumpPanel(panel)
+        XCTAssertTrue(model.isFocusedTask(task.id), "Clicking focus during inline editing must set current focus")
+        XCTAssertEqual(panel.editingTaskID, task.id, "Clicking focus must not kick user out of inline editing")
+        XCTAssertEqual(model.tasks.first { $0.id == task.id }?.title, "改后的标题")
+
+        // 2. Clicking Add Subtask while editing saves the latest title and opens a child draft below.
+        panel.editedTitle = "改后的标题-含子任务"
+        let addCenter = addSubBtn.convert(NSPoint(x: addSubBtn.bounds.midX, y: addSubBtn.bounds.midY), to: nil)
+        _ = panel.interactionGuardView.handleLocalEvent(try makeMouseEvent(type: .leftMouseDown, windowPoint: addCenter, window: window))
+        XCTAssertTrue(addSubBtn.accessibilityPerformPress())
+        _ = panel.interactionGuardView.handleLocalEvent(try makeMouseEvent(type: .leftMouseUp, windowPoint: addCenter, window: window))
+        try await pumpPanel(panel)
+        XCTAssertNil(panel.editingTaskID)
+        XCTAssertEqual(panel.draftAfterTaskID, task.id)
+        XCTAssertEqual(panel.draftParentID, task.id)
+        for _ in 0..<40 where model.busy { try await Task.sleep(for: .milliseconds(15)) }
+        XCTAssertEqual(try store.listTasks().first { $0.id == task.id }?.title, "改后的标题-含子任务")
+    }
+
+    /// Inline new-task drafts (DraftRowCellView) expose focus, add-subtask, schedule, and cancel actions
+    /// on the right, persist draft schedule/focus metadata on save, and support creating a subtask directly.
+    func testInlineDraftRowExposesRightSideActionsAndPersistsMetadataAndSubtaskFlow() async throws {
+        let clock = LayoutMotionTestClock(reduceMotion: true)
+        defer { clock.restore() }
+        let (dir, store) = try makeStore()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let group = try store.addGroup(name: "草稿操作组")
+        let seed = try store.addTask(title: "已有任务", category: group.id)
+        let model = try AppModel(store: store)
+
+        let state = TaskPanelState(groupID: group.id)
+        let panel = MainPanelView(
+            model: model,
+            state: state,
+            showViews: {},
+            showSearch: {},
+            showSettings: {},
+            showGroupPanel: { _ in },
+            collapse: {}
+        )
+        let window = mountPanel(panel)
+        defer { window.makeFirstResponder(nil); window.close() }
+
+        panel.startDraft(after: seed)
+        panel.draftTitle = "新草稿任务"
+        panel.reloadListEntries()
+        try await pumpPanel(panel)
+
+        let draftCell = try XCTUnwrap(firstView(of: DraftRowCellView.self, in: panel))
+        let focusBtn = try XCTUnwrap(
+            allSubviews(in: draftCell).compactMap { $0 as? DotistPlainButton }.first {
+                $0.accessibilityIdentifier() == "draft-focus-action"
+            }
+        )
+        let addSubBtn = try XCTUnwrap(
+            allSubviews(in: draftCell).compactMap { $0 as? DotistPlainButton }.first {
+                $0.accessibilityIdentifier() == "draft-add-subtask"
+            }
+        )
+        let deleteBtn = try XCTUnwrap(
+            allSubviews(in: draftCell).compactMap { $0 as? DotistPlainButton }.first {
+                $0.accessibilityIdentifier() == "draft-delete"
+            }
+        )
+        let pickDueBtn = try XCTUnwrap(
+            allSubviews(in: draftCell).compactMap { $0 as? DotistPlainButton }.first {
+                $0.accessibilityIdentifier() == "draft-pick-due"
+            }
+        )
+        let draftEditor = try XCTUnwrap(firstView(of: TaskEditorView.self, in: draftCell))
+        let editorFrameInCell = draftCell.convert(draftEditor.bounds, from: draftEditor)
+        let focusFrameInCell = draftCell.convert(focusBtn.bounds, from: focusBtn)
+        XCTAssertLessThanOrEqual(editorFrameInCell.maxX, focusFrameInCell.minX - 5.0,
+                                 "Draft editor must reserve space for right-side action buttons")
+        XCTAssertFalse(focusBtn.isHiddenOrHasHiddenAncestor)
+        XCTAssertFalse(addSubBtn.isHiddenOrHasHiddenAncestor)
+        XCTAssertFalse(deleteBtn.isHiddenOrHasHiddenAncestor)
+        XCTAssertFalse(pickDueBtn.isHiddenOrHasHiddenAncestor)
+
+        // Toggle focus and set draft due date + repeat rule.
+        let focusCenter = focusBtn.convert(NSPoint(x: focusBtn.bounds.midX, y: focusBtn.bounds.midY), to: nil)
+        _ = panel.interactionGuardView.handleLocalEvent(try makeMouseEvent(type: .leftMouseDown, windowPoint: focusCenter, window: window))
+        XCTAssertTrue(focusBtn.accessibilityPerformPress())
+        _ = panel.interactionGuardView.handleLocalEvent(try makeMouseEvent(type: .leftMouseUp, windowPoint: focusCenter, window: window))
+        XCTAssertTrue(panel.draftFocused)
+        XCTAssertEqual(panel.draftAfterTaskID, seed.id, "Toggling focus must keep draft open")
+
+        let targetDay = Date().dotistDay
+        panel.draftDueDate = targetDay
+        panel.draftRepeatRule = TaskRecurrence(frequency: .daily)
+        panel.reloadListEntries()
+        try await pumpPanel(panel)
+
+        let dueBtn = try XCTUnwrap(
+            allSubviews(in: draftCell).compactMap { $0 as? DotistPlainButton }.first {
+                $0.accessibilityIdentifier() == "draft-due"
+            }
+        )
+        XCTAssertFalse(dueBtn.isHiddenOrHasHiddenAncestor, "Setting draft schedule must show trailing due metadata button")
+        XCTAssertTrue(pickDueBtn.isHidden, "Empty calendar trigger hides once draft schedule metadata is visible")
+
+        // Click Add Subtask (+) on the draft: commits the new task with metadata & focus, then opens its subtask draft.
+        XCTAssertTrue(addSubBtn.accessibilityPerformPress())
+        for _ in 0..<60 where model.busy || !model.tasks.contains(where: { $0.title == "新草稿任务" }) {
+            try await Task.sleep(for: .milliseconds(15))
+        }
+        try await pumpPanel(panel)
+
+        let created = try XCTUnwrap(try store.listTasks().first { $0.title == "新草稿任务" })
+        XCTAssertEqual(created.dueDate, targetDay)
+        XCTAssertEqual(created.parsedRepeat, TaskRecurrence(frequency: .daily))
+        XCTAssertTrue(model.isFocusedTask(created.id), "Draft focus toggle must promote newly saved task to current focus")
+        XCTAssertEqual(panel.draftAfterTaskID, created.id, "Clicking + on draft must immediately open subtask draft under the saved task")
+        XCTAssertEqual(panel.draftParentID, created.id)
+
+        // Clicking Cancel/Delete (x) on the child draft discards it cleanly.
+        let childDraftCell = try XCTUnwrap(firstView(of: DraftRowCellView.self, in: panel))
+        let childDeleteBtn = try XCTUnwrap(
+            allSubviews(in: childDraftCell).compactMap { $0 as? DotistPlainButton }.first {
+                $0.accessibilityIdentifier() == "draft-delete"
+            }
+        )
+        XCTAssertTrue(childDeleteBtn.accessibilityPerformPress())
+        XCTAssertNil(panel.draftAfterTaskID)
+        XCTAssertNil(panel.draftParentID)
+    }
+
+    /// Bottom fixed composer exposes a focus toggle that marks the newly created task as current focus.
+    func testBottomComposerFocusToggleSetsCreatedTaskAsFocused() async throws {
+        let clock = LayoutMotionTestClock(reduceMotion: true)
+        defer { clock.restore() }
+        let (dir, store) = try makeStore()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let model = try AppModel(store: store)
+
+        let panel = MainPanelView(
+            model: model,
+            state: TaskPanelState(),
+            showViews: {},
+            showSearch: {},
+            showSettings: {},
+            showGroupPanel: { _ in },
+            collapse: {}
+        )
+        let window = mountPanel(panel)
+        defer { window.makeFirstResponder(nil); window.close() }
+        try await pumpPanel(panel)
+
+        let focusBtn = try XCTUnwrap(
+            allSubviews(in: panel).compactMap { $0 as? DotistPlainButton }.first {
+                $0.accessibilityIdentifier() == "composer-focus"
+            }
+        )
+        XCTAssertTrue(focusBtn.accessibilityPerformPress())
+        XCTAssertTrue(panel.composerWillFocus)
+
+        panel.composerText = "底部聚焦任务"
+        panel.composerField.stringValue = "底部聚焦任务"
+        panel.addTaskFromComposer()
+        for _ in 0..<60 where model.busy || !model.tasks.contains(where: { $0.title == "底部聚焦任务" }) {
+            try await Task.sleep(for: .milliseconds(15))
+        }
+
+        let created = try XCTUnwrap(model.tasks.first { $0.title == "底部聚焦任务" })
+        XCTAssertTrue(model.isFocusedTask(created.id))
+        XCTAssertFalse(panel.composerWillFocus, "Composer focus toggle resets after submission")
     }
 
     private func allSubviews(in root: NSView) -> [NSView] {

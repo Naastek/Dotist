@@ -103,9 +103,22 @@ final class TaskReorderInteractionGuardView: NSView {
             let activeEditor = self.window?.firstResponder as? TaskTextView
             let hitTaskEditor = (hit is TaskTextView) || (activeEditor.map { hit === $0 || hit?.isDescendant(of: $0) == true } ?? false)
             let hitInteractiveControl = (hit is NSButton) || (hit is TaskCheckmarkView)
+            let hitActiveEditorRowAction: Bool = {
+                guard let button = hit as? NSButton else { return false }
+                var ancestor: NSView? = button.superview
+                while let current = ancestor {
+                    if let rowCell = current as? TaskRowCellView, rowCell.hasActiveInlineEditor { return true }
+                    if let draftCell = current as? DraftRowCellView, draftCell.hasActiveEditor { return true }
+                    ancestor = current.superview
+                }
+                return false
+            }()
             onPointerDown(hitTaskEditor)
             if !hitTaskEditor {
-                if hitInteractiveControl {
+                if hitActiveEditorRowAction {
+                    // Right-side controls on the actively edited/draft row manage their own
+                    // focus/save/popover lifecycle without prematurely tearing down the editor.
+                } else if hitInteractiveControl {
                     // Defer editor/draft dismissal until after the button/checkmark tracks and fires
                     // its own click action; synchronous table reload here would hide hover actions
                     // or shift rows before AppKit's hitTest dispatches mouseDown to the control.

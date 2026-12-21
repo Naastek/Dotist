@@ -468,4 +468,40 @@ final class MenuBarTests: XCTestCase {
         model.complete(try XCTUnwrap(model.tasks.first { $0.id == futureWork.id }))
         try await waitUntil(timeout: 3) { controller.item?.button?.title == " Today first" }
     }
+
+    func testSettingsSwitchUsesIntrinsicSizeAndShowMenubarStartsDisabledCleanly() async throws {
+        _ = NSApplication.shared
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("menubar-disabled-start-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = try TaskStore(databasePath: directory.appendingPathComponent("tasks.sqlite").path)
+        var patch = DotistSettingsPatch()
+        patch.showMenubar = false
+        patch.language = "zh-CN"
+        _ = try store.updateSettings(patch)
+        let model = try AppModel(store: store)
+        let controller = MenuBarController(model: model, perform: { _ in })
+        defer { if let item = controller.item { NSStatusBar.system.removeStatusItem(item) } }
+
+        try await Task.sleep(for: .milliseconds(80))
+        XCTAssertNil(controller.item, "MenuBarController must not create a status item when showMenubar starts false")
+
+        let host = SettingsWindowView(
+            model: model,
+            updater: NativeUpdater(model: model),
+            beginShortcutCapture: {},
+            endShortcutCapture: { _, _ in },
+            resetWindowSize: {},
+            initialModule: .general
+        )
+        host.frame = NSRect(x: 0, y: 0, width: 800, height: 540)
+        host.layoutSubtreeIfNeeded()
+        func allSwitches(_ view: NSView) -> [NSSwitch] {
+            let own = (view as? NSSwitch).map { [$0] } ?? []
+            return own + view.subviews.flatMap(allSwitches)
+        }
+        let menubarSwitch = try XCTUnwrap(allSwitches(host).first { $0.accessibilityLabel() == model.text("显示在菜单栏") })
+        let expectedWidth = max(32, ceil(menubarSwitch.intrinsicContentSize.width))
+        XCTAssertGreaterThanOrEqual(menubarSwitch.frame.width, expectedWidth - 0.5,
+                                    "Settings NSSwitch must not clip its native intrinsic width on macOS 26/27")
+    }
 }

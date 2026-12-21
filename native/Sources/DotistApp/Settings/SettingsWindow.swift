@@ -51,6 +51,8 @@ final class SettingsWindowView: FlippedView {
     var pendingSyncAfterSliderDrag = false
     private var needsSyncWhenVisible = false
     private var pendingSyncScheduled = false
+    private var switchInteractionUntil: CFTimeInterval = 0
+    private var pendingSwitchSyncWorkItem: DispatchWorkItem?
     var lastMenubarTrayMode: String?
 
     init(
@@ -339,6 +341,10 @@ final class SettingsWindowView: FlippedView {
         }
     }
 
+    func noteSwitchInteraction() {
+        switchInteractionUntil = CACurrentMediaTime() + 0.25
+    }
+
     func scheduleSyncAll() {
         if window != nil && window?.isVisible == false {
             needsSyncWhenVisible = true
@@ -351,6 +357,19 @@ final class SettingsWindowView: FlippedView {
                 pendingSyncAfterSliderDrag = true
                 return
             }
+        }
+        let now = CACurrentMediaTime()
+        if !DotistMotion.shouldReduceMotion, window?.isVisible == true, now < switchInteractionUntil {
+            pendingSwitchSyncWorkItem?.cancel()
+            let delay = max(0.02, switchInteractionUntil - now + 0.02)
+            let work = DispatchWorkItem { [weak self] in
+                guard let self else { return }
+                self.pendingSwitchSyncWorkItem = nil
+                self.scheduleSyncAll()
+            }
+            pendingSwitchSyncWorkItem = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+            return
         }
         guard !pendingSyncScheduled else { return }
         pendingSyncScheduled = true

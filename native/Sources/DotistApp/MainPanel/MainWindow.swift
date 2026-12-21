@@ -90,7 +90,7 @@ final class MainPanelView: FlippedView {
     var activePopoverKind: PopoverKind?
     var isContextMenuOpen = false
     var lastClosedPopover: (kind: PopoverKind, at: TimeInterval)?
-    enum PopoverKind: Equatable { case color, calendar, composerDue, taskDue(String) }
+    enum PopoverKind: Equatable { case color, calendar, composerDue, taskDue(String), draftDue }
 
     var shelfTarget: String?
     var sideTabTarget: String?
@@ -105,6 +105,7 @@ final class MainPanelView: FlippedView {
     var composerDate = TaskEntryDate()
     var composerReminderAt: String? = nil
     var composerRepeatRule: TaskRecurrence? = nil
+    var composerWillFocus = false
 
     var addingToGroup: String?
     var groupTitles: [String: String] = [:]
@@ -116,6 +117,10 @@ final class MainPanelView: FlippedView {
     var draftTitle = ""
     var draftParentID: String?
     var draftHeight: CGFloat = 32
+    var draftDueDate: String? = nil
+    var draftReminderAt: String? = nil
+    var draftRepeatRule: TaskRecurrence? = nil
+    var draftFocused = false
     var savingDraftSessionToken: UInt64?
     var draftSaving: Bool { savingDraftSessionToken == draftSessionToken }
     var editedTitle = ""
@@ -130,6 +135,10 @@ final class MainPanelView: FlippedView {
         let title: String
         let parentID: String?
         let height: CGFloat
+        let dueDate: String?
+        let reminderAt: String?
+        let repeatRule: TaskRecurrence?
+        let focused: Bool
     }
     var failedDraftRecoveryQueue: [FailedDraftSnapshot] = []
     var failedDraftRecovery: FailedDraftSnapshot? { failedDraftRecoveryQueue.first }
@@ -264,6 +273,8 @@ final class MainPanelView: FlippedView {
     let composerGroupLabel = ComposerGroupLabelView()
     let composerGroupChevron = OpticalSymbolView(name: "chevron.up.chevron.down", size: 8.5, weight: .medium, color: DotistDesign.faint)
     let composerField = ComposerTextField()
+    let composerFocusButton = DotistPlainButton()
+    let composerFocusIcon = OpticalSymbolView(name: "scope", size: 12, weight: .medium, color: DotistDesign.muted)
     let composerDueButton = DotistPlainButton()
     let composerDueLabel = OpticalTextView(title: "", size: 12, language: "en", color: DotistDesign.muted)
     let composerCalendarIcon = OpticalSymbolView(name: "calendar", size: ComposerMetrics.calendarSize, color: DotistDesign.muted)

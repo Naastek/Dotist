@@ -68,7 +68,13 @@ final class MCPSettingsView: FlippedView {
         enableSwitch.action = #selector(toggleMCP(_:))
         enableSwitch.setAccessibilityLabel(model.text("启用本地 MCP"))
         enableSwitch.setAccessibilityIdentifier("settings-mcp-enabled")
-        enableSwitch.frame = CGRect(x: 0, y: 0, width: 32, height: 20)
+        let intrinsic = enableSwitch.intrinsicContentSize
+        enableSwitch.frame = CGRect(
+            x: 0,
+            y: 0,
+            width: intrinsic.width > 0 ? ceil(intrinsic.width) : 32,
+            height: intrinsic.height > 0 ? ceil(intrinsic.height) : 20
+        )
 
         let enableRow = SettingsFormRowView(
             title: model.text("启用本地 MCP"),

@@ -36,12 +36,21 @@ final class MenuBarController: NSObject {
 
     private func refresh() {
         guard model.settings.showMenubar else {
-            if let item { NSStatusBar.system.removeStatusItem(item); self.item = nil }
-            rotateTimer?.invalidate(); rotateTimer = nil
+            if let item {
+                item.menu = nil
+                item.button?.target = nil
+                item.button?.action = nil
+                NSStatusBar.system.removeStatusItem(item)
+                self.item = nil
+            }
+            rotateTimer?.invalidate()
+            rotateTimer = nil
+            rotateInterval = nil
             return
         }
         if item == nil {
             let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+            item.isVisible = true
             item.button?.target = self
             item.button?.action = #selector(clicked(_:))
             item.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])

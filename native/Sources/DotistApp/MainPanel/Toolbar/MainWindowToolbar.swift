@@ -317,8 +317,10 @@ extension MainPanelView {
 
     func clearPopoverState(closedKind: PopoverKind?, recordRecentClose: Bool = true) {
         let wasCalendar = closedKind == .calendar
-        let wasTaskDue: Bool
-        if case .taskDue = closedKind { wasTaskDue = true } else { wasTaskDue = false }
+        let closedTaskDueID: String?
+        if case .taskDue(let id) = closedKind { closedTaskDueID = id } else { closedTaskDueID = nil }
+        let wasTaskDue = closedTaskDueID != nil
+        let wasDraftDue = closedKind == .draftDue
         if recordRecentClose, let closedKind {
             lastClosedPopover = (closedKind, CACurrentMediaTime())
         } else if !recordRecentClose {
@@ -335,6 +337,11 @@ extension MainPanelView {
         updateToolbarVisibility(animated: true)
         if wasTaskDue {
             refreshVisibleTaskRowAppearance()
+            if let closedTaskDueID, editingTaskID == closedTaskDueID {
+                focusActiveInlineEditor()
+            }
+        } else if wasDraftDue, draftAfterTaskID != nil || addingToGroup != nil {
+            focusActiveInlineEditor()
         }
     }
 

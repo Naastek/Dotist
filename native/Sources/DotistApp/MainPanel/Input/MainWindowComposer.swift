@@ -46,6 +46,25 @@ func setupComposerArea() {
         composerCueLayer.strokeColor = NSColor.clear.cgColor
         composerBarView.layer?.addSublayer(composerCueLayer)
 
+        composerFocusButton.title = ""
+        composerFocusButton.pressedCornerRadius = 9
+        composerFocusButton.pressScale = DotistButtonFeedback.defaultPressScale
+        composerFocusButton.feedbackStyle = .none
+        composerFocusButton.addSubview(composerFocusIcon)
+        composerFocusButton.onHoverChange = { [weak self] hovering in
+            guard let self else { return }
+            self.composerFocusIcon.tintColor = (self.composerWillFocus || hovering) ? DotistDesign.accent : DotistDesign.muted
+        }
+        composerFocusButton.onAction = { [weak self] in
+            guard let self else { return }
+            self.composerWillFocus.toggle()
+            self.composerFocused = true
+            self.window?.makeFirstResponder(self.composerField)
+            self.updateComposerBar()
+        }
+        composerFocusButton.setAccessibilityIdentifier("composer-focus")
+        composerGlassHost.addSubview(composerFocusButton)
+
         composerDueButton.title = ""
         composerDueButton.pressedCornerRadius = 9
         composerDueButton.pressScale = DotistButtonFeedback.defaultPressScale
@@ -201,6 +220,23 @@ func setupComposerArea() {
                 composerCalendarIcon.alphaValue = targetIconAlpha
             }
         }
+        let focusVisible = composerWillFocus || composerHovered || composerFocused
+        let targetFocusAlpha: CGFloat = focusVisible ? 1 : 0
+        composerFocusIcon.tintColor = (composerWillFocus || composerFocusButton.isHovered) ? DotistDesign.accent : DotistDesign.muted
+        if abs(composerFocusIcon.alphaValue - targetFocusAlpha) > 0.01 {
+            if !DotistMotion.shouldReduceMotion && window?.isVisible == true {
+                DotistMotion.animate(duration: 0.15, timing: .easeOut) {
+                    self.composerFocusIcon.animator().alphaValue = targetFocusAlpha
+                }
+            } else {
+                composerFocusIcon.alphaValue = targetFocusAlpha
+            }
+        }
+        let focusTip = model.text(composerWillFocus ? "取消当前聚焦" : "设为当前聚焦")
+        composerFocusButton.toolTip = focusTip
+        composerFocusButton.setAccessibilityLabel(focusTip)
+        composerFocusButton.isEnabled = !composerComposing
+
         composerDueButton.toolTip = dateHelp
         composerDueButton.setAccessibilityLabel(model.text("设置到期日"))
         composerDueButton.setAccessibilityValue(dateLabel ?? "")
@@ -241,10 +277,12 @@ func setupComposerArea() {
 
         let dueLabelW: CGFloat = composerDueLabel.isHidden ? 0 : ceil(composerDueLabel.intrinsicContentSize.width) + 4
         let dateW = dueLabelW + ComposerMetrics.rowHeight
+        let focusW = ComposerMetrics.rowHeight
+        let trailingW = focusW + dateW
         let chevronW: CGFloat = 11
         let chevronGap: CGFloat = 3
         let rawGroupW = ceil(composerGroupLabel.intrinsicContentSize.width)
-        let groupW = min(rawGroupW, max(0, innerW - dateW - chevronW - chevronGap - 76))
+        let groupW = min(rawGroupW, max(0, innerW - trailingW - chevronW - chevronGap - 76))
 
         composerGroupButton.frame = CGRect(x: innerMinX - 2, y: rowY, width: groupW + chevronGap + chevronW + 4, height: ComposerMetrics.rowHeight)
         composerGroupLabel.frame = CGRect(x: 2, y: 0, width: groupW, height: ComposerMetrics.rowHeight)
@@ -257,9 +295,12 @@ func setupComposerArea() {
         }
 
         let inputX = dividerX + 9
-        let inputW = max(0, innerMaxX - dateW - inputX - 4)
+        let inputW = max(0, innerMaxX - trailingW - inputX - 4)
         let inputAlignRect = CGRect(x: inputX, y: rowY, width: inputW, height: ComposerMetrics.rowHeight)
         composerField.frame = composerField.frame(forAlignmentRect: inputAlignRect)
+
+        composerFocusButton.frame = CGRect(x: innerMaxX - trailingW, y: rowY, width: focusW, height: ComposerMetrics.rowHeight)
+        composerFocusIcon.frame = composerFocusButton.bounds
 
         composerDueButton.frame = CGRect(x: innerMaxX - dateW, y: rowY, width: dateW, height: ComposerMetrics.rowHeight)
         if !composerDueLabel.isHidden {

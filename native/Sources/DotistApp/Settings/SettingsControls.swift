@@ -41,11 +41,17 @@ extension SettingsWindowView {
     }
 
     func makeSwitch(label: String, isOn: Bool, onChange: @escaping (Bool) -> Void) -> NSSwitch {
-        let toggle = CallbackSwitch(onChange: onChange)
+        let toggle = CallbackSwitch { [weak self] on in
+            self?.noteSwitchInteraction()
+            onChange(on)
+        }
         toggle.controlSize = .small
         toggle.state = isOn ? .on : .off
         toggle.setAccessibilityLabel(model.text(label))
-        toggle.frame = CGRect(x: 0, y: 0, width: 32, height: 20)
+        let intrinsic = toggle.intrinsicContentSize
+        let width = intrinsic.width > 0 ? ceil(intrinsic.width) : 32
+        let height = intrinsic.height > 0 ? ceil(intrinsic.height) : 20
+        toggle.frame = CGRect(x: 0, y: 0, width: width, height: height)
         return toggle
     }
 

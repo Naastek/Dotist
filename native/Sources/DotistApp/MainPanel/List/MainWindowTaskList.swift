@@ -697,6 +697,8 @@ extension MainPanelView: NSTableViewDataSource, NSTableViewDelegate {
               let focused = model.focusedTask,
               !focused.completed,
               editingTaskID != focused.id,
+              draftAfterTaskID != focused.id,
+              draftParentID != focused.id,
               drag?.taskID != focused.id else { return nil }
         return focused.id
     }
@@ -1189,6 +1191,15 @@ extension MainPanelView: NSTableViewDataSource, NSTableViewDelegate {
         col.image = ContextMenuActionItem.menuSymbol("arrow.down.right.and.arrow.up.left")
         col.target = self
         menu.addItem(col)
+        menu.addItem(.separator())
+        let settings = NSMenuItem(title: model.text("设置…"), action: #selector(handleShowSettingsMenu), keyEquivalent: "")
+        settings.image = ContextMenuActionItem.menuSymbol("gearshape")
+        settings.target = self
+        menu.addItem(settings)
+        let quit = NSMenuItem(title: model.text("退出 Dotist"), action: #selector(handleQuitMenu), keyEquivalent: "")
+        quit.image = ContextMenuActionItem.menuSymbol("power")
+        quit.target = self
+        menu.addItem(quit)
         isContextMenuOpen = true
         defer { isContextMenuOpen = false }
         NSMenu.popUpContextMenu(menu, with: event, for: view)
@@ -1199,6 +1210,8 @@ extension MainPanelView: NSTableViewDataSource, NSTableViewDelegate {
     @objc private func handleOpenTagsMenu() { manageTags = true }
     @objc private func handleShowViewsMenu() { showViews() }
     @objc private func handleCollapseMenu() { collapse() }
+    @objc private func handleShowSettingsMenu() { showSettings() }
+    @objc private func handleQuitMenu() { NSApp.terminate(nil) }
 
     func deferAllOverdueToToday() {
         let overdueTasks: [DotistTask]

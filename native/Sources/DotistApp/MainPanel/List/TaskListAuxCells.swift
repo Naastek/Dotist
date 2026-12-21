@@ -312,28 +312,93 @@ final class CompletedGroupHeaderCellView: NSTableCellView {
     }
 }
 
-/// Inline draft row cell (sibling/subtask draft or empty-group draft).
+/// Inline draft row cell (sibling/subtask draft or empty-group draft) with full right-side actions & schedule.
 @MainActor
 final class DraftRowCellView: NSTableCellView {
     private let bgLayer = CALayer()
     private let checkmark = TaskCheckmarkView()
+    private let metadataContainer = FlippedView()
+    private let dueButton = DotistPlainButton()
+    private let repeatGlyph = OpticalSymbolView(name: "repeat", size: 10.5, weight: .regular, color: DotistDesign.muted)
+    private let reminderGlyph = OpticalSymbolView(name: "bell.fill", size: 10.5, weight: .regular, color: DotistDesign.muted)
+    private let dueLabel = OpticalTextView(title: "", size: 12, language: "en", color: DotistDesign.muted)
+
+    private let actionsContainer = FlippedView()
+    private let focusActionBtn = DotistPlainButton()
+    private let focusActionGlyph = OpticalSymbolView(name: "scope", size: 12, weight: .medium, color: DotistDesign.muted)
+    private let addSubtaskBtn = DotistPlainButton()
+    private let deleteBtn = DotistPlainButton()
+    private let pickDueBtn = DotistPlainButton()
+
     private var editor: TaskEditorView?
     private var activeDraftKey: String?
     private var depth: Int = 0
     private var groupIndent: CGFloat = 0
     var hasActiveEditor: Bool { editor != nil }
+    func focusEditor() { editor?.focus() }
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         wantsLayer = true
+        layer?.masksToBounds = false
         bgLayer.cornerRadius = 6
         bgLayer.cornerCurve = .continuous
         layer?.addSublayer(bgLayer)
         addSubview(checkmark)
+
+        metadataContainer.wantsLayer = true
+        metadataContainer.layer?.masksToBounds = false
+        dueButton.title = ""
+        dueButton.feedbackStyle = .luminous
+        dueButton.feedbackOutset = CGSize(width: 7, height: 2)
+        dueButton.pressedCornerRadius = 12
+        dueButton.layer?.masksToBounds = false
+        dueButton.isHidden = true
+        dueButton.setAccessibilityIdentifier("draft-due")
+        repeatGlyph.isHidden = true
+        reminderGlyph.isHidden = true
+        dueButton.addSubview(repeatGlyph)
+        dueButton.addSubview(reminderGlyph)
+        dueButton.addSubview(dueLabel)
+        metadataContainer.addSubview(dueButton)
+        addSubview(metadataContainer)
+
+        focusActionBtn.title = ""
+        focusActionBtn.pressedCornerRadius = 11
+        focusActionBtn.pressScale = DotistButtonFeedback.defaultPressScale
+        focusActionBtn.feedbackStyle = .luminous
+        focusActionGlyph.autoresizingMask = [.width, .height]
+        focusActionBtn.addSubview(focusActionGlyph)
+        focusActionBtn.setAccessibilityIdentifier("draft-focus-action")
+
+        setupActionButton(addSubtaskBtn, symbol: "plus")
+        addSubtaskBtn.setAccessibilityIdentifier("draft-add-subtask")
+        setupActionButton(deleteBtn, symbol: "xmark")
+        deleteBtn.setAccessibilityIdentifier("draft-delete")
+        setupActionButton(pickDueBtn, symbol: "calendar")
+        pickDueBtn.setAccessibilityIdentifier("draft-pick-due")
+
+        actionsContainer.wantsLayer = true
+        actionsContainer.layer?.masksToBounds = false
+        actionsContainer.addSubview(focusActionBtn)
+        actionsContainer.addSubview(addSubtaskBtn)
+        actionsContainer.addSubview(deleteBtn)
+        actionsContainer.addSubview(pickDueBtn)
+        addSubview(actionsContainer)
     }
 
     required init?(coder: NSCoder) { nil }
     override var isFlipped: Bool { true }
+
+    private func setupActionButton(_ btn: DotistPlainButton, symbol: String, color: NSColor = DotistDesign.muted) {
+        btn.title = ""
+        btn.pressedCornerRadius = 11
+        btn.pressScale = DotistButtonFeedback.defaultPressScale
+        btn.feedbackStyle = .luminous
+        let sym = OpticalSymbolView(name: symbol, size: 11, color: color)
+        sym.autoresizingMask = [.width, .height]
+        btn.addSubview(sym)
+    }
 
     override func prepareForReuse() {
         super.prepareForReuse()
@@ -343,6 +408,112 @@ final class DraftRowCellView: NSTableCellView {
         editor = nil
     }
 
+    private func configureMetadataAndActions(
+        panel: MainPanelView,
+        depth: Int,
+        onAddSubtask: @escaping () -> Void
+    ) {
+        let model = panel.model
+        let panelTint = model.themeColor(forGroup: panel.state.groupID)
+        for btn in [dueButton, focusActionBtn, addSubtaskBtn, deleteBtn, pickDueBtn] {
+            btn.glassTintColor = panelTint
+        }
+
+        let dueDate = panel.draftDueDate
+        let parsedReminder = panel.draftReminderAt.flatMap(TaskReminder.init(rawValue:))
+        let parsedRepeat = panel.draftRepeatRule
+        let hasSchedule = dueDate != nil || parsedReminder != nil || parsedRepeat != nil
+
+        if hasSchedule {
+            dueButton.isHidden = false
+            let todayISO = Date().dotistDay
+            let isOverdueDue = dueDate.map { $0 < todayISO } ?? false
+            let metaColor: NSColor
+            if isOverdueDue {
+                metaColor = DotistDesign.danger
+            } else if dueDate == todayISO || parsedReminder != nil {
+                metaColor = DotistDesign.accent
+            } else {
+                metaColor = DotistDesign.muted
+            }
+
+            repeatGlyph.isHidden = parsedRepeat == nil
+            repeatGlyph.tintColor = metaColor
+            reminderGlyph.isHidden = parsedReminder == nil
+            reminderGlyph.tintColor = metaColor
+
+            let labelText: String
+            if let dueDate {
+                labelText = model.dueLabel(dueDate)
+            } else if let parsedRepeat {
+                let repeatText = model.repeatSummary(for: parsedRepeat)
+                labelText = parsedReminder.map { "\(repeatText) · \($0.timeString)" } ?? repeatText
+            } else if let parsedReminder {
+                labelText = parsedReminder.timeString
+            } else {
+                labelText = ""
+            }
+            dueLabel.title = labelText
+            dueLabel.language = model.language
+            dueLabel.textColor = metaColor
+            dueLabel.isHidden = labelText.isEmpty
+
+            var tooltipParts: [String] = []
+            if let dueDate { tooltipParts.append(model.dueLabel(dueDate)) }
+            if let parsedRepeat { tooltipParts.append(model.repeatSummary(for: parsedRepeat)) }
+            if let parsedReminder { tooltipParts.append(model.reminderLabel(parsedReminder.rawValue)) }
+            let tooltip = tooltipParts.joined(separator: " · ")
+            dueButton.toolTip = tooltip.isEmpty ? model.text("设置到期日") : tooltip
+            dueButton.setAccessibilityLabel(tooltip.isEmpty ? model.text("设置到期日") : tooltip)
+            dueButton.onAction = { [weak panel, weak dueButton] in
+                guard let panel, let dueButton else { return }
+                panel.openDraftDuePopover(anchor: dueButton)
+            }
+        } else {
+            dueButton.isHidden = true
+            repeatGlyph.isHidden = true
+            reminderGlyph.isHidden = true
+            dueLabel.isHidden = true
+            dueButton.toolTip = nil
+            dueButton.onAction = nil
+        }
+
+        let isDraftFocused = panel.draftFocused
+        focusActionGlyph.tintColor = isDraftFocused ? DotistDesign.accent : DotistDesign.muted
+        focusActionBtn.onHoverChange = { [weak focusActionGlyph] hovering in
+            focusActionGlyph?.tintColor = (isDraftFocused || hovering) ? DotistDesign.accent : DotistDesign.muted
+        }
+        let focusTip = model.text(isDraftFocused ? "取消当前聚焦" : "设为当前聚焦")
+        focusActionBtn.toolTip = focusTip
+        focusActionBtn.setAccessibilityLabel(focusTip)
+        focusActionBtn.onAction = { [weak self, weak panel] in
+            guard let panel else { return }
+            panel.draftFocused.toggle()
+            panel.reloadListEntries()
+            self?.focusEditor()
+        }
+
+        addSubtaskBtn.isHidden = depth >= 4
+        addSubtaskBtn.toolTip = model.text("添加子任务")
+        addSubtaskBtn.setAccessibilityLabel(model.text("添加子任务"))
+        addSubtaskBtn.onAction = onAddSubtask
+
+        deleteBtn.toolTip = model.text("取消")
+        deleteBtn.setAccessibilityLabel(model.text("取消"))
+        deleteBtn.onAction = { [weak panel] in
+            panel?.clearInputs()
+            panel?.reloadListEntries()
+        }
+
+        pickDueBtn.isHidden = hasSchedule
+        pickDueBtn.toolTip = model.text("设置到期日")
+        pickDueBtn.setAccessibilityLabel(model.text("设置到期日"))
+        pickDueBtn.onAction = { [weak panel, weak pickDueBtn] in
+            guard let panel, let pickDueBtn else { return }
+            panel.openDraftDuePopover(anchor: pickDueBtn)
+        }
+    }
+
     func configureTaskDraft(panel: MainPanelView, afterTask: DotistTask, depth: Int) {
         self.depth = depth
         self.groupIndent = afterTask.category != DotistGroup.inboxID ? TaskRowMetrics.groupChildIndent : 0
@@ -350,6 +521,15 @@ final class DraftRowCellView: NSTableCellView {
         checkmark.depth = depth
         checkmark.completed = false
         checkmark.childrenCompleted = []
+
+        configureMetadataAndActions(panel: panel, depth: depth) { [weak self, weak panel] in
+            guard let panel else { return }
+            guard TaskDraftFlow.newTaskTitleToSave(panel.draftTitle) != nil else {
+                self?.focusEditor()
+                return
+            }
+            panel.saveDraft(after: afterTask, continueEditing: true, asChildAfterSave: true)
+        }
 
         let key = "task:\(afterTask.id)"
         let minH = TaskRowMetrics.height(depth, titleHeight: 20)
@@ -364,8 +544,12 @@ final class DraftRowCellView: NSTableCellView {
                 panel.draftHeight = TaskRowMetrics.height(newDepth, titleHeight: 20)
                 panel.reloadListEntries()
             }
-            ed.onBlur = { [weak panel] in _ = panel?.settleDraftRow(after: afterTask.id, sealHistory: true) }
+            ed.onBlur = { [weak panel] in
+                guard let panel, panel.activePopoverKind != .draftDue else { return }
+                _ = panel.settleDraftRow(after: afterTask.id, sealHistory: true)
+            }
             needsLayout = true
+            layout()
             return
         }
 
@@ -393,27 +577,44 @@ final class DraftRowCellView: NSTableCellView {
             panel.draftHeight = TaskRowMetrics.height(newDepth, titleHeight: 20)
             panel.reloadListEntries()
         }
-        ed.onBlur = { [weak panel] in _ = panel?.settleDraftRow(after: afterTask.id, sealHistory: true) }
-        addSubview(ed)
+        ed.onBlur = { [weak panel] in
+            guard let panel, panel.activePopoverKind != .draftDue else { return }
+            _ = panel.settleDraftRow(after: afterTask.id, sealHistory: true)
+        }
+        addSubview(ed, positioned: .below, relativeTo: metadataContainer)
         editor = ed
         ed.focus()
         needsLayout = true
+        layout()
     }
 
     func configureGroupDraft(panel: MainPanelView, group: DotistGroup) {
         self.depth = 0
         self.groupIndent = group.id != DotistGroup.inboxID ? TaskRowMetrics.groupChildIndent : 0
-        bgLayer.backgroundColor = NSColor.clear.cgColor
+        bgLayer.backgroundColor = DotistDesign.resolve(DotistDesign.rule, opacity: 0.18, in: effectiveAppearance)
         checkmark.depth = 0
         checkmark.completed = false
         checkmark.childrenCompleted = []
+
+        configureMetadataAndActions(panel: panel, depth: 0) { [weak self, weak panel] in
+            guard let panel else { return }
+            guard TaskDraftFlow.newTaskTitleToSave(panel.groupTitles[group.id] ?? "") != nil else {
+                self?.focusEditor()
+                return
+            }
+            panel.saveGroupDraft(group, continuing: true, asChildAfterSave: true)
+        }
 
         let key = "group:\(group.id)"
         if activeDraftKey == key, let ed = editor {
             ed.onTextChange = { [weak panel] text in panel?.groupTitles[group.id] = text }
             ed.onCommit = { [weak panel] in panel?.saveGroupDraft(group, continuing: true) }
-            ed.onBlur = { [weak panel] in _ = panel?.settleGroupDraft(for: group.id, sealHistory: true) }
+            ed.onBlur = { [weak panel] in
+                guard let panel, panel.activePopoverKind != .draftDue else { return }
+                _ = panel.settleGroupDraft(for: group.id, sealHistory: true)
+            }
             needsLayout = true
+            layout()
             return
         }
 
@@ -434,11 +635,15 @@ final class DraftRowCellView: NSTableCellView {
         }
         ed.onCommit = { [weak panel] in panel?.saveGroupDraft(group, continuing: true) }
         ed.onCancel = { [weak panel] in panel?.clearInputs(); panel?.reloadListEntries() }
-        ed.onBlur = { [weak panel] in _ = panel?.settleGroupDraft(for: group.id, sealHistory: true) }
-        addSubview(ed)
+        ed.onBlur = { [weak panel] in
+            guard let panel, panel.activePopoverKind != .draftDue else { return }
+            _ = panel.settleGroupDraft(for: group.id, sealHistory: true)
+        }
+        addSubview(ed, positioned: .below, relativeTo: metadataContainer)
         editor = ed
         ed.focus()
         needsLayout = true
+        layout()
     }
 
     override func layout() {
@@ -450,7 +655,57 @@ final class DraftRowCellView: NSTableCellView {
         }
         let d = TaskRowMetrics.diameter(depth)
         checkmark.frame = CGRect(x: TaskRowMetrics.circleX(depth) + groupIndent, y: (bounds.height - d) / 2, width: d, height: d)
+
+        var mx: CGFloat = 0
+        if !dueButton.isHidden {
+            var dx: CGFloat = 0
+            if !repeatGlyph.isHidden {
+                repeatGlyph.frame = CGRect(x: dx, y: 0, width: 12, height: 20)
+                dx += 12
+            }
+            if !reminderGlyph.isHidden {
+                if dx > 0 { dx += 2 }
+                reminderGlyph.frame = CGRect(x: dx, y: 0, width: 12, height: 20)
+                dx += 12
+            }
+            if !dueLabel.isHidden {
+                if dx > 0 { dx += 3 }
+                let lw = ceil(dueLabel.intrinsicContentSize.width)
+                dueLabel.frame = CGRect(x: dx, y: 0, width: lw, height: 20)
+                dx += lw
+            }
+            dueButton.frame = CGRect(x: 0, y: 0, width: dx, height: 20)
+            mx = dx
+        }
+        metadataContainer.frame = CGRect(
+            x: contentRect.maxX - mx,
+            y: contentRect.midY - 10,
+            width: mx,
+            height: 20
+        )
+
+        var ax: CGFloat = 0
+        for btn in [focusActionBtn, addSubtaskBtn, deleteBtn, pickDueBtn] where !btn.isHidden {
+            btn.frame = CGRect(x: ax, y: 0, width: 22, height: 22)
+            ax += 23
+        }
+        let actionW = max(0, ax > 0 ? ax - 1 : 0)
+        let actionFrameInContent = TaskRowActionMetrics.frame(
+            row: CGRect(origin: .zero, size: contentRect.size),
+            metadataWidth: mx,
+            actionWidth: actionW
+        )
+        actionsContainer.frame = actionFrameInContent.offsetBy(dx: contentRect.minX, dy: 0)
+
         let lead = TaskRowMetrics.textX(depth) + groupIndent
-        editor?.frame = CGRect(x: lead, y: 0, width: max(40, bounds.width - lead - TaskRowMetrics.inset), height: bounds.height)
+        let rightLimit: CGFloat
+        if actionW > 0 {
+            rightLimit = actionsContainer.frame.minX - 6
+        } else if mx > 0 {
+            rightLimit = metadataContainer.frame.minX - 8
+        } else {
+            rightLimit = contentRect.maxX
+        }
+        editor?.frame = CGRect(x: lead, y: 0, width: max(40, rightLimit - lead), height: bounds.height)
     }
 }
