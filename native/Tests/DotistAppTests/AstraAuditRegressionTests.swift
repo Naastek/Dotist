@@ -1005,5 +1005,31 @@ final class AstraAuditRegressionTests: XCTestCase {
         let testPayload = try XCTUnwrap(fakeScheduler.addedPayloads.first)
         XCTAssertEqual(testPayload.fireAfterSeconds, 1.0)
         XCTAssertEqual(testPayload.userInfo["dotist_test"], "1")
+
+        // 6. Bubble 1C monoline gallery never truncates CJK titles ("薪资考核体系") below the 440pt strip cap
+        let cjkTask = try store.addTask(title: "薪资考核体系", category: "work", dueDate: "2026-12-21")
+        model.refresh()
+        try await Task.sleep(for: .milliseconds(60))
+        model.setFocusedTask(cjkTask.id)
+        let bubblePanel = DotistPanel(contentRect: NSRect(x: 900, y: 200, width: 364, height: 620),
+                                      styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        bubblePanel.isReleasedWhenClosed = false
+        let env = PanelMotionTestEnvironment(area: NSRect(x: 0, y: 0, width: 1440, height: 900))
+        let bubbleMotion = PanelMotion(model: model, panel: bubblePanel, size: bubblePanel.frame.size, title: { model.bubbleTitle }, environment: env.environment)
+        defer { bubbleMotion.stop(); bubblePanel.close() }
+        bubbleMotion.toggleBubble(in: env.area, animated: false)
+        for onRight in [true, false] {
+            bubbleMotion.bubbleOnRight = onRight
+            bubbleMotion.setHover(true, in: env.area)
+            bubbleMotion.finishHover(true)
+            let bv = FloatingBubbleView(model: model, motion: bubbleMotion, details: BubbleContent(model: model), groupName: nil, contextMenu: { _, _ in })
+            bv.frame = NSRect(origin: .zero, size: bubblePanel.frame.size)
+            bv.reveal = 1.0
+            bv.updateLayout()
+            XCTAssertFalse(bv.detailTextView.isTruncatingFirstLine, "CJK title must never truncate below 440pt cap (onRight=\(onRight))")
+            XCTAssertFalse(bv.sideMetaTextView.isTruncatingFirstLine, "Inline metadata must never truncate (onRight=\(onRight))")
+            bubbleMotion.setHover(false, in: env.area)
+            bubbleMotion.finishHover(false)
+        }
     }
 }

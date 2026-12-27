@@ -24,6 +24,12 @@ final class BubbleTextView: NSView {
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
     override func isAccessibilityElement() -> Bool { false }
 
+    var isTruncatingFirstLine: Bool {
+        guard bounds.width > 0, let first = lines.first, first.length > 0 else { return false }
+        let full = CTLineCreateWithAttributedString(first)
+        return CGFloat(CTLineGetTypographicBounds(full, nil, nil, nil)) > bounds.width
+    }
+
     override func draw(_ dirtyRect: NSRect) {
         guard bounds.width > 0, let context = NSGraphicsContext.current?.cgContext else { return }
         context.saveGState()
@@ -178,7 +184,7 @@ final class FloatingBubbleView: FlippedView {
     var onOpenReminder: ((DotistTask) -> Void)?
 
     private let detailClipView = FlippedView()
-    private let detailTextView = BubbleTextView()
+    let detailTextView = BubbleTextView()
     let sideMetaTextView = BubbleTextView()
     private let filterTextView = BubbleTextView()
     let dialWellView = BubbleDialWellView()
@@ -461,20 +467,25 @@ final class FloatingBubbleView: FlippedView {
         detailClipView.frame = CGRect(x: onRight ? 0 : 48, y: 0, width: clipWidth, height: height)
 
         let effectiveExtra: CGFloat = details.isReminder ? 0 : extra
-        let totalSpan = max(0, width - 78 - effectiveExtra)
         let rawFade = min(1, max(0, (clampedReveal - 0.24) / 0.62))
         let smoothFade = rawFade * rawFade * (3 - 2 * rawFade)
         let slideOffset = (1 - smoothFade) * 18 * (onRight ? 1 : -1)
-        let baseX: CGFloat = onRight ? 12 : (18 + effectiveExtra)
 
-        if let metaLine = sideMetaTextView.lines.first, !sideMetaTextView.isHidden, totalSpan > 0 {
-            let rawMetaW = ceil(metaLine.size().width)
-            let maxMetaW = max(0, min(rawMetaW + 2, floor(totalSpan * 0.46)))
-            let gap = maxMetaW > 0 ? BubbleContent.inlineMetaGap : 0
+        if let metaLine = sideMetaTextView.lines.first, !sideMetaTextView.isHidden {
+            // Symmetric 12pt inner glass margin on leading edge and 12pt clearance before the 36pt concentric dial,
+            // while reserving full CoreText typographic width so normal titles never truncate into `…`.
+            let baseX: CGFloat = onRight ? 12 : (17.5 + effectiveExtra)
+            let trailingX: CGFloat = onRight ? max(baseX, clipWidth - 6) : max(baseX, clipWidth - 12)
+            let totalSpan = max(0, trailingX - baseX)
+            let rawMetaW = BubbleContent.typographicWidth(of: metaLine) + 1
+            let maxMetaW = max(0, min(rawMetaW, floor(totalSpan * 0.45)))
+            let gap: CGFloat = maxMetaW > 0 ? 16 : 0
             let titleW = max(0, totalSpan - maxMetaW - gap)
             detailTextView.frame = CGRect(x: baseX + slideOffset, y: 0, width: titleW, height: height)
             sideMetaTextView.frame = CGRect(x: baseX + titleW + gap + slideOffset, y: 0, width: maxMetaW, height: height)
         } else {
+            let baseX: CGFloat = onRight ? 12 : (18 + effectiveExtra)
+            let totalSpan = max(0, width - 78 - effectiveExtra)
             detailTextView.frame = CGRect(x: baseX + slideOffset, y: 0, width: totalSpan, height: height)
             sideMetaTextView.frame = .zero
         }

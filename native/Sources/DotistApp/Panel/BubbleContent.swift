@@ -8,7 +8,7 @@ import DotistCore
 struct BubbleContent {
     static let titleFontSize: CGFloat = 13.5
     static let metaFontSize: CGFloat = 11.5
-    static let inlineMetaGap: CGFloat = 14
+    static let inlineMetaGap: CGFloat = 18
 
     let task: DotistTask?
     let title: String
@@ -141,13 +141,21 @@ struct BubbleContent {
         return NSFont(descriptor: descriptor, size: metaFontSize) ?? base
     }
 
+    static func typographicWidth(of attributed: NSAttributedString) -> CGFloat {
+        guard attributed.length > 0 else { return 0 }
+        let line = CTLineCreateWithAttributedString(attributed)
+        return ceil(CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil)))
+    }
+
     func textWidth(language: String, excluding filter: [String] = []) -> CGFloat {
         let titleFont = DotistDesign.nativeFont(Self.titleFontSize, weight: .medium, language: language)
-        let titleWidth = (title as NSString).size(withAttributes: [.font: titleFont]).width
+        let titleAttr = NSAttributedString(string: title, attributes: [.font: titleFont])
+        let titleWidth = Self.typographicWidth(of: titleAttr)
         guard let meta = inlineMetadata(excluding: filter) else {
-            return titleWidth
+            return titleWidth + 2
         }
-        let metaWidth = (meta as NSString).size(withAttributes: [.font: Self.metaFont(language: language)]).width
-        return titleWidth + Self.inlineMetaGap + metaWidth
+        let metaAttr = NSAttributedString(string: meta, attributes: [.font: Self.metaFont(language: language)])
+        let metaWidth = Self.typographicWidth(of: metaAttr)
+        return titleWidth + Self.inlineMetaGap + metaWidth + 2
     }
 }
