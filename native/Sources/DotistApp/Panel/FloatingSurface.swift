@@ -278,6 +278,38 @@ final class NativeFloatingGlassHostView: NSView {
         guard size.width > 1, size.height > 1 else { return }
         let scale = currentBackingScale
         let r = effectiveRadius
+
+        if !compact,
+           let plate = LiquidGlassOpticsRenderer.nineSliceFeatheredInteriorMask(
+                cornerRadius: r, insetPt: insetPt, featherPt: featherPt, scale: scale
+           ),
+           size.width >= plate.minSize.width,
+           size.height >= plate.minSize.height {
+            let paramsChanged = abs(r - lastMaskRadius) > 0.5
+                || compact != lastMaskCompact
+                || abs(insetPt - lastMaskInset) > 0.01
+                || abs(featherPt - lastMaskFeather) > 0.01
+                || abs(scale - lastMaskScale) > 0.01
+                || (pigmentView.tintMaskLayer.contents as AnyObject?) !== plate.image
+            if paramsChanged {
+                DotistMotion.disableActions {
+                    pigmentView.washLayer.isHidden = true
+                    pigmentView.washMaskLayer.contents = nil
+                    pigmentView.tintLayer.contentsScale = scale
+                    pigmentView.tintMaskLayer.contentsScale = scale
+                    pigmentView.tintMaskLayer.contentsCenter = plate.contentsCenter
+                    pigmentView.tintMaskLayer.contents = plate.image
+                }
+                lastMaskRadius = r
+                lastMaskCompact = compact
+                lastMaskInset = insetPt
+                lastMaskFeather = featherPt
+                lastMaskScale = scale
+            }
+            lastMaskSize = size
+            return
+        }
+
         let sizeChanged = abs(size.width - lastMaskSize.width) > 0.5 || abs(size.height - lastMaskSize.height) > 0.5
         let geometryChanged = sizeChanged
             || abs(r - lastMaskRadius) > 0.5
@@ -289,11 +321,17 @@ final class NativeFloatingGlassHostView: NSView {
         let mask = LiquidGlassOpticsRenderer.featheredInteriorMask(
             size: size, cornerRadius: r, insetPt: insetPt, featherPt: featherPt, scale: scale
         )
-        pigmentView.washLayer.isHidden = true
-        pigmentView.washMaskLayer.contents = nil
-        pigmentView.tintLayer.contentsScale = scale
-        pigmentView.tintMaskLayer.contentsScale = scale
-        pigmentView.tintMaskLayer.contents = mask
+        let fullCenter = CGRect(x: 0, y: 0, width: 1, height: 1)
+        DotistMotion.disableActions {
+            pigmentView.washLayer.isHidden = true
+            pigmentView.washMaskLayer.contents = nil
+            pigmentView.tintLayer.contentsScale = scale
+            pigmentView.tintMaskLayer.contentsScale = scale
+            if pigmentView.tintMaskLayer.contentsCenter != fullCenter {
+                pigmentView.tintMaskLayer.contentsCenter = fullCenter
+            }
+            pigmentView.tintMaskLayer.contents = mask
+        }
         lastMaskSize = size
         lastMaskRadius = r
         lastMaskCompact = compact

@@ -253,6 +253,10 @@ final class DotistDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, N
             }
         }
         syncIdleTimer()
+        let store = model.core
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 4.0) {
+            _ = try? store.compactStorage(truncateWAL: false)
+        }
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
@@ -274,6 +278,7 @@ final class DotistDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, N
         motion?.stop()
         groupPanels.forEach { $0.motion?.stop() }
         model?.mcp.stop()
+        _ = try? model?.core.compactStorage(truncateWAL: true)
         idleTimer?.invalidate()
         NotificationCenter.default.removeObserver(self)
     }
@@ -291,9 +296,11 @@ final class DotistDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, N
     func syncIdleTimer() {
         if needsIdleTimer {
             guard idleTimer == nil else { return }
-            idleTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
+            let timer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
                 MainActor.assumeIsolated { self?.updateIdleState() }
             }
+            timer.tolerance = 0.15
+            idleTimer = timer
         } else {
             idleTimer?.invalidate()
             idleTimer = nil

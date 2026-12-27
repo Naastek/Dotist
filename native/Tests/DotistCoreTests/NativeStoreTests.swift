@@ -101,6 +101,37 @@ final class NativeStoreTests: XCTestCase {
         XCTAssertEqual(try store.addTasks([.init(title: "第一项", category: "工作"), .init(title: "第二项", category: "life")]).count, 2)
     }
 
+    func testCompactStoragePrunesStaleOutboxAndExpiredTombstonesWhilePreservingActiveData() throws {
+        let store = try store()
+        let active = try store.addTask(title: "保留活跃任务 #重点", category: "work")
+        let recentDeleted = try store.addTask(title: "近期删除可恢复", category: "work")
+        let oldDeleted = try store.addTask(title: "四十天前已删除", category: "work")
+        try store.deleteTask(recentDeleted.id)
+        try store.deleteTask(oldDeleted.id)
+
+        try store.database.write { db in
+            try db.execute(sql: "UPDATE tasks SET deleted_at='2020-01-01T00:00:00Z' WHERE id=?", arguments: [oldDeleted.id])
+            for idx in 0..<25 {
+                try db.execute(
+                    sql: "INSERT INTO sync_outbox VALUES (?,?,?,?,?,?)",
+                    arguments: ["stale-\(idx)", active.id, "update", 1, "{}", "2020-01-01T00:00:00Z"]
+                )
+            }
+        }
+
+        let result = try store.compactStorage(maxOutboxRows: 10, maxOutboxAgeDays: 7, maxTombstoneAgeDays: 30, truncateWAL: true)
+        XCTAssertGreaterThanOrEqual(result.prunedOutbox, 25)
+        XCTAssertEqual(result.prunedTombstones, 1)
+
+        XCTAssertEqual(try store.listTasks().map(\.id), [active.id])
+        let remainingOutbox = try store.database.read { try Int.fetchOne($0, sql: "SELECT COUNT(*) FROM sync_outbox") ?? 0 }
+        XCTAssertLessThanOrEqual(remainingOutbox, 10)
+        let recentStillRestorable = try store.database.read {
+            try Int.fetchOne($0, sql: "SELECT COUNT(*) FROM tasks WHERE id=?", arguments: [recentDeleted.id]) ?? 0
+        }
+        XCTAssertEqual(recentStillRestorable, 1)
+    }
+
     func testStateAndFamilyRulesSurvivePartialUpdates() throws {
         let store = try store()
         let parent = try store.addTask(title: "父任务", category: "work")

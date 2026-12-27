@@ -27,7 +27,10 @@ final class SettingsSearchTests: XCTestCase {
         for query in ["强调色", "Accent color", "Couleur d’accentuation", "bamboo", "graphite"] {
             XCTAssertTrue(SettingsSearchIndex.matches(query).contains { $0.target == "appearance.强调色" && $0.title == "强调色" }, query)
         }
-        for query in ["分组便签背景透明度", "便签入场预览", "玻璃材质", "Glass material", "字体", "西文无衬线", "中文无衬线"] {
+        for query in ["西文字体", "中文字体", "字体", "Google Fonts", "Latin font", "Police latine"] {
+            XCTAssertTrue(SettingsSearchIndex.matches(query).contains { $0.module == .appearance }, query)
+        }
+        for query in ["分组便签背景透明度", "便签入场预览", "玻璃材质", "Glass material"] {
             XCTAssertFalse(SettingsSearchIndex.matches(query).contains { $0.module == .appearance }, query)
         }
     }

@@ -49,6 +49,7 @@ jobs:
         with:
           path: |
             .cache/native-consolidation/swift-build
+            .cache/native-consolidation/swift-build-pkg
             .cache/native-consolidation/swift-modules
             .cache/native-consolidation/clang
           key: spm-${{ runner.os }}-arm64-${{ hashFiles('native/Package.resolved', 'native/Package.swift') }}

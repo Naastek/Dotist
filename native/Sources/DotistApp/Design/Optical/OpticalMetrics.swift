@@ -37,6 +37,7 @@ import QuartzCore
         cache.countLimit = 512
         return cache
     }()
+    fileprivate static let sharedLayoutManager = NSLayoutManager()
     static func reset() { table.removeAllObjects() }
 
     static func inkBounds(of image: CGImage, threshold: UInt8 = 24) -> CGRect? {
@@ -136,18 +137,33 @@ import QuartzCore
         return "\(DotistDesign.fontCacheKey)|\(font.fontName)|\(font.pointSize)|\(String(describing: CTFontCopyVariation(font as CTFont)))|\(String(describing: font.fontDescriptor.object(forKey: .traits)))|\(cascade)|\(sample)"
     }
 
+    /// Sub-pixel vector ink bounds measurement via CoreText (`CTLineGetImageBounds`),
+    /// eliminating 4x bitmap allocation and 65,536-pixel main-thread scans.
     static func text(_ font: NSFont, sample: String) -> Measurement {
-        let width = min(320, max(8, ceil((sample as NSString).size(withAttributes: [.font: font]).width) + 4))
-        return measureCanvas(key: "text|\(textKey(font, sample: sample))", width: width, height: 64, scale: 4) { _, rect in
-            let attr = NSAttributedString(string: sample, attributes: [.font: font, .foregroundColor: NSColor.white])
-            let size = attr.size()
-            let origin = CGPoint(x: (rect.width - size.width) / 2, y: (rect.height - size.height) / 2)
-            attr.draw(at: origin)
+        let nsKey = "text|\(textKey(font, sample: sample))" as NSString
+        if let cached = table.object(forKey: nsKey) {
+            let pt = cached.pointValue
+            return Measurement(inkOffset: pt.y, inkOffsetX: pt.x)
         }
+        guard !sample.isEmpty else { return Measurement(inkOffset: 0) }
+        let attr = NSAttributedString(string: sample, attributes: [.font: font])
+        let boxSize = attr.size()
+        let line = CTLineCreateWithAttributedString(attr)
+        let ink = CTLineGetImageBounds(line, nil)
+        guard !ink.isNull, !ink.isEmpty, boxSize.height > 0 else {
+            return Measurement(inkOffset: 0)
+        }
+        let baselineFromTop = sharedLayoutManager.defaultBaselineOffset(for: font)
+        let offsetY = (baselineFromTop - ink.midY) - boxSize.height * 0.5
+        let offsetX = ink.midX - boxSize.width * 0.5
+        let result = Measurement(inkOffset: offsetY, inkOffsetX: offsetX)
+        table.setObject(NSValue(point: NSPoint(x: offsetX, y: offsetY)), forKey: nsKey)
+        return result
     }
 
     static func symbol(_ name: String, size: CGFloat, weight: NSFont.Weight = .regular) -> Measurement {
-        measureCanvas(key: "symbol|\(name)|\(size)|\(weight.rawValue)", width: 64, height: 64, scale: 4) { _, rect in
+        let canvas = max(28, ceil(size * 1.8))
+        return measureCanvas(key: "symbol|\(name)|\(size)|\(weight.rawValue)", width: canvas, height: canvas, scale: 4) { _, rect in
             guard let image = NSImage(systemSymbolName: name, accessibilityDescription: nil)?
                 .withSymbolConfiguration(.init(pointSize: size, weight: weight)) else { return }
             let drawRect = CGRect(
@@ -163,7 +179,8 @@ import QuartzCore
     }
 
     static func svgIcon(_ name: String, size: CGFloat) -> Measurement {
-        measureCanvas(key: "svg|\(name)|\(size)", width: 64, height: 64, scale: 4) { cg, rect in
+        let canvas = max(28, ceil(size * 1.8))
+        return measureCanvas(key: "svg|\(name)|\(size)", width: canvas, height: canvas, scale: 4) { cg, rect in
             guard let doc = SVGIconDocument.load(named: name) else { return }
             let drawRect = CGRect(
                 x: (rect.width - size) / 2,
@@ -178,18 +195,49 @@ import QuartzCore
 
 /// Native text geometry, in flipped (top-down) coordinates.
 struct TextLineGeometry {
+    private final class CachedFontLineMetrics: NSObject {
+        let lineHeight: CGFloat
+        let baselineOffset: CGFloat
+        init(lineHeight: CGFloat, baselineOffset: CGFloat) {
+            self.lineHeight = lineHeight
+            self.baselineOffset = baselineOffset
+        }
+    }
+
+    private static let metricsLock = NSLock()
+    nonisolated(unsafe) private static let sharedLM = NSLayoutManager()
+    nonisolated(unsafe) private static let lineMetricsCache: NSCache<NSString, CachedFontLineMetrics> = {
+        let cache = NSCache<NSString, CachedFontLineMetrics>()
+        cache.countLimit = 256
+        return cache
+    }()
+
+    private static func lineMetrics(for font: NSFont) -> (height: CGFloat, baseline: CGFloat) {
+        let key = "\(font.fontName)|\(font.pointSize)" as NSString
+        if let cached = lineMetricsCache.object(forKey: key) {
+            return (cached.lineHeight, cached.baselineOffset)
+        }
+        let pair = metricsLock.withLock {
+            (sharedLM.defaultLineHeight(for: font), sharedLM.defaultBaselineOffset(for: font))
+        }
+        lineMetricsCache.setObject(CachedFontLineMetrics(lineHeight: pair.0, baselineOffset: pair.1), forKey: key)
+        return pair
+    }
+
     let lineRect: CGRect
     let baseline: CGFloat
     let inkBounds: CGRect
 
     init(font: NSFont, in rect: CGRect, sample: String = "中文任务") {
-        let reference = sample.isEmpty ? "中文任务" : OpticalMetrics.Script.forText(sample).sample
+        let isCJK = sample.isEmpty || sample.unicodeScalars.contains(where: { $0.value >= 0x2e80 })
+        let isDigits = !isCJK && !sample.isEmpty && sample.allSatisfy({ $0.isNumber || "/:-. ".contains($0) })
+        let reference = isCJK ? "中文任务" : (isDigits ? "0123456789" : "Inbox")
         let line = CTLineCreateWithAttributedString(NSAttributedString(string: reference, attributes: [.font: font]))
         let measured = CTLineGetImageBounds(line, nil)
         let ink = measured.isNull || measured.isEmpty ? CGRect(x: 0, y: font.descender, width: 0, height: font.ascender - font.descender) : measured
-        let height = NSLayoutManager().defaultLineHeight(for: font)
+        let metrics = Self.lineMetrics(for: font)
         baseline = rect.midY + ink.midY
-        lineRect = CGRect(x: rect.minX, y: baseline - NSLayoutManager().defaultBaselineOffset(for: font), width: rect.width, height: height)
+        lineRect = CGRect(x: rect.minX, y: baseline - metrics.baseline, width: rect.width, height: metrics.height)
         inkBounds = CGRect(x: rect.minX + ink.minX, y: baseline - ink.maxY, width: ink.width, height: ink.height)
     }
 }

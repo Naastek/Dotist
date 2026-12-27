@@ -188,7 +188,13 @@ if [[ "$parallel" == "1" && "$mode" == "full" && "$has_filter" == "0" ]]; then
     if [[ "${CI:-}" == "true" ]]; then
       workers=3
     else
-      workers=4
+      pcores="$(sysctl -n hw.physicalcpu 2>/dev/null || echo 4)"
+      if [[ "$pcores" -gt 6 ]]; then
+        workers="$(( pcores - 2 ))"
+        [[ "$workers" -gt 12 ]] && workers=12
+      else
+        workers=4
+      fi
     fi
   fi
   parallel_args=(--parallel --num-workers "$workers")

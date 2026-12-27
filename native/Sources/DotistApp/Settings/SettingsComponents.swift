@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import DotistCore
 import QuartzCore
 
@@ -39,7 +40,7 @@ struct SettingsSearchEntry: Identifiable, Equatable {
 enum SettingsSearchIndex {
     static let entries: [SettingsSearchEntry] = {
         let rows: [(SettingsModule, [String])] = [
-            (.appearance, ["主题", "强调色", "失焦淡出", "淡出前等待", "淡出用时", "失焦后整窗透明度", "全部"]),
+            (.appearance, ["主题", "强调色", "西文字体", "中文字体", "失焦淡出", "淡出前等待", "淡出用时", "失焦后整窗透明度", "全部"]),
             (.general, ["语言", "显示在 Dock", "显示在菜单栏", "开机启动", "悬停显示详情", "窗口大小", "保持展开", "自动收起", "收起等待时间", "窗口置顶", "分组", "标签"]),
             (.notifications, ["系统权限", "启用任务提醒", "提醒提示音", "悬浮球可见时仍发系统通知", "发送测试通知", "每日待办摘要", "摘要时间"]),
             (.filters, ["启动时打开", "筛选条显示方式", "筛选器", "恢复默认"]),
@@ -110,6 +111,8 @@ enum SettingsSearchIndex {
     private static func aliases(_ title: String) -> [String] {
         switch title {
         case "强调色": return ["accent color colour couleur d'accentuation bamboo graphite system 竹绿 炭墨 跟随系统 强调"]
+        case "西文字体": return ["字体 font fonts typography Google Fonts Atkinson Plus Jakarta Figtree Source Sans SF Pro 西文字体 按需下载"]
+        case "中文字体": return ["字体 font fonts typography Google Fonts Noto Sans PingFang 思源黑体 苹方 中文字体 按需下载"]
         case "保持展开": return ["固定窗口 锁定 展开 keep expanded lock window"] + translations("固定窗口")
         case "失焦后整窗透明度": return ["transparency opacity alpha idle fade 淡出后的不透明度"] + translations("淡出后的不透明度")
         case "全部": return ["默认颜色 All default color colour 全部 颜色主题"]
@@ -458,5 +461,122 @@ private final class SettingsKeycapPillView: NSView {
         ctx.setStrokeColor(borderColor.cgColor)
         ctx.setLineWidth(0.75)
         ctx.strokePath()
+    }
+}
+
+/// Inline tabular download progress indicator for Settings → Appearance → Fonts.
+@MainActor
+final class FontDownloadStatusView: FlippedView {
+    private let label = NSTextField(labelWithString: "")
+    private let group: DownloadableFontSpec.Group
+    private let formatText: (Int) -> String
+    private var cancellable: AnyCancellable?
+
+    init(group: DownloadableFontSpec.Group, language: String, formatText: @escaping (Int) -> String) {
+        self.group = group
+        self.formatText = formatText
+        super.init(frame: CGRect(x: 0, y: 0, width: 88, height: 20))
+        label.font = NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .medium)
+        label.textColor = DotistDesign.accent
+        label.alignment = .right
+        label.lineBreakMode = .byTruncatingTail
+        addSubview(label)
+        cancellable = FontDownloadManager.shared.$activeProgress
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] progress in
+                self?.apply(progress)
+            }
+        apply(FontDownloadManager.shared.activeProgress)
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override func layout() {
+        super.layout()
+        let lh = max(16, ceil(label.intrinsicContentSize.height))
+        label.frame = CGRect(x: 0, y: (bounds.height - lh) / 2, width: bounds.width, height: lh)
+    }
+
+    private func apply(_ progress: [String: Double]) {
+        if let entry = progress.first(where: { FontDownloadManager.spec(for: $0.key)?.group == group }) {
+            let pct = min(99, max(1, Int((entry.value * 100).rounded())))
+            label.stringValue = formatText(pct)
+            isHidden = false
+        } else {
+            label.stringValue = ""
+            isHidden = true
+        }
+    }
+}
+
+/// Live task typography specimen row inside Settings → Appearance → Fonts (Option A).
+@MainActor
+final class SettingsFontSpecimenRowView: FlippedView, SettingsAutoSizingRow {
+    private let circleLayer = CAShapeLayer()
+    private let titleView = OpticalTextView()
+    private let timeView = OpticalTextView()
+    private let dividerLayer = CALayer()
+    private let showDivider: Bool
+
+    init(sampleTitle: String, sampleTime: String, language: String, showDivider: Bool) {
+        self.showDivider = showDivider
+        super.init(frame: CGRect(x: 0, y: 0, width: 320, height: 44))
+        wantsLayer = true
+
+        circleLayer.fillColor = NSColor.clear.cgColor
+        circleLayer.lineWidth = 1.4
+        layer?.addSublayer(circleLayer)
+
+        titleView.configure(title: sampleTitle, size: 13.5, weight: .regular, serif: false, language: language, color: DotistDesign.ink)
+        addSubview(titleView)
+
+        timeView.monospacedDigits = true
+        timeView.alignment = .right
+        timeView.configure(title: sampleTime, size: 12, weight: .regular, serif: false, language: language, color: DotistDesign.faint)
+        addSubview(timeView)
+
+        if showDivider { layer?.addSublayer(dividerLayer) }
+        setAccessibilityIdentifier("settings-font-specimen")
+        updateColors()
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateColors()
+    }
+
+    private func updateColors() {
+        let isDark = effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+        DotistMotion.disableActions {
+            layer?.backgroundColor = (isDark ? NSColor.white.withAlphaComponent(0.025) : NSColor.black.withAlphaComponent(0.02)).cgColor
+            circleLayer.strokeColor = DotistDesign.resolve(DotistDesign.checkStroke, in: effectiveAppearance)
+            dividerLayer.backgroundColor = DotistDesign.resolve(DotistDesign.rule, in: effectiveAppearance)
+        }
+    }
+
+    @discardableResult
+    func layoutToWidth(_ width: CGFloat) -> CGFloat {
+        let h: CGFloat = 44
+        frame = CGRect(x: 0, y: frame.minY, width: width, height: h)
+        let circleSize: CGFloat = 15
+        let circleRect = CGRect(x: 14, y: (h - circleSize) / 2, width: circleSize, height: circleSize)
+        DotistMotion.disableActions {
+            circleLayer.frame = bounds
+            circleLayer.path = CGPath(ellipseIn: circleRect, transform: nil)
+            if showDivider {
+                dividerLayer.frame = CGRect(x: 14, y: h - 0.5, width: max(0, width - 28), height: 0.5)
+            }
+        }
+        let timeW = min(120, ceil(timeView.intrinsicContentSize.width) + 4)
+        let timeH = max(18, ceil(timeView.intrinsicContentSize.height))
+        timeView.frame = CGRect(x: max(140, width - 14 - timeW), y: (h - timeH) / 2, width: timeW, height: timeH)
+
+        let titleX: CGFloat = 38
+        let titleMaxW = max(60, timeView.frame.minX - titleX - 10)
+        let titleH = max(20, ceil(titleView.intrinsicContentSize.height))
+        titleView.frame = CGRect(x: titleX, y: (h - titleH) / 2, width: titleMaxW, height: titleH)
+        return h
     }
 }

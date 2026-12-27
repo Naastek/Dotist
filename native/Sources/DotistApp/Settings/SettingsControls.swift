@@ -228,13 +228,21 @@ final class CallbackSlider: NSSlider {
 }
 
 final class CallbackPopUpButton: NSPopUpButton {
-    private let ids: [String]
+    private var ids: [String] = []
     private let onSelect: (String) -> Void
     init(options: [(String, String)], selectedID: String, onSelect: @escaping (String) -> Void) {
-        self.ids = options.map(\.0)
         self.onSelect = onSelect
         super.init(frame: .zero, pullsDown: false)
-        addItems(withTitles: options.map(\.1))
+        for (id, title) in options {
+            if id == "---" {
+                menu?.addItem(.separator())
+                ids.append("---")
+            } else {
+                let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+                menu?.addItem(item)
+                ids.append(id)
+            }
+        }
         if let idx = ids.firstIndex(of: selectedID) { selectItem(at: idx) }
         target = self
         action = #selector(picked)
@@ -242,7 +250,7 @@ final class CallbackPopUpButton: NSPopUpButton {
     required init?(coder: NSCoder) { nil }
     @objc private func picked() {
         let idx = indexOfSelectedItem
-        guard ids.indices.contains(idx) else { return }
+        guard ids.indices.contains(idx), ids[idx] != "---" else { return }
         onSelect(ids[idx])
     }
 }

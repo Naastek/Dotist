@@ -191,6 +191,60 @@ public final class TaskStore: @unchecked Sendable {
         }
     }
 
+    /// Prunes stale `sync_outbox` rows, reclaims expired leaf soft-delete tombstones,
+    /// runs `PRAGMA optimize`, and optionally truncates the SQLite WAL journal file.
+    @discardableResult
+    public func compactStorage(
+        maxOutboxRows: Int = 200,
+        maxOutboxAgeDays: Int = 7,
+        maxTombstoneAgeDays: Int = 30,
+        truncateWAL: Bool = false,
+        now: Date = Date()
+    ) throws -> (prunedOutbox: Int, prunedTombstones: Int) {
+        let outboxCutoff = Self.isoCutoffString(before: now, days: max(1, maxOutboxAgeDays))
+        let tombstoneCutoff = Self.isoCutoffString(before: now, days: max(1, maxTombstoneAgeDays))
+        let cap = max(0, maxOutboxRows)
+
+        let counts = try database.write { db -> (Int, Int) in
+            try db.execute(
+                sql: """
+                    DELETE FROM sync_outbox
+                    WHERE created_at < ?
+                       OR rowid NOT IN (SELECT rowid FROM sync_outbox ORDER BY rowid DESC LIMIT ?)
+                    """,
+                arguments: [outboxCutoff, cap]
+            )
+            let prunedOutbox = db.changesCount
+
+            try db.execute(
+                sql: """
+                    DELETE FROM tasks
+                    WHERE deleted_at IS NOT NULL
+                      AND deleted_at < ?
+                      AND id NOT IN (SELECT DISTINCT parent_id FROM tasks WHERE parent_id IS NOT NULL)
+                    """,
+                arguments: [tombstoneCutoff]
+            )
+            let prunedTombstones = db.changesCount
+            try db.execute(sql: "PRAGMA optimize")
+            return (prunedOutbox, prunedTombstones)
+        }
+
+        try database.inDatabase { db in
+            let mode = truncateWAL ? "TRUNCATE" : "PASSIVE"
+            try db.execute(sql: "PRAGMA wal_checkpoint(\(mode))")
+        }
+        return counts
+    }
+
+    private static func isoCutoffString(before date: Date, days: Int) -> String {
+        let target = date.addingTimeInterval(-Double(days) * 86_400)
+        let whole = floor(target.timeIntervalSince1970)
+        return timestampLock.withLock {
+            isoFormatter.string(from: Date(timeIntervalSince1970: whole))
+        }
+    }
+
     // MARK: - Shared Internal Helpers
 
     // LEGACY-MIGRATION: Keep legacy values writable for older MCP clients; they resolve to a neutral theme.

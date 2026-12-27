@@ -46,6 +46,9 @@ extension SettingsWindowView {
         )
         list.append(accentGroup)
 
+        // Fonts (Bundled lightweight default + On-Demand Google Fonts GitHub download)
+        list.append(buildFontSection(width: width))
+
         // Color themes
         var colorRows: [NSView] = []
         let allPalette = DotistColorPaletteView(
@@ -87,6 +90,142 @@ extension SettingsWindowView {
         ], width: width))
 
         return list
+    }
+
+    private func buildFontSection(width: CGFloat) -> SettingsGroupView {
+        let downloader = FontDownloadManager.shared
+        let prefs = model.settings.fontPreferences
+        let downloadedTag = model.text("已下载")
+        let installedTag = model.text("本机已安装")
+
+        var latinOptions: [(String, String)] = [
+            ("atkinson-next", model.text("Atkinson Next（默认 · 内置）")),
+            ("system", model.text("跟随系统（SF Pro）")),
+            ("---", "---"),
+        ]
+        for spec in FontDownloadManager.catalog where spec.group == .latin {
+            let suffix = downloader.isDownloaded(spec.id) ? downloadedTag : "↓ \(spec.sizeLabel)"
+            latinOptions.append((spec.id, "\(spec.displayName)  \(suffix)"))
+        }
+        for (localID, localTitle) in [("switzer", "Switzer"), ("satoshi", "Satoshi")] where DotistDesign.isLocalFontInstalled(localID) || prefs.sansLatin == localID {
+            latinOptions.append((localID, "\(localTitle)  \(installedTag)"))
+        }
+
+        let isDownloadingLatin = downloader.activeProgress.keys.contains { FontDownloadManager.spec(for: $0)?.group == .latin }
+        let activeLatinID = downloader.activeProgress.keys.first { FontDownloadManager.spec(for: $0)?.group == .latin } ?? prefs.sansLatin
+        var latinControls: [NSView] = []
+        if isDownloadingLatin {
+            latinControls.append(FontDownloadStatusView(group: .latin, language: model.language) { [weak self] pct in
+                guard let self else { return "" }
+                return self.model.text("下载中 {percent}%").replacingOccurrences(of: "{percent}", with: "\(pct)")
+            })
+        }
+        let latinPopup = makePopupMenu(label: "西文字体", value: activeLatinID, options: latinOptions) { [weak self] choice in
+            self?.selectSansFont(choice, isCJK: false)
+        }
+        latinPopup.setAccessibilityIdentifier("settings-font-sans-latin")
+        latinControls.append(latinPopup)
+
+        var cjkOptions: [(String, String)] = [
+            ("system", model.text("系统苹方（默认）")),
+            ("---", "---"),
+        ]
+        for spec in FontDownloadManager.catalog where spec.group == .cjk {
+            let suffix = downloader.isDownloaded(spec.id) ? downloadedTag : "↓ \(spec.sizeLabel)"
+            cjkOptions.append((spec.id, "\(spec.displayName)  \(suffix)"))
+        }
+
+        let isDownloadingCJK = downloader.activeProgress.keys.contains { FontDownloadManager.spec(for: $0)?.group == .cjk }
+        let activeCJKID = downloader.activeProgress.keys.first { FontDownloadManager.spec(for: $0)?.group == .cjk } ?? prefs.sansCjk
+        var cjkControls: [NSView] = []
+        if isDownloadingCJK {
+            cjkControls.append(FontDownloadStatusView(group: .cjk, language: model.language) { [weak self] pct in
+                guard let self else { return "" }
+                return self.model.text("下载中 {percent}%").replacingOccurrences(of: "{percent}", with: "\(pct)")
+            })
+        }
+        let cjkPopup = makePopupMenu(label: "中文字体", value: activeCJKID, options: cjkOptions) { [weak self] choice in
+            self?.selectSansFont(choice, isCJK: true)
+        }
+        cjkPopup.setAccessibilityIdentifier("settings-font-sans-cjk")
+        cjkControls.append(cjkPopup)
+
+        let cachedBytes = downloader.cachedBytes()
+        let hasCacheRow = cachedBytes > 0
+        let specimenRow = SettingsFontSpecimenRowView(
+            sampleTitle: model.text("梳理工作重点与待办 · Weekly Review"),
+            sampleTime: model.text("今天") + " · 14:30",
+            language: model.language,
+            showDivider: hasCacheRow
+        )
+
+        var rows: [NSView] = [
+            makeRow("西文字体", controls: latinControls),
+            makeRow("中文字体", controls: cjkControls),
+            specimenRow,
+        ]
+
+        if hasCacheRow {
+            let sizeStr = FontDownloadManager.formattedByteCount(cachedBytes)
+            let clearTitle = model.text("清理缓存（{size}）").replacingOccurrences(of: "{size}", with: sizeStr)
+            let clearBtn = makePushButton(clearTitle) { [weak self] in
+                self?.clearDownloadedFontCache()
+            }
+            clearBtn.setAccessibilityIdentifier("settings-font-clear-cache")
+            rows.append(makeRow("已下载字体", controls: [clearBtn], last: true))
+        }
+
+        return makeGroup(
+            "字体",
+            footer: "默认仅内置轻量西文字体并使用系统原生中文字体；其余开源字体按需从 Google Fonts 官方 GitHub 仓库校验下载。",
+            rows: rows,
+            width: width
+        )
+    }
+
+    private func selectSansFont(_ choice: String, isCJK: Bool) {
+        let downloader = FontDownloadManager.shared
+        model.error = nil
+        if FontDownloadManager.spec(for: choice) != nil && !downloader.isDownloaded(choice) {
+            Task { @MainActor [weak self] in
+                do {
+                    try await downloader.download(choice)
+                    guard let self else { return }
+                    self.update {
+                        if isCJK { $0.fontSansCjk = choice }
+                        else { $0.fontSansLatin = choice }
+                    }
+                } catch {
+                    self?.rebuildFontSectionAfterFailure()
+                }
+            }
+        } else {
+            update {
+                if isCJK { $0.fontSansCjk = choice }
+                else { $0.fontSansLatin = choice }
+            }
+        }
+    }
+
+    private func rebuildFontSectionAfterFailure() {
+        scheduleSyncAll()
+    }
+
+    private func clearDownloadedFontCache() {
+        do {
+            try FontDownloadManager.shared.clearDownloadedFonts()
+            let prefs = model.settings.fontPreferences
+            let resetLatin = FontDownloadManager.spec(for: prefs.sansLatin) != nil
+            let resetCJK = FontDownloadManager.spec(for: prefs.sansCjk) != nil
+            if resetLatin || resetCJK {
+                update {
+                    if resetLatin { $0.fontSansLatin = "atkinson-next" }
+                    if resetCJK { $0.fontSansCjk = "system" }
+                }
+            }
+        } catch {
+            model.error = error.localizedDescription
+        }
     }
 
     private func buildGeneralSections(width: CGFloat) -> [NSView] {

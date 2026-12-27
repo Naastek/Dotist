@@ -46,6 +46,7 @@ clone_dir() {
 }
 
 resolve_install_version() {
+  git fetch --tags --quiet 2>/dev/null || true
   python3 native/scripts/package.py next-version --mode install --source git
 }
 

@@ -49,6 +49,26 @@ guard args.count == 4,
 """
 
 
+def verify_ed25519_signature(public_key_b64: str, signature_b64: str, archive_path: Path) -> None:
+    cache_dir = ROOT / '.cache/native-migration/deps'
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    src_hash = hashlib.sha256(_VERIFY_ED25519_SWIFT.encode('utf-8')).hexdigest()[:12]
+    verifier = cache_dir / f'verify-ed25519-{src_hash}'
+    if not os.access(verifier, os.X_OK):
+        for stale in cache_dir.glob('verify-ed25519-*'):
+            stale.unlink(missing_ok=True)
+        tmp_bin = cache_dir / f'.verify-ed25519-{os.getpid()}'
+        subprocess.run(
+            ['xcrun', 'swiftc', '-O', '-', '-o', str(tmp_bin)],
+            input=_VERIFY_ED25519_SWIFT, text=True, check=True,
+        )
+        tmp_bin.replace(verifier)
+    subprocess.run(
+        [str(verifier), public_key_b64, signature_b64, str(archive_path)],
+        check=True,
+    )
+
+
 def parse_version_tuple(raw: str) -> tuple[int, int, int] | None:
     match = _VERSION_ANY_RE.fullmatch(raw.strip())
     if not match:
@@ -256,11 +276,9 @@ def cmd_update(args: argparse.Namespace) -> None:
         raise SystemExit('Sparkle archive signing failed')
     signature = signed.stdout.strip()
 
-    # Verify the archive signature against the public key committed in native/app.json.
-    subprocess.run(
-        ['swift', '-', config['SUPublicEDKey'], signature, str(archive.resolve())],
-        input=_VERIFY_ED25519_SWIFT, text=True, check=True,
-    )
+    # Verify the archive signature against the public key committed in native/app.json
+    # using a cached precompiled CryptoKit verifier (avoids ~2s `swift -` JIT compile overhead).
+    verify_ed25519_signature(config['SUPublicEDKey'], signature, archive.resolve())
 
     prefix = args.download_prefix or f'https://github.com/Naastek/Dotist/releases/download/v{version}'
     url = prefix.rstrip('/') + '/' + archive.name

@@ -146,16 +146,44 @@ enum DotistDesign {
         }
     }
 
-    /// Registers fonts for this process only; the user's installed fonts are never changed.
+    static let bundledLatinSansFile = "AtkinsonHyperlegibleNext"
+
+    /// Registers the single lightweight bundled font (`AtkinsonHyperlegibleNext.ttf`, 216 KB)
+    /// plus any user-downloaded optional fonts cached in `<DOTIST_DATA_DIR>/Fonts/`.
     static func registerFonts(in directory: URL? = nil) {
-        guard let directory = directory ?? Bundle.main.resourceURL?.appendingPathComponent("Fonts", isDirectory: true) else { return }
-        for name in ["Newsreader", "AtkinsonHyperlegibleNext", "ChironSungHK", "SourceSans3", "SourceSerif4", "NotoSansSC", "NotoSansTC", "NotoSansJP", "NotoSerifSC", "NotoSerifTC", "NotoSerifJP", "Figtree", "Rubik", "WorkSans", "PublicSans", "Quicksand", "PlusJakartaSans", "Brygada1918", "PTSerif", "PTSerifBold", "PlayfairDisplay"] {
-            let url = directory.appendingPathComponent("\(name).ttf")
-            if FileManager.default.fileExists(atPath: url.path) {
-                CTFontManagerRegisterFontsForURL(url as CFURL, .process, nil)
+        if let directory {
+            let bundledURL = directory.appendingPathComponent("\(bundledLatinSansFile).ttf")
+            if FileManager.default.fileExists(atPath: bundledURL.path) {
+                CTFontManagerRegisterFontsForURL(bundledURL as CFURL, .process, nil)
+            }
+            if let items = try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil) {
+                for url in items where url.pathExtension == "ttf" && url.deletingPathExtension().lastPathComponent != bundledLatinSansFile {
+                    CTFontManagerRegisterFontsForURL(url as CFURL, .process, nil)
+                }
+            }
+        } else {
+            if let bundleFonts = Bundle.main.resourceURL?.appendingPathComponent("Fonts", isDirectory: true) {
+                let url = bundleFonts.appendingPathComponent("\(bundledLatinSansFile).ttf")
+                if FileManager.default.fileExists(atPath: url.path) {
+                    CTFontManagerRegisterFontsForURL(url as CFURL, .process, nil)
+                }
+            }
+            let downloadedDir = TaskStore.dataDirectory.appendingPathComponent("Fonts", isDirectory: true)
+            if let items = try? FileManager.default.contentsOfDirectory(at: downloadedDir, includingPropertiesForKeys: nil) {
+                for url in items where url.pathExtension == "ttf" {
+                    CTFontManagerRegisterFontsForURL(url as CFURL, .process, nil)
+                }
             }
         }
         fonts.removeAllObjects()
+    }
+
+    /// Clears cached NSFont and optical metrics and notifies live AppKit views after an on-demand font download or cache clear.
+    @MainActor
+    static func invalidateFontCaches() {
+        fonts.removeAllObjects()
+        OpticalMetrics.reset()
+        DotistTypography.shared.preferences = DotistTypography.shared.preferences
     }
 
     /// Unified sans-serif font entry points for names and body text.
@@ -173,20 +201,50 @@ enum DotistDesign {
 
     static func nativeFont(_ size: CGFloat, weight: NSFont.Weight = .regular, serif: Bool = false, language: String, preferences: DotistFontPreferences? = nil) -> NSFont {
         let preferences = preferences ?? fontPreferences
-        let region = ["zh-HK", "zh-Hant-HK"].contains(where: { language.hasPrefix($0) }) ? "HK" : ["zh-TW", "zh-Hant"].contains(where: { language.hasPrefix($0) }) ? "TC" : "SC"
+        let region: String
+        if ["ja"].contains(where: { language.hasPrefix($0) }) {
+            region = "JP"
+        } else if ["zh-HK", "zh-Hant-HK"].contains(where: { language.hasPrefix($0) }) {
+            region = "HK"
+        } else if ["zh-TW", "zh-Hant"].contains(where: { language.hasPrefix($0) }) {
+            region = "TC"
+        } else {
+            region = "SC"
+        }
         let key = "\(preferences.cacheKey)|\(size)|\(weight.rawValue)|\(serif)|\(region)" as NSString
         if let cached = fonts.object(forKey: key) { return cached }
         let latin = serif ? preferences.serifLatin : preferences.sansLatin
-        let source = serif ? "Source Serif 4" : "Source Sans 3"
-        let primary = serif ? "Newsreader" : "Atkinson Hyperlegible Next"
         let system = systemFont(size, weight: weight, serif: serif)
-        let families = ["newsreader": "Newsreader", "source-serif-4": "Source Serif 4", "atkinson-next": "Atkinson Hyperlegible Next", "source-sans-3": "Source Sans 3", "figtree": "Figtree", "rubik": "Rubik", "work-sans": "Work Sans", "public-sans": "Public Sans", "quicksand": "Quicksand", "plus-jakarta-sans": "Plus Jakarta Sans", "brygada-1918": "Brygada 1918", "pt-serif": "PT Serif", "playfair-display": "Playfair Display", "switzer": "Switzer", "satoshi": "Satoshi", "zodiak": "Zodiak", "gambarino": "Gambarino"]
-        let candidates = latin == "system" ? [] : (localFontFamilies(latin) ?? [families[latin] ?? primary]) + [source, primary]
+        let families = [
+            "atkinson-next": "Atkinson Hyperlegible Next",
+            "source-sans-3": "Source Sans 3",
+            "figtree": "Figtree",
+            "rubik": "Rubik",
+            "work-sans": "Work Sans",
+            "public-sans": "Public Sans",
+            "quicksand": "Quicksand",
+            "plus-jakarta-sans": "Plus Jakarta Sans",
+            // LEGACY-MIGRATION: serif IDs map if installed locally, otherwise fall back cleanly to system serif.
+            "newsreader": "Newsreader",
+            "source-serif-4": "Source Serif 4",
+            "brygada-1918": "Brygada 1918",
+            "pt-serif": "PT Serif",
+            "playfair-display": "Playfair Display",
+        ]
+        let candidates: [String]
+        if latin == "system" {
+            candidates = []
+        } else if serif {
+            candidates = localFontFamilies(latin) ?? (families[latin].map { [$0] } ?? [])
+        } else {
+            let requested = localFontFamilies(latin) ?? [families[latin] ?? "Atkinson Hyperlegible Next"]
+            candidates = requested.contains("Atkinson Hyperlegible Next") ? requested : requested + ["Atkinson Hyperlegible Next"]
+        }
         let base = candidates.lazy.compactMap { familyFont($0, size: size, weight: weight) }.first ?? system
         let cascade = cjkFamilies(serif: serif, region: region, preferences: preferences).compactMap {
             familyFont($0, size: size, weight: weight)?.fontDescriptor
         }
-        let descriptor = base.fontDescriptor.addingAttributes([.cascadeList: cascade])
+        let descriptor = cascade.isEmpty ? base.fontDescriptor : base.fontDescriptor.addingAttributes([.cascadeList: cascade])
         let font = NSFont(descriptor: descriptor, size: size) ?? base
         fonts.setObject(font, forKey: key)
         return font
@@ -196,13 +254,32 @@ enum DotistDesign {
         ["switzer": ["Switzer", "Switzer Variable"], "satoshi": ["Satoshi", "Satoshi Variable"], "zodiak": ["Zodiak", "Zodiak Variable"], "gambarino": ["Gambarino"]][id]
     }
 
+    static func isLocalFontInstalled(_ id: String) -> Bool {
+        guard let names = localFontFamilies(id) else { return false }
+        return names.contains { familyFont($0, size: 13, weight: .regular) != nil }
+    }
+
     static func cjkFamilies(serif: Bool, region: String, preferences: DotistFontPreferences) -> [String] {
-        let noto = "Noto \(serif ? "Serif" : "Sans") \(region == "HK" ? "TC" : region)"
-        let system = serif ? (region == "SC" ? "Songti SC" : "Songti TC") : "PingFang \(region == "JP" ? "TC" : region)"
-        let choice = serif ? preferences.serifCjk : preferences.sansCjk
-        if serif && choice == "chiron-sung-hk" && ["TC", "HK"].contains(region) { return ["Chiron Sung HK VF", noto, system] }
-        if choice == "system" && region != "JP" { return [system, noto] }
-        return [noto, region == "JP" ? (serif ? "Hiragino Mincho ProN" : "Hiragino Sans") : system]
+        if serif {
+            switch region {
+            case "JP": return ["Hiragino Mincho ProN", "Songti SC"]
+            case "TC", "HK": return ["Songti TC"]
+            default: return ["Songti SC"]
+            }
+        }
+        let systemFallback: [String]
+        switch region {
+        case "JP": systemFallback = ["Hiragino Sans", "PingFang SC"]
+        case "HK": systemFallback = ["PingFang HK", "PingFang TC"]
+        case "TC": systemFallback = ["PingFang TC"]
+        default: systemFallback = ["PingFang SC"]
+        }
+        switch preferences.sansCjk {
+        case "noto-sans-sc": return ["Noto Sans SC"] + systemFallback
+        case "noto-sans-tc": return ["Noto Sans TC"] + systemFallback
+        case "noto-sans-jp": return ["Noto Sans JP"] + systemFallback
+        default: return systemFallback
+        }
     }
 
     private static func systemFont(_ size: CGFloat, weight: NSFont.Weight, serif: Bool) -> NSFont {

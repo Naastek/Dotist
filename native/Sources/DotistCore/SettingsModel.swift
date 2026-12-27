@@ -2,13 +2,14 @@ import Foundation
 
 /// Stable persisted IDs; unknown or absent choices always resolve to defaults.
 public enum DotistFontRole: String, CaseIterable, Sendable {
+    // LEGACY-MIGRATION: serif roles retained for backward-compatible settings.json decoding; active UI uses unified sans-serif.
     case serifLatin, sansLatin, serifCjk, sansCjk
     public var choices: [String] {
         switch self {
-        case .serifLatin: return ["newsreader", "source-serif-4", "brygada-1918", "pt-serif", "playfair-display", "zodiak", "gambarino", "system"]
-        case .sansLatin: return ["atkinson-next", "source-sans-3", "figtree", "rubik", "work-sans", "public-sans", "quicksand", "plus-jakarta-sans", "switzer", "satoshi", "system"]
-        case .serifCjk: return ["noto-serif", "chiron-sung-hk", "system"]
-        case .sansCjk: return ["noto-sans", "system"]
+        case .serifLatin: return ["system", "newsreader", "source-serif-4", "brygada-1918", "pt-serif", "playfair-display", "zodiak", "gambarino"]
+        case .sansLatin: return ["atkinson-next", "system", "plus-jakarta-sans", "figtree", "source-sans-3", "public-sans", "work-sans", "rubik", "quicksand", "switzer", "satoshi"]
+        case .serifCjk: return ["system", "noto-serif", "chiron-sung-hk"]
+        case .sansCjk: return ["system", "noto-sans-sc", "noto-sans-tc", "noto-sans-jp"]
         }
     }
     public var defaultValue: String { choices[0] }

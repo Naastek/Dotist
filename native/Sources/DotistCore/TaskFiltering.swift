@@ -94,9 +94,14 @@ public struct TaskFiltering {
     private let tasks: [DotistTask]
     private let now: Date
     private let calendar: Calendar
-    private let dayFormatter: DateFormatter
-    private let timestampFormatter: ISO8601DateFormatter
-    private let fractionalTimestampFormatter: ISO8601DateFormatter
+
+    private static let isoLock = NSLock()
+    nonisolated(unsafe) private static let sharedTimestampFormatter = ISO8601DateFormatter()
+    nonisolated(unsafe) private static let sharedFractionalTimestampFormatter: ISO8601DateFormatter = {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return formatter
+    }()
 
     public init(_ tasks: [DotistTask], now: Date = Date(), calendar: Calendar = .current) {
         self.tasks = tasks.filter { $0.deletedAt == nil }
@@ -108,21 +113,18 @@ public struct TaskFiltering {
         civil.firstWeekday = calendar.firstWeekday
         civil.minimumDaysInFirstWeek = calendar.minimumDaysInFirstWeek
         self.calendar = civil
-        let formatter = DateFormatter()
-        formatter.calendar = civil
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.timeZone = civil.timeZone
-        formatter.dateFormat = "yyyy-MM-dd"
-        dayFormatter = formatter
-        timestampFormatter = ISO8601DateFormatter()
-        let fractional = ISO8601DateFormatter()
-        fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        fractionalTimestampFormatter = fractional
     }
 
-    private func day(_ date: Date) -> String { dayFormatter.string(from: date) }
+    private func day(_ date: Date) -> String {
+        let comps = calendar.dateComponents([.year, .month, .day], from: date)
+        return String(format: "%04d-%02d-%02d", comps.year ?? 1970, comps.month ?? 1, comps.day ?? 1)
+    }
+
     private func timestamp(_ value: String) -> Date? {
-        fractionalTimestampFormatter.date(from: value) ?? timestampFormatter.date(from: value)
+        Self.isoLock.withLock {
+            Self.sharedFractionalTimestampFormatter.date(from: value)
+                ?? Self.sharedTimestampFormatter.date(from: value)
+        }
     }
 
     public func range(scope: String) -> TaskDateRange {

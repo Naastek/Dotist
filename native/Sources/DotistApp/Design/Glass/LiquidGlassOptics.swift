@@ -205,6 +205,34 @@ enum LiquidGlassOpticsRenderer {
         }
 
         @inline(__always)
+        func analyticalStraightNormal(qx: Double, qy: Double, eps: Double) -> (nx: Double, ny: Double)? {
+            let ax = abs(qx)
+            let ay = abs(qy)
+            switch mode {
+            case .box:
+                return nil
+            case .capsule(let rr):
+                let straightX = hx - rr
+                let straightY = hy - rr
+                if ax <= straightX - eps && ay > straightY {
+                    return (0.0, qy < 0.0 ? -1.0 : 1.0)
+                }
+                if ay <= straightY - eps && ax > straightX {
+                    return (qx < 0.0 ? -1.0 : 1.0, 0.0)
+                }
+                return nil
+            case .continuous(let straightX, let straightY, _):
+                if ax <= straightX - eps && ay > straightY {
+                    return (0.0, qy < 0.0 ? -1.0 : 1.0)
+                }
+                if ay <= straightY - eps && ax > straightX {
+                    return (qx < 0.0 ? -1.0 : 1.0, 0.0)
+                }
+                return nil
+            }
+        }
+
+        @inline(__always)
         func distance(qx: Double, qy: Double) -> Double {
             let ax = abs(qx)
             let ay = abs(qy)
@@ -602,12 +630,19 @@ enum LiquidGlassOpticsRenderer {
                 let coverage = smoothstep(0.0, 0.5 * invScale, -d)
                 if coverage <= 0.001 { continue }
 
-                // Central-difference SDF gradient → outward 2D unit normal
-                let gx = sdf.distance(qx: xPt + eps, qy: yPt) - sdf.distance(qx: xPt - eps, qy: yPt)
-                let gy = sdf.distance(qx: xPt, qy: yPt + eps) - sdf.distance(qx: xPt, qy: yPt - eps)
-                let gl = hypot(gx, gy)
-                let nx = gl > 1e-6 ? gx / gl : 0.0
-                let ny = gl > 1e-6 ? gy / gl : -1.0
+                // Analytical normal on straight segments, central-difference SDF gradient only in corner arcs.
+                let nx: Double
+                let ny: Double
+                if let straight = sdf.analyticalStraightNormal(qx: xPt, qy: yPt, eps: eps) {
+                    nx = straight.nx
+                    ny = straight.ny
+                } else {
+                    let gx = sdf.distance(qx: xPt + eps, qy: yPt) - sdf.distance(qx: xPt - eps, qy: yPt)
+                    let gy = sdf.distance(qx: xPt, qy: yPt + eps) - sdf.distance(qx: xPt, qy: yPt - eps)
+                    let gl = hypot(gx, gy)
+                    nx = gl > 1e-6 ? gx / gl : 0.0
+                    ny = gl > 1e-6 ? gy / gl : -1.0
+                }
 
                 shadeRimPixel(
                     buffer: &buffer,
@@ -702,6 +737,65 @@ enum LiquidGlassOpticsRenderer {
         maskCache.setObject(image, forKey: key)
         return image
     }
+
+    /// Canonical 2D 9-slice optical rim plate for expanded continuous-corner panels (`R = 12..24pt`).
+    /// Renders one compact square plate (`2 * shoulder + 8pt`, e.g. `66×66pt` for `R = 18pt`) and stretches
+    /// its uniform straight-edge middle bands via `CALayer.contentsCenter`, reducing live window resize
+    /// CPU rasterization to strictly 0 across all window dimensions `>= minSize`.
+    static func expandedNineSliceRimPlate(
+        cornerRadius: CGFloat,
+        dark: Bool,
+        scale: CGFloat,
+        profile: DisplayOpticsProfile
+    ) -> (image: CGImage, contentsCenter: CGRect, minSize: CGSize)? {
+        let rPt = max(0, (cornerRadius * 2).rounded() / 2)
+        guard rPt >= 1.0 else { return nil }
+        let shoulderPt = ceil(max(rPt * 1.6, 12.0))
+        let stretchPt = compactPillCenterSlicePt // 8.0pt (2pt guard band + 4pt stretchable core + 2pt guard band)
+        let guardPt: CGFloat = 2.0
+        let sidePt = shoulderPt * 2.0 + stretchPt
+        let plateSize = CGSize(width: sidePt, height: sidePt)
+        guard let image = rimImage(
+            size: plateSize,
+            cornerRadius: rPt,
+            form: .expanded,
+            dark: dark,
+            scale: scale,
+            profile: profile
+        ) else { return nil }
+        let insetNorm = (shoulderPt + guardPt) / sidePt
+        let spanNorm = max(0.01, (stretchPt - guardPt * 2.0) / sidePt)
+        let center = CGRect(x: insetNorm, y: insetNorm, width: spanNorm, height: spanNorm)
+        return (image, center, plateSize)
+    }
+
+    /// Canonical 2D 9-slice feathered interior mask plate for expanded continuous-corner panels.
+    /// Stretches on GPU via `CALayer.contentsCenter` with 0 CPU mask regeneration during live window resize.
+    static func nineSliceFeatheredInteriorMask(
+        cornerRadius: CGFloat,
+        insetPt: CGFloat,
+        featherPt: CGFloat,
+        scale: CGFloat
+    ) -> (image: CGImage, contentsCenter: CGRect, minSize: CGSize)? {
+        let rPt = max(0, (cornerRadius * 2).rounded() / 2)
+        guard rPt >= 1.0 else { return nil }
+        let shoulderPt = ceil(max(rPt * 1.6, insetPt + featherPt + 2.0))
+        let stretchPt = compactPillCenterSlicePt
+        let guardPt: CGFloat = 2.0
+        let sidePt = shoulderPt * 2.0 + stretchPt
+        let plateSize = CGSize(width: sidePt, height: sidePt)
+        guard let image = featheredInteriorMask(
+            size: plateSize,
+            cornerRadius: rPt,
+            insetPt: insetPt,
+            featherPt: featherPt,
+            scale: scale
+        ) else { return nil }
+        let insetNorm = (shoulderPt + guardPt) / sidePt
+        let spanNorm = max(0.01, (stretchPt - guardPt * 2.0) / sidePt)
+        let center = CGRect(x: insetNorm, y: insetNorm, width: spanNorm, height: spanNorm)
+        return (image, center, plateSize)
+    }
 }
 
 /// Pure AppKit/Core Animation view presenting the cached physical continuous-corner Liquid Glass optical rim.
@@ -715,6 +809,7 @@ final class PhysicalLiquidGlassRimView: NSView {
     private let transitionBorderLayer = CAShapeLayer()
     private let transitionGradientLayer = CAGradientLayer()
     private(set) var usesCompactNineSlice = false
+    private(set) var usesExpandedNineSlice = false
 
     #if DEBUG
     var debugRimImageLayer: CALayer { imageLayer }
@@ -805,6 +900,7 @@ final class PhysicalLiquidGlassRimView: NSView {
 
             if transitioning {
                 usesCompactNineSlice = false
+                usesExpandedNineSlice = false
                 imageLayer.isHidden = true
                 transitionGradientLayer.isHidden = false
                 let insetRect = bounds.insetBy(dx: 0.425, dy: 0.425)
@@ -829,6 +925,7 @@ final class PhysicalLiquidGlassRimView: NSView {
                         profile: opticsProfile
                    ) {
                     usesCompactNineSlice = true
+                    usesExpandedNineSlice = false
                     let hPt = max(1, (size.height * 2).rounded() / 2)
                     let stretch = LiquidGlassOpticsRenderer.compactPillCenterSlicePt
                     let wPt = hPt + stretch
@@ -849,8 +946,26 @@ final class PhysicalLiquidGlassRimView: NSView {
                     if (imageLayer.contents as AnyObject?) !== plate.image {
                         imageLayer.contents = plate.image
                     }
+                } else if !compact,
+                          let plate = LiquidGlassOpticsRenderer.expandedNineSliceRimPlate(
+                            cornerRadius: clampedRadius,
+                            dark: isDark,
+                            scale: scale,
+                            profile: opticsProfile
+                          ),
+                          size.width >= plate.minSize.width,
+                          size.height >= plate.minSize.height {
+                    usesCompactNineSlice = false
+                    usesExpandedNineSlice = true
+                    if imageLayer.contentsCenter != plate.contentsCenter {
+                        imageLayer.contentsCenter = plate.contentsCenter
+                    }
+                    if (imageLayer.contents as AnyObject?) !== plate.image {
+                        imageLayer.contents = plate.image
+                    }
                 } else {
                     usesCompactNineSlice = false
+                    usesExpandedNineSlice = false
                     let fullCenter = CGRect(x: 0, y: 0, width: 1, height: 1)
                     if imageLayer.contentsCenter != fullCenter {
                         imageLayer.contentsCenter = fullCenter

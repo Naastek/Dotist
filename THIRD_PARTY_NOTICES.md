@@ -34,18 +34,18 @@ and warranty terms supplied by each upstream project.
 
 ## Fonts
 
-The following fonts are distributed under the SIL Open Font License 1.1:
+The following default Latin sans-serif font is bundled with the native app under
+the SIL Open Font License 1.1:
 
-- Noto Sans SC, TC, and JP
-- Noto Serif SC, TC, and JP
-- Source Sans 3
-- Source Serif 4
-- Newsreader
-- Atkinson Hyperlegible Next
-- Chiron Sung HK
+- Atkinson Hyperlegible Next (`AtkinsonHyperlegibleNext-OFL.txt` in `Contents/Resources/Licenses/`)
 
-Each font's complete license is bundled under its corresponding
-`<font-name>-OFL.txt` file.
+Optional open-source sans-serif fonts (`Plus Jakarta Sans`, `Figtree`,
+`Source Sans 3`, `Public Sans`, `Work Sans`, `Rubik`, `Quicksand`, and
+`Noto Sans SC / TC / JP`) can be downloaded on demand in `Settings → Appearance`
+from the official Google Fonts GitHub repository. Each downloaded font verifies
+its pinned SHA-256 checksum and stores its companion `<font-name>-OFL.txt`
+license alongside the font file in the user's local Dotist `Fonts/` data
+directory.
 
 ## Apple frameworks
 

@@ -49,7 +49,7 @@ for module in appearance general notifications filters menubar toolbar shortcuts
 done
 
 cache_dir="$project_dir/.cache/native-migration"
-scratch_dir="$project_dir/.cache/native-consolidation/swift-build"
+scratch_dir="$project_dir/.cache/native-consolidation/swift-build-pkg"
 sdk_path="${DOTIST_MACOS_SDK:-$(xcrun --sdk macosx --show-sdk-path)}"
 profile="${DOTIST_NATIVE_PROFILE:-release}"
 if [[ "$profile" != release && "$profile" != debug ]]; then
@@ -64,6 +64,12 @@ export SWIFTPM_MODULECACHE_OVERRIDE="$project_dir/.cache/native-consolidation/sw
 bash native/scripts/prepare-assets.sh
 sparkle_framework="$cache_dir/deps/Sparkle-2.9.6/Sparkle.xcframework"
 export DOTIST_SPARKLE_XCFRAMEWORK='../.cache/native-migration/deps/Sparkle-2.9.6/Sparkle.xcframework'
+
+if [[ ! -d "$scratch_dir/checkouts" ]]; then
+  DOTIST_PACKAGED_BUILD=1 swift package resolve --disable-sandbox \
+    --package-path native \
+    --scratch-path "$scratch_dir"
+fi
 
 DOTIST_PACKAGED_BUILD=1 swift build --disable-sandbox --build-system native \
   --triple "arm64-apple-macosx$minimum" \

@@ -58,9 +58,9 @@ final class SettingsPolishRenderingTests: XCTestCase {
                 await flushMainQueue()
                 view.layoutSubtreeIfNeeded()
 
-                // Retired Group Tabs, Glass Material, and Fonts sections must stay absent from Appearance.
+                // Retired Group Tabs and Glass Material sections stay absent; Fonts section presents 2 native popups (Latin + CJK).
                 let labels = descendants(view).compactMap { ($0 as? NSTextField)?.stringValue }
-                XCTAssertEqual(descendants(view).compactMap { $0 as? NSPopUpButton }.count, 0)
+                XCTAssertEqual(descendants(view).compactMap { $0 as? NSPopUpButton }.count, 2)
                 if language == "en" || language == "fr" {
                     let cjkRegex = try NSRegularExpression(pattern: "[\\u4e00-\\u9fff]")
                     for text in labels where text != "Projektvorbereitung" {

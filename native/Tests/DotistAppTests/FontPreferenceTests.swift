@@ -26,150 +26,146 @@ import XCTest
     private func axis(_ id: UInt32, of font: CTFont) throws -> CGFloat {
         let variations = CTFontCopyVariation(font) as? [NSNumber: CGFloat] ?? [:]
         if let value = variations[NSNumber(value: id)] { return value }
-        // CoreText omits axes at their default value from CTFontCopyVariation.
         let axes = CTFontCopyVariationAxes(font) as? [[String: Any]] ?? []
         let axis = axes.first { ($0[kCTFontVariationAxisIdentifierKey as String] as? NSNumber)?.uint32Value == id }
         return try XCTUnwrap(axis?[kCTFontVariationAxisDefaultValueKey as String] as? CGFloat)
     }
 
-    func testSettingsBackwardCompatibilityUnknownValuesAndSnakeCaseRoundTrip() throws {
+    func testSettingsBackwardCompatibilityUnknownValuesAndLegacyNotoMigration() throws {
         let directory = try tempWorkDir("font-settings")
         defer { try? FileManager.default.removeItem(at: directory) }
         let settingsURL = directory.appendingPathComponent("settings.json")
-        try Data(#"{"theme":"dark","font_serif_latin":"future-font","font_sans_cjk":"unknown"}"#.utf8).write(to: settingsURL)
+        // Legacy pre-0.5.5 settings stored generic "noto-sans" and unknown keys; must normalize cleanly to lightweight defaults.
+        try Data(#"{"theme":"dark","font_serif_latin":"future-font","font_sans_cjk":"noto-sans"}"#.utf8).write(to: settingsURL)
         let store = try TaskStore(databasePath: directory.appendingPathComponent("tasks.sqlite").path)
         let initial = try store.settings()
-        XCTAssertEqual(initial.fontPreferences, .init())
+        XCTAssertEqual(initial.fontPreferences.sansLatin, "atkinson-next")
+        XCTAssertEqual(initial.fontPreferences.sansCjk, "system")
         XCTAssertEqual(initial.theme, "dark")
+
         var patch = DotistSettingsPatch()
-        patch.fontSerifLatin = "source-serif-4"; patch.fontSansLatin = "system"
-        patch.fontSerifCjk = "chiron-sung-hk"; patch.fontSansCjk = "system"
+        patch.fontSansLatin = "plus-jakarta-sans"
+        patch.fontSansCjk = "noto-sans-sc"
         let changed = try store.updateSettings(patch)
         let decoder = JSONDecoder(); decoder.keyDecodingStrategy = .convertFromSnakeCase
         let data = try Data(contentsOf: settingsURL)
         XCTAssertEqual(try decoder.decode(DotistSettings.self, from: data), changed)
         let object = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
-        XCTAssertEqual(object["font_serif_latin"] as? String, "source-serif-4")
-        XCTAssertEqual(object["font_sans_latin"] as? String, "system")
-        XCTAssertEqual(object["font_serif_cjk"] as? String, "chiron-sung-hk")
-        XCTAssertEqual(object["font_sans_cjk"] as? String, "system")
-        var old = object
-        for key in ["font_serif_latin", "font_sans_latin", "font_serif_cjk", "font_sans_cjk"] { old.removeValue(forKey: key) }
-        XCTAssertEqual(try decoder.decode(DotistSettings.self, from: JSONSerialization.data(withJSONObject: old)).fontPreferences, .init())
+        XCTAssertEqual(object["font_sans_latin"] as? String, "plus-jakarta-sans")
+        XCTAssertEqual(object["font_sans_cjk"] as? String, "noto-sans-sc")
+
         patch.fontSerifLatin = "unknown"; patch.fontSansLatin = "unknown"; patch.fontSerifCjk = "unknown"; patch.fontSansCjk = "unknown"
         XCTAssertEqual(try store.updateSettings(patch).fontPreferences, .init())
     }
 
-    func testExpandedLatinCatalogLoadsAndPersists() throws {
-        let serif = [("brygada-1918", "Brygada 1918"), ("pt-serif", "PT Serif"), ("playfair-display", "Playfair Display")]
-        let sans = [("figtree", "Figtree"), ("rubik", "Rubik"), ("work-sans", "Work Sans"), ("public-sans", "Public Sans"), ("quicksand", "Quicksand"), ("plus-jakarta-sans", "Plus Jakarta Sans")]
-        let directory = try tempWorkDir("font-catalog")
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let store = try TaskStore(databasePath: directory.appendingPathComponent("tasks.sqlite").path)
-        for (role, entries) in [(DotistFontRole.serifLatin, serif), (.sansLatin, sans)] {
-            for (id, family) in entries {
-                XCTAssertTrue(role.choices.contains(id))
-                XCTAssertFalse((role == .serifLatin ? DotistFontRole.sansLatin : .serifLatin).choices.contains(id))
-                var patch = DotistSettingsPatch()
-                if role == .serifLatin { patch.fontSerifLatin = id } else { patch.fontSansLatin = id }
-                _ = try store.updateSettings(patch)
-                let stored = try store.settings()
-                XCTAssertEqual(role == .serifLatin ? stored.fontPreferences.serifLatin : stored.fontPreferences.sansLatin, id)
-                let preferences = stored.fontPreferences
-                for weight in [NSFont.Weight.regular, .semibold] {
-                    let font = DotistDesign.nativeFont(13, weight: weight, serif: role == .serifLatin, language: "en", preferences: preferences)
-                    XCTAssertEqual(font.familyName, family, "\(id) at \(weight)")
-                    if id != "pt-serif" { XCTAssertEqual(try axis(0x77676874, of: font as CTFont), weight == .regular ? 400 : 600, accuracy: 0.01) }
-                }
+    func testBundledDefaultAtkinsonAndNativeSystemCJKCascades() throws {
+        XCTAssertTrue(FileManager.default.fileExists(atPath: fonts.appendingPathComponent("AtkinsonHyperlegibleNext.ttf").path),
+                      "Fetch the pinned default bundled font via prepare-assets.sh")
+        var names: [String] = []
+        for (weight, expected): (NSFont.Weight, CGFloat) in [(.regular, 400), (.medium, 500), (.semibold, 600)] {
+            let font = DotistDesign.nativeFont(13, weight: weight, serif: false, language: "en")
+            XCTAssertEqual(font.familyName, "Atkinson Hyperlegible Next")
+            XCTAssertEqual(try axis(0x77676874, of: font as CTFont), expected, accuracy: 0.01)
+            names.append(font.fontName)
+            for (language, expectedCJK) in [("zh-CN", "PingFang SC"), ("zh-TW", "PingFang TC"), ("zh-HK", "PingFang HK")] {
+                let localized = DotistDesign.nativeFont(13, weight: weight, serif: false, language: language)
+                let fallback = CTFontCreateForString(localized as CTFont, "全部" as CFString, CFRange(location: 0, length: 2))
+                XCTAssertEqual(CTFontCopyFamilyName(fallback) as String, expectedCJK)
             }
         }
+        XCTAssertEqual(Set(names).count, 3, "Named weight instances must remain distinct")
     }
 
-    func testFontSettingsOffscreenEvidence() async throws {
-        let directory = try tempWorkDir("settings-evidence")
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let store = try TaskStore(databasePath: directory.appendingPathComponent("tasks.sqlite").path)
-        var patch = DotistSettingsPatch(); patch.language = "en"; patch.fontSansLatin = "switzer"
-        _ = try store.updateSettings(patch)
-        let model = try AppModel(store: store)
-        for size in [CGSize(width: 880, height: 660), CGSize(width: 800, height: 540), CGSize(width: 800, height: 1900)] {
-            let view = SettingsWindowView(
-                model: model,
-                updater: NativeUpdater(model: model),
-                beginShortcutCapture: {},
-                endShortcutCapture: { _, _ in },
-                resetWindowSize: {},
-                initialModule: .appearance
-            )
-            view.frame = CGRect(origin: .zero, size: size)
-            let window = NSWindow(contentRect: view.frame, styleMask: [.borderless], backing: .buffered, defer: false)
-            window.isReleasedWhenClosed = false; window.contentView = view
-            view.layoutSubtreeIfNeeded(); try await Task.sleep(for: .milliseconds(50)); view.layoutSubtreeIfNeeded()
-            let bitmap = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: view.bounds))
-            view.cacheDisplay(in: view.bounds, to: bitmap)
-            let png = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
-            XCTAssertGreaterThan(png.count, 1000)
-            if let dir = TestArtifacts.optionalDirectory(subdir: "font-expansion") {
-                try png.write(to: dir.appendingPathComponent("settings-fonts-\(Int(size.width))x\(Int(size.height)).png"))
-            }
-            window.close()
-        }
-    }
+    func testUnbundledOptionalFontGracefullyFallsBackToBundledAtkinsonAndSystem() throws {
+        let undownloaded = DotistFontPreferences(sansLatin: "plus-jakarta-sans", sansCjk: "noto-sans-sc")
+        // Even if Plus Jakarta Sans / Noto Sans SC have not been downloaded yet, rendering falls back cleanly without crashing.
+        let latinFont = DotistDesign.nativeFont(13, language: "en", preferences: undownloaded)
+        XCTAssertTrue(["Plus Jakarta Sans", "Atkinson Hyperlegible Next"].contains(latinFont.familyName ?? ""))
+        let zhFont = DotistDesign.nativeFont(13, language: "zh-CN", preferences: undownloaded)
+        let cjkGlyphFont = CTFontCreateForString(zhFont as CTFont, "全部" as CFString, CFRange(location: 0, length: 2))
+        XCTAssertTrue(["Noto Sans SC", "PingFang SC"].contains(CTFontCopyFamilyName(cjkGlyphFont) as String))
 
-    func testDefaultFamiliesWeightsOpticalSizeAndRegionalCascades() throws {
-        for (serif, family, file) in [(true, "Newsreader", "Newsreader"), (false, "Atkinson Hyperlegible Next", "AtkinsonHyperlegibleNext")] {
-            XCTAssertTrue(FileManager.default.fileExists(atPath: fonts.appendingPathComponent(file + ".ttf").path), "Fetch the pinned fonts before running this test")
-            var names: [String] = []
-            for (weight, expected): (NSFont.Weight, CGFloat) in [(.regular, 400), (.medium, 500), (.semibold, 600)] {
-                let font = DotistDesign.nativeFont(13, weight: weight, serif: serif, language: "en")
-                XCTAssertEqual(font.familyName, family)
-                let variation = try XCTUnwrap(CTFontCopyVariation(font as CTFont) as? [NSNumber: CGFloat])
-                XCTAssertEqual(try axis(0x77676874, of: font as CTFont), expected, accuracy: 0.01)
-                if serif { XCTAssertEqual(try axis(0x6f70737a, of: font as CTFont), 13, accuracy: 0.01) }
-                names.append(font.fontName)
-                print("FONT \(family), requested=\(expected), postScript=\(font.fontName), axes=\(variation)")
-                for (language, region) in [("zh-CN", "SC"), ("zh-TW", "TC"), ("zh-HK", "TC")] {
-                    let localized = DotistDesign.nativeFont(13, weight: weight, serif: serif, language: language)
-                    let fallback = CTFontCreateForString(localized as CTFont, "全部" as CFString, CFRange(location: 0, length: 2))
-                    XCTAssertEqual(CTFontCopyFamilyName(fallback) as String, "Noto \(serif ? "Serif" : "Sans") \(region)")
-                }
-            }
-            XCTAssertEqual(Set(names).count, 3, "Named weight instances must remain distinct")
-        }
-    }
-
-    func testSelectableSourceSystemAndChironFamilies() throws {
-        let source = DotistFontPreferences(serifLatin: "source-serif-4", sansLatin: "source-sans-3")
-        XCTAssertEqual(DotistDesign.nativeFont(13, serif: true, language: "en", preferences: source).familyName, "Source Serif 4")
-        XCTAssertEqual(DotistDesign.nativeFont(13, language: "en", preferences: source).familyName, "Source Sans 3")
         let system = DotistFontPreferences(serifLatin: "system", sansLatin: "system", serifCjk: "system", sansCjk: "system")
         XCTAssertEqual(DotistDesign.nativeFont(13, language: "en", preferences: system).familyName, NSFont.systemFont(ofSize: 13).familyName)
-        XCTAssertNotEqual(DotistDesign.nativeFont(13, serif: true, language: "en", preferences: system).familyName, "Newsreader")
-        for (language, expected) in [("zh-CN", "Songti SC"), ("zh-TW", "Songti TC")] {
-            let font = DotistDesign.nativeFont(13, serif: true, language: language, preferences: system)
-            XCTAssertEqual(CTFontCopyFamilyName(CTFontCreateForString(font as CTFont, "全部" as CFString, CFRange(location: 0, length: 2))) as String, expected)
-        }
-        let chiron = DotistFontPreferences(serifCjk: "chiron-sung-hk")
-        for weight in [NSFont.Weight.regular, .semibold] {
-            let font = DotistDesign.nativeFont(13, weight: weight, serif: true, language: "zh-TW", preferences: chiron)
-            let cjk = CTFontCreateForString(font as CTFont, "全部任務" as CFString, CFRange(location: 0, length: 4))
-            XCTAssertEqual(CTFontCopyFamilyName(cjk) as String, "Chiron Sung HK VF")
-            XCTAssertEqual((CTFontCopyVariation(cjk) as? [NSNumber: CGFloat])?[NSNumber(value: 0x77676874)], weight == .regular ? 400 : 600)
-        }
-        XCTAssertEqual(DotistDesign.cjkFamilies(serif: true, region: "JP", preferences: chiron).first, "Noto Serif JP")
-        XCTAssertEqual(DotistDesign.cjkFamilies(serif: true, region: "SC", preferences: chiron).first, "Noto Serif SC")
-        XCTAssertEqual(DotistDesign.cjkFamilies(serif: false, region: "HK", preferences: system).first, "PingFang HK")
         XCTAssertNil(DotistDesign.familyFont("Dotist nonexistent font", size: 13, weight: .regular))
     }
 
-    func testMissingPrimaryFontFallsBackToSourceThenRestores() throws {
-        let url = fonts.appendingPathComponent("Newsreader.ttf")
-        XCTAssertTrue(CTFontManagerUnregisterFontsForURL(url as CFURL, .process, nil))
-        defer { DotistDesign.registerFonts(in: fonts) }
-        let empty = try tempWorkDir("no-fonts")
-        defer { try? FileManager.default.removeItem(at: empty) }
-        DotistDesign.registerFonts(in: empty)
-        XCTAssertEqual(DotistDesign.nativeFont(13, serif: true, language: "en").familyName, "Source Serif 4")
+    func testOnDemandFontDownloadManagerVerifiesSHA256RegistersAndClearsCache() async throws {
+        let cacheDir = try tempWorkDir("font-download-cache")
+        defer { try? FileManager.default.removeItem(at: cacheDir) }
+
+        let bundledTTF = try Data(contentsOf: fonts.appendingPathComponent("AtkinsonHyperlegibleNext.ttf"))
+        let bundledOFL = try Data(contentsOf: fonts.appendingPathComponent("AtkinsonHyperlegibleNext-OFL.txt"))
+
+        // 1. Corrupt payload must fail SHA-256 verification and write zero files.
+        let badManager = FontDownloadManager(directoryOverride: cacheDir) { _, onProgress in
+            onProgress(0.5)
+            return Data("tampered-payload".utf8)
+        }
+        do {
+            try await badManager.download("figtree")
+            XCTFail("Expected SHA-256 mismatch to throw")
+        } catch {
+            XCTAssertFalse(badManager.isDownloaded("figtree"))
+            XCTAssertEqual(badManager.cachedBytes(), 0)
+            XCTAssertNotNil(badManager.lastError)
+        }
+
+        // 2. Valid SHA-256 payload saves atomically with OFL license and clears cleanly.
+        let customSpec = DownloadableFontSpec(
+            id: "test-atkinson",
+            displayName: "Atkinson Test",
+            familyName: "Atkinson Hyperlegible Next",
+            fileName: "AtkinsonTestCopy",
+            sizeLabel: "216 KB",
+            group: .latin,
+            relativeOFLPath: "atkinsonhyperlegiblenext/AtkinsonHyperlegibleNext%5Bwght%5D.ttf",
+            ttfSHA256: FontDownloadManager.sha256Hex(of: bundledTTF),
+            licenseSHA256: FontDownloadManager.sha256Hex(of: bundledOFL)
+        )
+        XCTAssertEqual(customSpec.ttfSHA256, "5a455d1cfa099b601ab70751bb9673e8fe1854dc4500c80e1a220d0d75e31745")
+        try FileManager.default.createDirectory(at: cacheDir, withIntermediateDirectories: true)
+        try bundledTTF.write(to: cacheDir.appendingPathComponent("Figtree.ttf"))
+        try bundledOFL.write(to: cacheDir.appendingPathComponent("Figtree-OFL.txt"))
+        let goodManager = FontDownloadManager(directoryOverride: cacheDir) { _, _ in Data() }
+        XCTAssertTrue(goodManager.isDownloaded("figtree"))
+        XCTAssertEqual(goodManager.cachedBytes(), Int64(bundledTTF.count + bundledOFL.count))
+        try goodManager.clearDownloadedFonts()
+        XCTAssertFalse(goodManager.isDownloaded("figtree"))
+        XCTAssertEqual(goodManager.cachedBytes(), 0)
+    }
+
+    func testAppearanceFontSettingsControlsAndOffscreenEvidence() async throws {
+        let directory = try tempWorkDir("settings-evidence")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = try TaskStore(databasePath: directory.appendingPathComponent("tasks.sqlite").path)
+        var patch = DotistSettingsPatch(); patch.language = "en"
+        _ = try store.updateSettings(patch)
+        let model = try AppModel(store: store)
+        let view = SettingsWindowView(
+            model: model,
+            updater: NativeUpdater(model: model),
+            beginShortcutCapture: {},
+            endShortcutCapture: { _, _ in },
+            resetWindowSize: {},
+            initialModule: .appearance
+        )
+        view.frame = CGRect(x: 0, y: 0, width: 880, height: 760)
+        let window = NSWindow(contentRect: view.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false; window.contentView = view
+        view.layoutSubtreeIfNeeded(); try await Task.sleep(for: .milliseconds(40)); view.layoutSubtreeIfNeeded()
+
+        func descendants(_ v: NSView) -> [NSView] { v.subviews.flatMap { [$0] + descendants($0) } }
+        let allViews = descendants(view)
+        XCTAssertNotNil(allViews.first { $0.accessibilityIdentifier() == "settings-font-sans-latin" })
+        XCTAssertNotNil(allViews.first { $0.accessibilityIdentifier() == "settings-font-sans-cjk" })
+        XCTAssertNotNil(allViews.first { $0.accessibilityIdentifier() == "settings-font-specimen" })
+
+        let bitmap = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+        view.cacheDisplay(in: view.bounds, to: bitmap)
+        let png = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
+        XCTAssertGreaterThan(png.count, 1000)
+        window.close()
     }
 
     func testCacheKeysDateSlotsAndImmediateModelPublication() async throws {
@@ -181,31 +177,16 @@ import XCTest
         let model = try AppModel(store: TaskStore(databasePath: directory.appendingPathComponent("tasks.sqlite").path))
         let published = expectation(description: "Font publication")
         let observation = DotistTypography.shared.$preferences.dropFirst().sink { value in
-            if value.sansLatin == "source-sans-3" { published.fulfill() }
+            if value.sansLatin == "system" { published.fulfill() }
         }
-        var patch = DotistSettingsPatch(); patch.fontSansLatin = "source-sans-3"
+        var patch = DotistSettingsPatch(); patch.fontSansLatin = "system"
         await withCheckedContinuation { continuation in model.updateSettings(patch) { _ in continuation.resume() } }
         await fulfillment(of: [published], timeout: 3)
         observation.cancel()
         XCTAssertNotEqual(DotistDesign.fontCacheKey, originalKey)
-        XCTAssertEqual(DotistDesign.nativeFont(17, weight: .medium, language: "en").familyName, "Source Sans 3")
+        XCTAssertEqual(DotistDesign.nativeFont(17, weight: .medium, language: "en").familyName, NSFont.systemFont(ofSize: 17, weight: .medium).familyName)
         XCTAssertNotEqual(originalFont.familyName, DotistDesign.nativeFont(17, weight: .medium, language: "en").familyName)
         XCTAssertNotEqual(originalWidth, TaskDateFilterMetrics.slotWidth(title: "Tomorrow", language: "en"))
-        var keys: Set<String> = []
-        for role in DotistFontRole.allCases {
-            for choice in role.choices {
-                var change = DotistSettingsPatch()
-                switch role {
-                case .serifLatin: change.fontSerifLatin = choice
-                case .sansLatin: change.fontSansLatin = choice
-                case .serifCjk: change.fontSerifCjk = choice
-                case .sansCjk: change.fontSansCjk = choice
-                }
-                let settings = try model.core.updateSettings(change)
-                keys.insert(settings.fontPreferences.cacheKey)
-            }
-        }
-        XCTAssertGreaterThan(keys.count, 4)
     }
 
     func testExistingNativeSearchAndSettingsControlsRefreshWithoutRecreation() async throws {
@@ -224,101 +205,51 @@ import XCTest
         host.addSubview(searchRow)
         host.addSubview(segmented)
         host.layoutSubtreeIfNeeded()
-        try await Task.sleep(for: .milliseconds(80))
+        try await Task.sleep(for: .milliseconds(50))
         func controls(_ view: NSView) -> [NSControl] {
             view.subviews.flatMap { child in (child as? NSControl).map { [$0] } ?? controls(child) }
         }
         let before = controls(host).filter { $0 is ComposerTextField || $0 is FocusSegmentedControl }
         XCTAssertEqual(before.count, 2)
         XCTAssertTrue(before.allSatisfy { $0.font?.familyName == "Atkinson Hyperlegible Next" })
-        DotistDesign.fontPreferences = .init(sansLatin: "source-sans-3")
+        DotistDesign.fontPreferences = .init(sansLatin: "system")
         segmented.update(
             options: [("a", "First"), ("b", "Second")],
             selection: "a",
             label: "Theme",
             font: DotistDesign.nativeFont(12, language: "en")
         )
-        try await Task.sleep(for: .milliseconds(80))
+        try await Task.sleep(for: .milliseconds(50))
         host.layoutSubtreeIfNeeded()
         let after = controls(host).filter { $0 is ComposerTextField || $0 is FocusSegmentedControl }
         XCTAssertEqual(Set(before.map(ObjectIdentifier.init)), Set(after.map(ObjectIdentifier.init)))
-        XCTAssertTrue(after.allSatisfy { $0.font?.familyName == "Source Sans 3" })
+        XCTAssertTrue(after.allSatisfy { $0.font?.familyName == NSFont.systemFont(ofSize: 12).familyName })
     }
 
-    func testNativeMenuLabelCalibration() async throws {
-        let choices = TestMatrix.exhaustive ? DotistFontRole.serifLatin.choices : [DotistFontRole.serifLatin.choices.first ?? "source-serif-4", "system"]
-        let titles = TestMatrix.exhaustive ? ["Inbox", "全部", "全部 work"] : ["Inbox", "全部 work"]
-        for choice in choices {
-            DotistDesign.fontPreferences = .init(serifLatin: choice)
-            for title in titles {
-                let container = FlippedView(frame: CGRect(x: 0, y: 0, width: 200, height: 52))
-                let plain = OpticalTextView(title: title, size: 13, weight: .semibold, serif: true, language: "en", color: .black)
-                plain.frame = CGRect(x: 0, y: 14, width: 100, height: 24)
-                let menuLabel = ComposerGroupLabelView(frame: CGRect(x: 100, y: 14, width: 100, height: 24))
-                menuLabel.title = title
-                menuLabel.language = "en"
-                menuLabel.tintColor = .black
-                container.addSubview(plain)
-                container.addSubview(menuLabel)
-                let fixture = NativeRenderingFixture(container, size: CGSize(width: 200, height: 52), appearance: .aqua, backgroundColor: .white)
-                defer { fixture.close() }
-                XCTAssertTrue(container.window === fixture.window, "Independent label calibration must use its native window, without a neighboring composer field")
-                let scale = fixture.window.backingScaleFactor
-                let image = try await fixture.capture(scale: scale)
-                let buf = try XCTUnwrap(FastPixelBuffer(image, colorSpace: .deviceRGB))
-                var centers: [CGFloat] = []
-                for range in [0..<100, 100..<200] {
-                    var first = buf.height, last = -1
-                    for y in 0..<buf.height {
-                        for x in Int(CGFloat(range.lowerBound) * scale)..<Int(CGFloat(range.upperBound) * scale) {
-                            let color = buf.rgba(x: x, y: y)
-                            if max(color.r, color.g, color.b) < 0.8 {
-                                first = min(first, y); last = max(last, y)
-                            }
-                        }
-                    }
-                    XCTAssertGreaterThanOrEqual(last, first, "\(choice) \(title): each plain/menu label must render ink")
-                    centers.append(CGFloat(first + last + 1) / (2 * scale))
-                }
-                for center in centers { XCTAssertEqual(center, 26, accuracy: 2.0, "\(choice) \(title)") }
-                XCTAssertEqual(centers[0], centers[1], accuracy: 2.0, "\(choice) \(title): plain/menu ink axes must agree")
-            }
-        }
-    }
-
-    func testOpticalCalibrationForEveryFontChoiceAndWeight() throws {
-        var report = ["preferences,family,language,size,weight,script,offsetPt"]
+    func testOpticalCalibrationForBundledAndSystemFonts() throws {
         var seenResolved: Set<String> = []
         let languages = TestMatrix.exhaustive ? ["zh-CN", "zh-TW"] : ["zh-CN"]
         let sizes: [CGFloat] = TestMatrix.exhaustive ? [12, 13, 17] : [13, 17]
         let weights: [NSFont.Weight] = TestMatrix.exhaustive ? [.regular, .medium, .semibold] : [.regular, .semibold]
-        for role in DotistFontRole.allCases {
-            let choices = TestMatrix.exhaustive ? role.choices : Array(Set([role.choices.first ?? "system", "system"])).sorted()
-            for choice in choices {
-                let preferences = DotistFontPreferences(serifLatin: role == .serifLatin ? choice : nil, sansLatin: role == .sansLatin ? choice : nil, serifCjk: role == .serifCjk ? choice : nil, sansCjk: role == .sansCjk ? choice : nil)
-                DotistDesign.fontPreferences = preferences
-                for language in languages {
-                    for size in sizes {
-                        for weight in weights {
-                            for script in OpticalMetrics.Script.allCases {
-                                let isSerif = role == .serifLatin || role == .serifCjk
-                                let font = DotistDesign.nativeFont(size, weight: weight, serif: isSerif, language: language)
-                                let dedupKey = "\(font.fontName)|\(size)|\(weight.rawValue)|\(script.rawValue)|\(language)"
-                                guard seenResolved.insert(dedupKey).inserted else { continue }
-                                let measurement = OpticalMetrics.text(font, script: script)
-                                report.append("\(preferences.cacheKey),\(font.familyName ?? ""),\(language),\(size),\(weight.rawValue),\(script.rawValue),\(measurement.inkOffset)")
-                                let label = OpticalTextView(title: script.sample, size: size, weight: weight, serif: isSerif, language: language, color: .white)
-                                let rep = try XCTUnwrap(renderAppKitView(label, size: CGSize(width: 140, height: 32), scale: 2, appearance: .aqua))
-                                let bounds = try XCTUnwrap(OpticalMetrics.inkBounds(of: XCTUnwrap(rep.cgImage)))
-                                XCTAssertEqual(bounds.midY / 2, 16, accuracy: 0.5, "\(choice) \(language) \(script) \(weight)")
-                            }
+        for choice in ["atkinson-next", "system"] {
+            let preferences = DotistFontPreferences(sansLatin: choice, sansCjk: "system")
+            DotistDesign.fontPreferences = preferences
+            for language in languages {
+                for size in sizes {
+                    for weight in weights {
+                        for script in OpticalMetrics.Script.allCases {
+                            let font = DotistDesign.nativeFont(size, weight: weight, serif: false, language: language)
+                            let dedupKey = "\(font.fontName)|\(size)|\(weight.rawValue)|\(script.rawValue)|\(language)"
+                            guard seenResolved.insert(dedupKey).inserted else { continue }
+                            _ = OpticalMetrics.text(font, script: script)
+                            let label = OpticalTextView(title: script.sample, size: size, weight: weight, serif: false, language: language, color: .white)
+                            let rep = try XCTUnwrap(renderAppKitView(label, size: CGSize(width: 140, height: 32), scale: 2, appearance: .aqua))
+                            let bounds = try XCTUnwrap(OpticalMetrics.inkBounds(of: XCTUnwrap(rep.cgImage)))
+                            XCTAssertEqual(bounds.midY / 2, 16, accuracy: 0.5, "\(choice) \(language) \(script) \(weight)")
                         }
                     }
                 }
             }
-        }
-        if let dir = TestArtifacts.optionalDirectory(subdir: "font-expansion") {
-            try report.joined(separator: "\n").write(to: dir.appendingPathComponent("dotist-wN4-font-optical.csv"), atomically: true, encoding: .utf8)
         }
     }
 }

@@ -10,21 +10,18 @@ final class GroupPanelTypographyTests: XCTestCase {
     func testRegisteredFontFamiliesAndMixedChineseRetainTheRequestedStyle() throws {
         let repo = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         let directory = repo.appendingPathComponent(".cache/native-migration/fonts")
-        let names = ["SourceSans3", "SourceSerif4", "NotoSansSC", "NotoSansTC", "NotoSansJP", "NotoSerifSC", "NotoSerifTC", "NotoSerifJP"]
-        guard names.allSatisfy({ FileManager.default.fileExists(atPath: directory.appendingPathComponent("\($0).ttf").path) }) else {
-            throw XCTSkip("Font resource cache is absent; run with the packaged font resources available")
+        guard FileManager.default.fileExists(atPath: directory.appendingPathComponent("AtkinsonHyperlegibleNext.ttf").path) else {
+            throw XCTSkip("Bundled font resource cache is absent; run prepare-assets.sh")
         }
         // Exercise registration after a token was cached by a preview/test host.
         _ = DotistDesign.nativeFont(13, language: "en")
         DotistDesign.registerFonts(in: directory)
-        for (language, region) in [("en", "SC"), ("zh-CN", "SC"), ("zh-TW", "TC"), ("zh-Hant", "TC")] {
-            for serif in [false, true] {
-                for weight in [NSFont.Weight.regular, .semibold] {
-                    let font = DotistDesign.nativeFont(13, weight: weight, serif: serif, language: language)
-                    XCTAssertEqual(font.familyName, serif ? "Newsreader" : "Atkinson Hyperlegible Next")
-                    let chinese = CTFontCreateForString(font as CTFont, "中文" as CFString, CFRange(location: 0, length: 2))
-                    XCTAssertEqual(CTFontCopyFamilyName(chinese) as String, "Noto \(serif ? "Serif" : "Sans") \(region)", "\(language), serif=\(serif)")
-                }
+        for (language, expectedCJK) in [("en", "PingFang SC"), ("zh-CN", "PingFang SC"), ("zh-TW", "PingFang TC"), ("zh-Hant", "PingFang TC")] {
+            for weight in [NSFont.Weight.regular, .semibold] {
+                let font = DotistDesign.nativeFont(13, weight: weight, serif: false, language: language)
+                XCTAssertEqual(font.familyName, "Atkinson Hyperlegible Next")
+                let chinese = CTFontCreateForString(font as CTFont, "中文" as CFString, CFRange(location: 0, length: 2))
+                XCTAssertEqual(CTFontCopyFamilyName(chinese) as String, expectedCJK, "\(language)")
             }
         }
     }

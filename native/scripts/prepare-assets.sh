@@ -78,6 +78,18 @@ prepare_fonts() {
     fetch_one "$name-OFL.txt" "$license_checksum" "$license_url"
   done < "$project_dir/native/scripts/fonts.tsv"
 
+  # Prune retired font files no longer listed in fonts.tsv so local caches stay lean.
+  local keep_list
+  keep_list="$(awk '{print $1 ".ttf\n" $1 "-OFL.txt"}' "$project_dir/native/scripts/fonts.tsv")"
+  for existing in "$font_dir"/*.ttf "$font_dir"/*-OFL.txt; do
+    [[ -e "$existing" ]] || continue
+    local base
+    base="$(basename "$existing")"
+    if ! printf '%s\n' "$keep_list" | grep -Fxq "$base"; then
+      rm -f "$existing"
+    fi
+  done
+
   rm -f "$font_dir"/.verified-*
   touch "$stamp"
 }

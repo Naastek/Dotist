@@ -188,6 +188,52 @@ final class LiquidGlassOpticsTests: XCTestCase {
         XCTAssertTrue(surface.glassHost.isHidden)
     }
 
+    func testExpandedPanelResizeReusesSingleNineSliceRimAndInteriorMaskPlates() throws {
+        let sizes = [
+            CGSize(width: 320, height: 440),
+            CGSize(width: 364, height: 620),
+            CGSize(width: 480, height: 700),
+            CGSize(width: 720, height: 860),
+        ]
+        let surface = FloatingSurfaceView(frame: CGRect(origin: .zero, size: sizes[0]))
+        surface.reduceTransparencyOverride = false
+        surface.increasedContrastOverride = false
+        surface.schemeOverride = .light
+        surface.groupColor = DotistGroupColor.allCases.first { $0 != .none } ?? .none
+
+        var sharedRimPlate: AnyObject?
+        var sharedMaskPlate: AnyObject?
+
+        for size in sizes {
+            surface.batchUpdate(
+                frame: CGRect(origin: .zero, size: size),
+                compact: false,
+                transitioning: false,
+                onRight: true,
+                reveal: 0,
+                baseWidth: 48,
+                frameInsets: nil
+            )
+            surface.layoutSubtreeIfNeeded()
+
+            let rim = surface.glassHost.rimView
+            XCTAssertTrue(rim.usesExpandedNineSlice, "Expanded panel must stretch a 2D 9-slice rim plate at size=\(size)")
+            let rimContents = try XCTUnwrap(rim.debugRimImageLayer.contents as AnyObject?)
+            let maskContents = try XCTUnwrap(surface.glassHost.pigmentView.tintMaskLayer.contents as AnyObject?)
+
+            if let existingRim = sharedRimPlate {
+                XCTAssertTrue(rimContents === existingRim, "Live window resize must reuse identical 9-slice rim CGImage (0 CPU rerasterization)")
+            } else {
+                sharedRimPlate = rimContents
+            }
+            if let existingMask = sharedMaskPlate {
+                XCTAssertTrue(maskContents === existingMask, "Live window resize must reuse identical 9-slice interior mask CGImage")
+            } else {
+                sharedMaskPlate = maskContents
+            }
+        }
+    }
+
     func testEffectIsInteractiveOnlyOnCompactAndDisabledOnExpandedPanel() throws {
         let host = NativeFloatingGlassHostView(frame: CGRect(x: 0, y: 0, width: 360, height: 600))
         host.compact = false

@@ -3,6 +3,22 @@ import GRDB
 
 public enum TaskTags {
     private static let pattern = try! NSRegularExpression(pattern: #"(^|\s)#([^\s#]+)"#)
+    private static let multiSpacePattern = try! NSRegularExpression(pattern: #"\s{2,}"#)
+
+    private final class CachedTitleParse: NSObject {
+        let text: String
+        let tags: [String]
+        init(text: String, tags: [String]) {
+            self.text = text
+            self.tags = tags
+        }
+    }
+
+    nonisolated(unsafe) private static let parseCache: NSCache<NSString, CachedTitleParse> = {
+        let cache = NSCache<NSString, CachedTitleParse>()
+        cache.countLimit = 2048
+        return cache
+    }()
 
     /// Canonicalizes user-entered tag text (trims whitespace, strips leading `#`, removes internal spaces, caps at 24 chars).
     public static func normalize(_ raw: String) -> String {
@@ -24,21 +40,49 @@ public enum TaskTags {
         }
     }
 
+    private static func parseTitle(_ rawTitle: String) -> (text: String, tags: [String]) {
+        // Fast path: 90%+ of task titles contain no '#' and need zero regex evaluations.
+        guard rawTitle.utf8.contains(UInt8(ascii: "#")) else {
+            return (rawTitle, [])
+        }
+        let key = rawTitle as NSString
+        if let cached = parseCache.object(forKey: key) {
+            return (cached.text, cached.tags)
+        }
+        let fullRange = NSRange(location: 0, length: key.length)
+        var seen: Set<String> = []
+        let tags = pattern.matches(in: rawTitle, range: fullRange).map {
+            key.substring(with: $0.range(at: 2))
+        }.filter { seen.insert($0).inserted }
+        guard !tags.isEmpty else {
+            let entry = CachedTitleParse(text: rawTitle, tags: [])
+            parseCache.setObject(entry, forKey: key)
+            return (rawTitle, [])
+        }
+        let stripped = pattern.stringByReplacingMatches(in: rawTitle, range: fullRange, withTemplate: "$1")
+        let strippedNS = stripped as NSString
+        let collapsed = multiSpacePattern.stringByReplacingMatches(
+            in: stripped,
+            range: NSRange(location: 0, length: strippedNS.length),
+            withTemplate: " "
+        ).trimmingCharacters(in: .whitespacesAndNewlines)
+        let finalText = collapsed.isEmpty ? rawTitle : collapsed
+        let entry = CachedTitleParse(text: finalText, tags: tags)
+        parseCache.setObject(entry, forKey: key)
+        return (finalText, tags)
+    }
+
     public static func describe(_ tasks: [DotistTask]) -> DotistTagDescription {
         var counts: [String: (open: Int, all: Int)] = [:]
-        let values = tasks.map { task in
-            let title = task.title as NSString
-            var seen: Set<String> = []
-            let tags = pattern.matches(in: task.title, range: NSRange(location: 0, length: title.length)).map {
-                title.substring(with: $0.range(at: 2))
-            }.filter { seen.insert($0).inserted }
-            for tag in tags {
+        var values: [DotistTaskTags] = []
+        values.reserveCapacity(tasks.count)
+        for task in tasks {
+            let parsed = parseTitle(task.title)
+            for tag in parsed.tags {
                 counts[tag, default: (0, 0)].all += 1
                 if !task.completed { counts[tag, default: (0, 0)].open += 1 }
             }
-            let text = pattern.stringByReplacingMatches(in: task.title, range: NSRange(location: 0, length: title.length), withTemplate: "$1")
-                .replacingOccurrences(of: #"\s{2,}"#, with: " ", options: .regularExpression).trimmingCharacters(in: .whitespacesAndNewlines)
-            return DotistTaskTags(id: task.id, text: text.isEmpty ? task.title : text, tags: tags)
+            values.append(DotistTaskTags(id: task.id, text: parsed.text, tags: parsed.tags))
         }
         return DotistTagDescription(tasks: values, counts: counts.keys.sorted().map { DotistTagCount(tag: $0, open: counts[$0]!.open, all: counts[$0]!.all) })
     }

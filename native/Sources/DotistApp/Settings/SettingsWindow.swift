@@ -218,6 +218,36 @@ final class SettingsWindowView: FlippedView {
             .sink { [weak self] _ in self?.syncAll() }
             .store(in: &cancellables)
 
+        FontDownloadManager.shared.$revision
+            .dropFirst()
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                if self?.activeModule == .appearance { self?.rebuildDetail(preserveScroll: true) }
+            }
+            .store(in: &cancellables)
+
+        FontDownloadManager.shared.$activeProgress
+            .map { Set($0.keys) }
+            .removeDuplicates()
+            .dropFirst()
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                if self?.activeModule == .appearance { self?.rebuildDetail(preserveScroll: true) }
+            }
+            .store(in: &cancellables)
+
+        FontDownloadManager.shared.$lastError
+            .dropFirst()
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] error in
+                guard let self else { return }
+                if let error, !error.isEmpty {
+                    self.model.error = error
+                }
+                if self.activeModule == .appearance { self.rebuildDetail(preserveScroll: true) }
+            }
+            .store(in: &cancellables)
+
         searchFeedback.$emphasized
             .dropFirst()
             .receive(on: DispatchQueue.main)

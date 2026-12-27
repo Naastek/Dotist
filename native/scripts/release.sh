@@ -153,6 +153,7 @@ PY
 
 gh api -X PATCH "repos/$repo/releases/$release_id" -F draft=false -f make_latest=true >/dev/null
 gh release edit "$tag" --latest >/dev/null
+git fetch origin "refs/tags/$tag:refs/tags/$tag" --quiet 2>/dev/null || git fetch --tags --quiet 2>/dev/null || true
 
 if [[ "$also_install" == "1" ]]; then
   bash native/scripts/install.sh --app "$app_path"
