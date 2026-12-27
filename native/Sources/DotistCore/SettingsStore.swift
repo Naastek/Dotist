@@ -13,7 +13,7 @@ final class SettingsStore: @unchecked Sendable {
         toggleShortcut: "CommandOrControl+Alt+D",
         quickAddShortcut: "CommandOrControl+Alt+N",
         settingsShortcut: "Command+Comma",
-        viewsShortcut: "",
+        viewsShortcut: "Shift+Command+V",
         trayMode: "icon",
         trayRotateSecs: 4,
         trayLeftClick: "toggle",
@@ -34,6 +34,7 @@ final class SettingsStore: @unchecked Sendable {
         groupColors: "none",
         filters: SettingsStore.filterIDs,
         defaultFilter: "all",
+        filterStripMode: "auto",
         autoCollapse: true,
         autoCollapseSecs: 20,
         autoCheckUpdates: true,
@@ -43,7 +44,7 @@ final class SettingsStore: @unchecked Sendable {
         mcpEnabled: false,
         notificationsEnabled: false,
         notificationSound: true,
-        notificationsAlwaysSystem: false,
+        notificationsAlwaysSystem: true,
         dailyDigestEnabled: false,
         dailyDigestTime: "09:00"
     )
@@ -65,6 +66,11 @@ final class SettingsStore: @unchecked Sendable {
             let legacyOpacity = Self.legacyPercent(stored["opacity"], fallback: 56)
             let legacyFrost = Self.legacyPercent(stored["frost"], fallback: 35)
             value.panelMaterial = DotistPanelMaterial.inferredFromLegacy(opacity: legacyOpacity, frost: legacyFrost).rawValue
+        }
+        // LEGACY-MIGRATION: pre-0.5.4 settings stored `notifications_always_system = false` as an old default,
+        // which silently suppressed macOS Notification Center banners whenever the floating bubble was visible.
+        if stored["filter_strip_mode"] == nil && (stored["notifications_always_system"] as? Bool) == false {
+            value.notificationsAlwaysSystem = true
         }
         // Loading must not turn previously accepted explicit aliases into a
         // startup failure, or silently change an explicitly stored binding.
@@ -103,6 +109,9 @@ final class SettingsStore: @unchecked Sendable {
         if let value = patch.accentColor { next.accentColor = DotistAccentColor(rawValueOrDefault: value).rawValue }
         if let value = patch.filters { next.filters = value }
         if let value = patch.defaultFilter { next.defaultFilter = value }
+        if let value = patch.filterStripMode {
+            next.filterStripMode = ["auto", "manual", "always"].contains(value) ? value : "auto"
+        }
         if let value = patch.autoCollapse { next.autoCollapse = value }
         if let value = patch.autoCollapseSecs { next.autoCollapseSecs = value }
         if let value = patch.showDock { next.showDock = value }
@@ -177,6 +186,7 @@ final class SettingsStore: @unchecked Sendable {
         let actions = ["toggle", "bubble", "quick", "settings", "show", "menu", "none"]
         guard actions.contains(next.trayLeftClick), actions.contains(next.trayRightClick) else { throw TaskStoreError("无效的点击操作") }
         guard filterIDs.contains(next.defaultFilter), filterIDs.contains(next.trayFilter) else { throw TaskStoreError("无效的筛选器") }
+        if !["auto", "manual", "always"].contains(next.filterStripMode) { next.filterStripMode = "auto" }
         let defaults = Self.defaults.shortcutScopes
         next.shortcutScopes = defaults
         for (key, fallback) in defaults {

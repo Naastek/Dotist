@@ -493,9 +493,8 @@ final class PanelMotion: ObservableObject {
         let showingReminder = reminderState != .idle
         let details = bubbleContent?() ?? BubbleContent(model: model, groupID: filterState?.groupID, fallbackTitle: title(), state: filterState)
         let effectiveFilterExtra: CGFloat = showingReminder ? 0 : filterExtra
-        let actionWidth: CGFloat = showingReminder ? 64 : ((details.isFocusedTask && details.task != nil) ? 34 : 0)
         let cap = max(baseWidth, min(440, area.width / 2))
-        return min(ceil(78 + details.textWidth(language: model.language) + actionWidth) + effectiveFilterExtra, cap)
+        return min(ceil(78 + details.textWidth(language: model.language)) + effectiveFilterExtra, cap)
     }
 
     // Immediate geometry handoff, also usable without a WindowServer display.

@@ -174,57 +174,37 @@ final class BubbleReminderTests: XCTestCase {
         bubbleView.frame = CGRect(x: 0, y: 0, width: 280, height: 48)
         bubbleView.layoutSubtreeIfNeeded()
 
-        // Idle: count visible, bell hidden, action buttons hidden.
+        // Idle: count visible, bell hidden, concentric dial at resting alpha 0.
         XCTAssertTrue(bubbleView.reminderBellView.isHidden)
         XCTAssertEqual(bubbleView.countTextView.alphaValue, 1, accuracy: 0.01)
-        XCTAssertTrue(bubbleView.reminderCompleteBtn.isHidden)
-        XCTAssertTrue(bubbleView.reminderSnoozeBtn.isHidden)
+        XCTAssertEqual(bubbleView.dialWellView.alphaValue, 0, accuracy: 0.01)
 
-        // Peeking: bell visible, count faded out.
+        // Peeking: linear bell visible inside concentric dial, count faded out, compact HH:mm metadata shown.
         motion.presentReminderPeek(taskID: task.id, pendingIDs: [task.id])
         bubbleView.details = BubbleContent(remindedTask: task, model: model, extraPendingCount: 0)
-        bubbleView.reveal = 0.4
+        bubbleView.reveal = 1.0
         bubbleView.updateLayout()
         XCTAssertFalse(bubbleView.reminderBellView.isHidden)
         XCTAssertEqual(bubbleView.reminderBellView.alphaValue, 1, accuracy: 0.01)
         XCTAssertEqual(bubbleView.countTextView.alphaValue, 0, accuracy: 0.01)
-        XCTAssertTrue(bubbleView.reminderCompleteBtn.isHidden, "Action buttons stay hidden below reveal 0.55")
+        XCTAssertEqual(bubbleView.dialWellView.alphaValue, 1, accuracy: 0.01)
+        XCTAssertEqual(bubbleView.details.inlineMetadata(), "20:00")
 
-        // Reveal > 0.55 exposes complete and snooze buttons on inner edge (left when bubbleOnRight).
-        bubbleView.reveal = 1.0
-        bubbleView.updateLayout()
-        XCTAssertFalse(bubbleView.reminderCompleteBtn.isHidden)
-        XCTAssertFalse(bubbleView.reminderSnoozeBtn.isHidden)
-        XCTAssertEqual(bubbleView.reminderCompleteBtn.frame.minX, 10, accuracy: 0.5)
-        XCTAssertEqual(bubbleView.reminderSnoozeBtn.frame.minX, 40, accuracy: 0.5)
-
-        var completedID: String?
-        var snoozed: (String, Int)?
         var openedID: String?
-        bubbleView.onCompleteReminder = { completedID = $0.id }
-        bubbleView.onSnoozeReminder = { snoozed = ($0.id, $1) }
         bubbleView.onOpenReminder = { openedID = $0.id }
-
-        XCTAssertTrue(bubbleView.reminderCompleteBtn.accessibilityPerformPress())
-        XCTAssertEqual(completedID, task.id)
-
-        XCTAssertTrue(bubbleView.reminderSnoozeBtn.accessibilityPerformPress())
-        XCTAssertEqual(snoozed?.0, task.id)
-        XCTAssertEqual(snoozed?.1, 15)
-
         XCTAssertTrue(bubbleView.accessibilityPerformPress())
         XCTAssertEqual(openedID, task.id)
 
-        // Flip to left side: action buttons move to right inner edge.
+        // Flip to left side: concentric dial moves smoothly to leading 48pt core (`x = 6`).
         motion.bubbleOnRight = false
         bubbleView.updateLayout()
-        XCTAssertEqual(bubbleView.reminderCompleteBtn.frame.minX, 280 - 64, accuracy: 0.5)
-        XCTAssertEqual(bubbleView.reminderSnoozeBtn.frame.minX, 280 - 34, accuracy: 0.5)
+        XCTAssertEqual(bubbleView.dialWellView.frame, CGRect(x: 6, y: 6, width: 36, height: 36))
 
-        // Pending: bell hides, count returns (tinted accent).
+        // Pending: bell hides, count returns in calm ink, concentric dial retains subtle focus bezel while glass stays unclouded.
         motion.syncReminderState(pendingIDs: [task.id], peekingTaskID: nil)
         XCTAssertTrue(bubbleView.reminderBellView.isHidden)
         XCTAssertEqual(bubbleView.countTextView.alphaValue, 1, accuracy: 0.01)
+        XCTAssertTrue(bubbleView.dialWellView.emphasizedFocus)
     }
 
     // MARK: - 3. Unified Schedule Popover (RangeCalendarViewController + TaskScheduleConfig)
@@ -684,7 +664,7 @@ final class BubbleReminderTests: XCTestCase {
         let futureCountColor = bubbleView.countTextView.lines.first?.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor
         XCTAssertEqual(futureCountColor, DotistDesign.ink)
 
-        // Case 2: Overdue repeating task -> dueIsOverdue == true, overdueCount == 1, repeatSummary populated, danger count tint
+        // Case 2: Overdue repeating task -> dueIsOverdue == true, overdueCount == 1, calm ink count (no red badge slop), VoiceOver label preserved
         let overdueRepeat = try store.addTask(
             title: "Pay rent",
             category: DotistGroup.inboxID,
@@ -696,18 +676,19 @@ final class BubbleReminderTests: XCTestCase {
         XCTAssertEqual(overdueContent.task?.id, overdueRepeat.id)
         XCTAssertTrue(overdueContent.dueIsOverdue)
         XCTAssertEqual(overdueContent.overdueCount, 1)
+        XCTAssertEqual(overdueContent.scaleTimeOrDate, "12.10")
         XCTAssertEqual(overdueContent.repeatSummary, overdueModel.repeatSummary(for: TaskRecurrence(frequency: .monthly)))
-        XCTAssertGreaterThan(overdueContent.textWidth(language: overdueModel.language), futureContent.textWidth(language: futureModel.language))
 
         bubbleView.details = overdueContent
         let overdueCountColor = bubbleView.countTextView.lines.first?.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor
-        XCTAssertEqual(overdueCountColor, DotistDesign.danger, "Idle bubble count must tint danger when overdue tasks exist")
+        XCTAssertEqual(overdueCountColor, DotistDesign.ink, "1C bubble count stays calm ink without alarming red coloring")
         XCTAssertTrue(bubbleView.accessibilityLabel()?.contains(overdueModel.text("有 {n} 件已逾期任务").replacingOccurrences(of: "{n}", with: "1")) == true)
 
-        // Pending reminder overrides count tint to accent
+        // Pending reminder highlights concentric dial bezel while keeping count ink calm
         motion.syncReminderState(pendingIDs: [overdueRepeat.id], peekingTaskID: nil)
         let pendingCountColor = bubbleView.countTextView.lines.first?.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor
-        XCTAssertEqual(pendingCountColor, DotistDesign.accent, "Pending reminder state takes priority over overdue danger tint")
+        XCTAssertEqual(pendingCountColor, DotistDesign.ink)
+        XCTAssertTrue(bubbleView.dialWellView.emphasizedFocus)
     }
 
     func testNotificationCoordinatorSameDayMissedReminderQuietCatchUp() async throws {

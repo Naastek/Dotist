@@ -40,6 +40,12 @@ extension SettingsWindowView {
         return makeRow(label, controls: [lbl], last: last)
     }
 
+    /// Renders keyboard shortcut chords as crisp tactile keycap pills (`[["⌘", "N"], ["⌫"]]` separated by `/` or `·`).
+    func makeKeycapRow(_ label: String, chords: [[String]], separator: String = "/", last: Bool = false) -> SettingsFormRowView {
+        let group = SettingsKeycapGroupView(chords: chords, separator: separator, language: model.language)
+        return makeRow(label, controls: [group], last: last)
+    }
+
     func makeSwitch(label: String, isOn: Bool, onChange: @escaping (Bool) -> Void) -> NSSwitch {
         let toggle = CallbackSwitch { [weak self] on in
             self?.noteSwitchInteraction()

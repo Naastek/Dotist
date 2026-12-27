@@ -31,6 +31,10 @@ extension DotistDelegate {
                 self.showSettings()
                 return nil
             }
+            if mods == .command, event.charactersIgnoringModifiers?.lowercased() == "n" {
+                self.focusNewTaskComposer()
+                return nil
+            }
             for action in DotistShortcutAction.allCases where self.model.settings.shortcutScopes[action.scopeKey] == "app" {
                 let value = action.binding(in: self.model.settings)
                 // Menu key equivalents and this monitor both see the event; let exactly one of them act.
@@ -78,6 +82,10 @@ extension DotistDelegate {
         let fileItem = NSMenuItem()
         menu.addItem(fileItem)
         let fileMenu = NSMenu(title: model.text("文件"))
+        let newTask = NSMenuItem(title: model.text("新建任务"), action: #selector(newTaskFromMenu), keyEquivalent: "n")
+        newTask.target = self
+        fileMenu.addItem(newTask)
+        fileMenu.addItem(.separator())
         let closeWindow = NSMenuItem(title: model.text("关闭窗口"), action: #selector(closeKeyWindowFromMenu), keyEquivalent: "w")
         closeWindow.target = self
         fileMenu.addItem(closeWindow)
@@ -106,6 +114,7 @@ extension DotistDelegate {
 
     @objc private func openSettingsFromMenu() { shortcutTrace("settings menu action"); showSettings() }
     @objc private func openQuickFromMenu() { showQuick() }
+    @objc private func newTaskFromMenu() { focusNewTaskComposer() }
     @objc private func openSearchFromMenu() { shortcutTrace("search menu action"); showSearch() }
     @objc private func undoAgentChangesFromMenu() { model.undoLastAgentAction() }
     @objc private func closeKeyWindowFromMenu() { closeWindow(NSApp.keyWindow ?? NSApp.mainWindow) }

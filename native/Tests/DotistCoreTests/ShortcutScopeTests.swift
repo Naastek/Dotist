@@ -12,7 +12,7 @@ final class ShortcutScopeTests: XCTestCase {
         patch.shortcutScopes = ["toggle": "bad", "search": "off", "unknown": "global"]
         patch.searchShortcut = store.current().toggleShortcut
         let value = try store.update(patch)
-        XCTAssertEqual(value.shortcutScopes, ["toggle": "global", "quickAdd": "global", "settings": "app", "views": "off", "search": "off"])
+        XCTAssertEqual(value.shortcutScopes, ["toggle": "global", "quickAdd": "global", "settings": "app", "views": "app", "search": "off"])
         patch.shortcutScopes = ["search": "app"]
         XCTAssertThrowsError(try store.update(patch)) { XCTAssertEqual($0.localizedDescription, "不同的动作不能使用同一个快捷键") }
     }

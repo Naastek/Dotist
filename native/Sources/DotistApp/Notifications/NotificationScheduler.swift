@@ -14,6 +14,9 @@ struct ScheduledNotificationPayload: Equatable, Sendable {
     let subtitle: String?
     let body: String
     let fireDateComponents: DateComponents
+    /// Optional relative fire delay (in seconds). When set, uses `UNTimeIntervalNotificationTrigger`
+    /// so test/immediate reminders never miss a second boundary in `UNCalendarNotificationTrigger`.
+    var fireAfterSeconds: TimeInterval? = nil
     let sound: Bool
     let categoryIdentifier: String
     let userInfo: [String: String]
@@ -103,9 +106,16 @@ final class SystemNotificationScheduler: NSObject, NotificationScheduling, UNUse
         content.body = request.body
         content.sound = request.sound ? .default : nil
         content.categoryIdentifier = request.categoryIdentifier
+        content.threadIdentifier = request.categoryIdentifier
+        content.interruptionLevel = .timeSensitive
         content.userInfo = request.userInfo
 
-        let trigger = UNCalendarNotificationTrigger(dateMatching: request.fireDateComponents, repeats: false)
+        let trigger: UNNotificationTrigger
+        if let delay = request.fireAfterSeconds {
+            trigger = UNTimeIntervalNotificationTrigger(timeInterval: max(1.0, delay), repeats: false)
+        } else {
+            trigger = UNCalendarNotificationTrigger(dateMatching: request.fireDateComponents, repeats: false)
+        }
         let unRequest = UNNotificationRequest(identifier: request.id, content: content, trigger: trigger)
         try? await center.add(unRequest)
     }
@@ -172,10 +182,12 @@ final class SystemNotificationScheduler: NSObject, NotificationScheduling, UNUse
         willPresent notification: UNNotification,
         withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
     ) {
-        let taskID = notification.request.content.userInfo["task_id"] as? String
+        let userInfo = notification.request.content.userInfo
+        let isTest = (userInfo["dotist_test"] as? String) == "1"
+        let taskID = userInfo["task_id"] as? String
         let hasSound = notification.request.content.sound != nil
         Task { @MainActor [weak self] in
-            let shouldPresent = self?.shouldPresentSystemBanner?(taskID) ?? true
+            let shouldPresent = isTest ? true : (self?.shouldPresentSystemBanner?(taskID) ?? true)
             if !shouldPresent {
                 completionHandler([])
             } else {

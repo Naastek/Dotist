@@ -271,7 +271,6 @@ final class MainPanelView: FlippedView {
     let composerCueLayer = CAShapeLayer()
     let composerGroupButton = DotistPlainButton()
     let composerGroupLabel = ComposerGroupLabelView()
-    let composerGroupChevron = OpticalSymbolView(name: "chevron.up.chevron.down", size: 8.5, weight: .medium, color: DotistDesign.faint)
     let composerField = ComposerTextField()
     let composerFocusButton = DotistPlainButton()
     let composerFocusIcon = OpticalSymbolView(name: "scope", size: 12, weight: .medium, color: DotistDesign.muted)
@@ -434,7 +433,16 @@ final class MainPanelView: FlippedView {
     }
 
     @objc private func handleHostWindowResignedKey() {
-        cancelPendingToolbarHoverReveal()
+        let pointerInsidePanel: Bool = {
+            guard let window, window.isVisible, !isCompactOrAnimating() else { return false }
+            let local = convert(window.convertPoint(fromScreen: NSEvent.mouseLocation), from: nil)
+            return bounds.contains(local)
+        }()
+        if !pointerInsidePanel {
+            cancelPendingToolbarHoverReveal()
+        } else if !panelHovered {
+            scheduleToolbarHoverReveal(delay: Self.headerToolbarHoverDelay)
+        }
         syncAllToolbarHoverStates()
         if activePopover == nil, !isContextMenuOpen, window?.firstResponder is TaskRowCellView {
             window?.makeFirstResponder(nil)
@@ -763,6 +771,10 @@ final class MainPanelView: FlippedView {
     func reloadAll() {
         pruneStaleInputState()
         updateErrorBanner()
+        let desiredFilterMode = DateFilterPresentation.Mode(rawValue: model.settings.filterStripMode) ?? .auto
+        if filterPresentation.mode != desiredFilterMode {
+            filterPresentation.mode = desiredFilterMode
+        }
         rebuildToolbarControls()
         syncPanelThemeTint()
         rebuildFilterStripButtons()
@@ -868,6 +880,11 @@ final class MainPanelView: FlippedView {
         DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
     }
 
+    func noteToolbarControlHovered(_ hovering: Bool) {
+        guard hovering, !panelHovered, !isCompactOrAnimating() else { return }
+        scheduleToolbarHoverReveal(delay: Self.headerToolbarHoverDelay)
+    }
+
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
         if let panelTrackingArea { removeTrackingArea(panelTrackingArea) }
@@ -877,9 +894,18 @@ final class MainPanelView: FlippedView {
 
         if let headerTrackingArea { removeTrackingArea(headerTrackingArea) }
         let headerRect = CGRect(x: 0, y: 0, width: bounds.width, height: min(bounds.height, 56))
-        let hArea = NSTrackingArea(rect: headerRect, options: [.mouseEnteredAndExited, .activeAlways], owner: self, userInfo: nil)
+        let hArea = NSTrackingArea(rect: headerRect, options: [.mouseEnteredAndExited, .mouseMoved, .activeAlways], owner: self, userInfo: nil)
         addTrackingArea(hArea)
         headerTrackingArea = hArea
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        super.mouseMoved(with: event)
+        guard !panelHovered, !isCompactOrAnimating() else { return }
+        let local = convert(event.locationInWindow, from: nil)
+        if local.y <= 56 && bounds.contains(local) {
+            scheduleToolbarHoverReveal(delay: Self.headerToolbarHoverDelay)
+        }
     }
 
     override func mouseEntered(with event: NSEvent) {
@@ -1053,6 +1079,24 @@ final class MainPanelView: FlippedView {
         return false
     }
 
+    func focusComposerForNewTask() {
+        if manageGroups || manageTags {
+            manageGroups = false
+            manageTags = false
+        }
+        if editingTaskID != nil {
+            flushInputsOptimistically()
+        }
+        if draftAfterTaskID != nil || addingToGroup != nil {
+            clearInputs()
+            reloadListEntries()
+        }
+        selection.update { $0.clear() }
+        window?.makeKeyAndOrderFront(nil)
+        window?.makeFirstResponder(composerField)
+        syncComposerFieldFocus()
+    }
+
     /// Hierarchical Escape unwinding (never collapses the panel to bubble at the bottom layer).
     @discardableResult
     func handleEscapeKey() -> Bool {
@@ -1072,7 +1116,7 @@ final class MainPanelView: FlippedView {
             popover.close()
             return true
         }
-        if filterPresentation.isOpen {
+        if filterPresentation.isOpen && filterPresentation.mode != .always {
             filterPresentation.dismiss()
             return true
         }

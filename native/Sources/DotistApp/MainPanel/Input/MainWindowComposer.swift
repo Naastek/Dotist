@@ -8,10 +8,13 @@ func setupComposerArea() {
         composerTopRule.backgroundColor = DotistDesign.resolve(DotistDesign.rule, opacity: 0.25, in: effectiveAppearance)
         composerBarView.layer?.addSublayer(composerTopRule)
 
-        composerFocusGlass.cornerRadius = 12
+        // Concentric corner radius: expanded glass R_outer = 18pt, adjacent margin P = 8pt -> R_inner = 10pt
+        // (and in solid fallback R_outer = 20pt, P = 10pt -> R_inner = 10pt).
+        composerFocusGlass.cornerRadius = 10
         composerFocusGlass.interactive = true
         composerFocusGlass.showsSpecularRim = false
         composerFocusGlass.nestedInGlass = true
+        composerFocusGlass.recessedWell = true
         composerFocusGlass.alphaValue = 1
         composerFocusGlass.embeddedContentView = composerGlassHost
         composerBarView.addSubview(composerFocusGlass)
@@ -19,15 +22,13 @@ func setupComposerArea() {
         composerGlassHost.layer?.addSublayer(composerGroupDivider)
 
         composerGroupButton.title = ""
-        composerGroupButton.pressedCornerRadius = 9
+        composerGroupButton.pressedCornerRadius = 7
         composerGroupButton.pressScale = DotistButtonFeedback.defaultPressScale
         composerGroupButton.feedbackStyle = .none
         composerGroupButton.onHoverChange = { [weak self] hovering in
             self?.composerGroupLabel.tintColor = hovering ? DotistDesign.ink : DotistDesign.muted
-            self?.composerGroupChevron.tintColor = hovering ? DotistDesign.ink : DotistDesign.faint
         }
         composerGroupButton.addSubview(composerGroupLabel)
-        composerGroupButton.addSubview(composerGroupChevron)
         composerGroupButton.onAction = { [weak self] in self?.showComposerGroupMenu() }
         composerGroupButton.setAccessibilityIdentifier("composer-group")
         composerGlassHost.addSubview(composerGroupButton)
@@ -260,18 +261,22 @@ func setupComposerArea() {
 
         DotistMotion.disableActions {
             composerTopRule.frame = CGRect(x: 16, y: 0, width: max(0, w - 32), height: 0.5)
-            composerTopRule.backgroundColor = DotistDesign.resolve(DotistDesign.rule, opacity: 0.25, in: effectiveAppearance)
+            composerTopRule.backgroundColor = NSColor.clear.cgColor
         }
 
-        let dockInset: CGFloat = 8
-        let dockH: CGFloat = max(32, h - dockInset * 2)
-        let dockRect = CGRect(x: dockInset, y: dockInset, width: max(0, w - dockInset * 2), height: dockH)
+        // Strict concentric geometry: window edge to visible glass is 2pt (`expandedOpticalClearance`),
+        // so `x = 10` and `bottom = 10` yield an exact 8pt margin on left, right, and bottom (`18 - 8 = 10pt`).
+        let dockInsetX: CGFloat = 10
+        let dockBottom: CGFloat = 10
+        let dockTop: CGFloat = 8
+        let dockH: CGFloat = max(32, h - dockTop - dockBottom)
+        let dockRect = CGRect(x: dockInsetX, y: dockTop, width: max(0, w - dockInsetX * 2), height: dockH)
         composerFocusGlass.frame = dockRect
         composerFocusGlass.updateAppearance()
         composerGlassHost.frame = composerFocusGlass.bounds
 
-        let innerMinX: CGFloat = 10
-        let innerMaxX = max(innerMinX, dockRect.width - 4)
+        let innerMinX: CGFloat = 11
+        let innerMaxX = max(innerMinX, dockRect.width - 5)
         let innerW = innerMaxX - innerMinX
         let rowY = (dockH - ComposerMetrics.rowHeight) / 2
 
@@ -279,16 +284,13 @@ func setupComposerArea() {
         let dateW = dueLabelW + ComposerMetrics.rowHeight
         let focusW = ComposerMetrics.rowHeight
         let trailingW = focusW + dateW
-        let chevronW: CGFloat = 11
-        let chevronGap: CGFloat = 3
         let rawGroupW = ceil(composerGroupLabel.intrinsicContentSize.width)
-        let groupW = min(rawGroupW, max(0, innerW - trailingW - chevronW - chevronGap - 76))
+        let groupW = min(rawGroupW, max(0, innerW - trailingW - 76))
 
-        composerGroupButton.frame = CGRect(x: innerMinX - 2, y: rowY, width: groupW + chevronGap + chevronW + 4, height: ComposerMetrics.rowHeight)
+        composerGroupButton.frame = CGRect(x: innerMinX - 2, y: rowY, width: groupW + 4, height: ComposerMetrics.rowHeight)
         composerGroupLabel.frame = CGRect(x: 2, y: 0, width: groupW, height: ComposerMetrics.rowHeight)
-        composerGroupChevron.frame = CGRect(x: 2 + groupW + chevronGap, y: 0, width: chevronW, height: ComposerMetrics.rowHeight)
 
-        let dividerX = composerGroupButton.frame.maxX + 6
+        let dividerX = composerGroupButton.frame.maxX + 7
         DotistMotion.disableActions {
             composerGroupDivider.frame = CGRect(x: dividerX, y: (dockH - 14) / 2, width: 0.5, height: 14)
             composerGroupDivider.backgroundColor = DotistDesign.resolve(DotistDesign.rule, opacity: 0.75, in: effectiveAppearance)
@@ -310,7 +312,7 @@ func setupComposerArea() {
 
         DotistMotion.disableActions {
             composerCueLayer.frame = composerFocusGlass.frame
-            composerCueLayer.path = DotistContinuousPath.roundedRect(in: CGRect(origin: .zero, size: composerFocusGlass.frame.size).insetBy(dx: 0.5, dy: 0.5), cornerRadius: 11.5)
+            composerCueLayer.path = DotistContinuousPath.roundedRect(in: CGRect(origin: .zero, size: composerFocusGlass.frame.size).insetBy(dx: 0.5, dy: 0.5), cornerRadius: 9.5)
         }
         updateComposerCue()
         if !groupShelfScroll.isHidden { layoutGroupShelf() }
@@ -322,9 +324,9 @@ func setupComposerArea() {
         lastComposerCueKey = key
         let color: NSColor
         if composerCueVisible {
-            color = DotistDesign.accent.withAlphaComponent(0.55)
+            color = DotistDesign.accent.withAlphaComponent(0.58)
         } else if composerFocused {
-            color = DotistDesign.accent.withAlphaComponent(0.28)
+            color = DotistDesign.accent.withAlphaComponent(0.45)
         } else {
             color = NSColor.clear
         }

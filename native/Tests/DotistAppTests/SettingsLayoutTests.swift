@@ -79,9 +79,11 @@ final class SettingsLayoutTests: XCTestCase {
             host.layoutSubtreeIfNeeded()
             func descendants(_ view: NSView) -> [NSView] { view.subviews.flatMap { [$0] + descendants($0) } }
             let recorders = descendants(host).compactMap { $0 as? ShortcutButton }
-            XCTAssertEqual(recorders.count, 5, "Shortcut settings must show all 5 app shortcut recorders")
+            XCTAssertEqual(recorders.count, 4, "Shortcut settings must show the 4 configurable app shortcut recorders (⌘, is fixed)")
             let scopes = descendants(host).filter { $0.accessibilityIdentifier().hasPrefix("shortcut-scope:") }
-            XCTAssertEqual(scopes.count, 5, "Shortcut settings must show scope selectors for all 5 shortcuts")
+            XCTAssertEqual(scopes.count, 4, "Shortcut settings must show scope selectors for all 4 configurable shortcuts")
+            let keycapRows = descendants(host).compactMap { $0 as? SettingsKeycapGroupView }
+            XCTAssertGreaterThanOrEqual(keycapRows.count, 10, "Fixed panel shortcuts must render as tactile keycap groups")
             let rep = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
             host.cacheDisplay(in: host.bounds, to: rep)
             let png = try XCTUnwrap(rep.representation(using: .png, properties: [:]))

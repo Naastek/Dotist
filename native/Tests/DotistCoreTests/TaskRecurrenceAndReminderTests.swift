@@ -468,7 +468,7 @@ final class TaskRecurrenceAndReminderTests: XCTestCase {
         let initial = store.current()
         XCTAssertFalse(initial.notificationsEnabled)
         XCTAssertTrue(initial.notificationSound)
-        XCTAssertFalse(initial.notificationsAlwaysSystem)
+        XCTAssertTrue(initial.notificationsAlwaysSystem)
         XCTAssertFalse(initial.dailyDigestEnabled)
         XCTAssertEqual(initial.dailyDigestTime, "09:00")
 
@@ -476,13 +476,13 @@ final class TaskRecurrenceAndReminderTests: XCTestCase {
         var patch = DotistSettingsPatch()
         patch.notificationsEnabled = true
         patch.notificationSound = false
-        patch.notificationsAlwaysSystem = true
+        patch.notificationsAlwaysSystem = false
         patch.dailyDigestEnabled = true
         patch.dailyDigestTime = "08:15"
         let updated = try store.update(patch)
         XCTAssertTrue(updated.notificationsEnabled)
         XCTAssertFalse(updated.notificationSound)
-        XCTAssertTrue(updated.notificationsAlwaysSystem)
+        XCTAssertFalse(updated.notificationsAlwaysSystem)
         XCTAssertTrue(updated.dailyDigestEnabled)
         XCTAssertEqual(updated.dailyDigestTime, "08:15")
 
@@ -492,7 +492,7 @@ final class TaskRecurrenceAndReminderTests: XCTestCase {
         let jsonObject = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: path)) as? [String: Any])
         XCTAssertEqual(jsonObject["notifications_enabled"] as? Bool, true)
         XCTAssertEqual(jsonObject["notification_sound"] as? Bool, false)
-        XCTAssertEqual(jsonObject["notifications_always_system"] as? Bool, true)
+        XCTAssertEqual(jsonObject["notifications_always_system"] as? Bool, false)
         XCTAssertEqual(jsonObject["daily_digest_enabled"] as? Bool, true)
         XCTAssertEqual(jsonObject["daily_digest_time"] as? String, "08:15")
 

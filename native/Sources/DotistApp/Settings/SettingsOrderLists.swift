@@ -4,14 +4,18 @@ import QuartzCore
 
 @MainActor
 final class SettingsFilterOrderListView: FlippedView, SettingsAutoSizingRow {
-    private let filters: [String]
-    private let labelForID: (String) -> String
-    private let clearLabel: String
-    private let language: String
-    private let onRemove: (String) -> Void
-    private let onMove: (Int, Int) -> Void
+    static let allFilterIDs = ["today", "all", "tomorrow", "week", "nextweek", "next7", "overdue", "undated"]
+    private static let rowHeight: CGFloat = 48
 
-    private var rowViews: [NSView] = []
+    private let activeFilters: [String]
+    private let orderedIDs: [String]
+    private let labelForID: (String) -> String
+    private let subtitleForID: (String) -> String
+    private let language: String
+    private let onToggle: (String, Bool) -> Void
+    private let onReorder: ([String]) -> Void
+
+    private var rowViews: [FilterOrderRowView] = []
     private var draggedIndex: Int?
     private var dragTranslation: CGFloat = 0
     private var targetIndex: Int?
@@ -19,26 +23,36 @@ final class SettingsFilterOrderListView: FlippedView, SettingsAutoSizingRow {
     init(
         filters: [String],
         labelForID: @escaping (String) -> String,
-        clearLabel: String,
+        subtitleForID: @escaping (String) -> String,
         language: String,
-        onRemove: @escaping (String) -> Void,
-        onMove: @escaping (Int, Int) -> Void
+        onToggle: @escaping (String, Bool) -> Void,
+        onReorder: @escaping ([String]) -> Void
     ) {
-        self.filters = filters
+        self.activeFilters = filters
+        let enabledOrdered = filters.filter { Self.allFilterIDs.contains($0) }
+        let disabledOrdered = Self.allFilterIDs.filter { !enabledOrdered.contains($0) }
+        let fullOrder = enabledOrdered + disabledOrdered
+        self.orderedIDs = fullOrder
         self.labelForID = labelForID
-        self.clearLabel = clearLabel
+        self.subtitleForID = subtitleForID
         self.language = language
-        self.onRemove = onRemove
-        self.onMove = onMove
+        self.onToggle = onToggle
+        self.onReorder = onReorder
         super.init(frame: .zero)
 
-        for (idx, id) in filters.enumerated() {
+        let enabledSet = Set(enabledOrdered)
+        for (idx, id) in fullOrder.enumerated() {
+            let isOn = enabledSet.contains(id)
+            let canDisable = !isOn || enabledOrdered.count > 1
             let row = FilterOrderRowView(
+                id: id,
                 title: labelForID(id),
-                clearLabel: clearLabel + " " + labelForID(id),
-                canRemove: filters.count > 1,
+                subtitle: subtitleForID(id),
+                isEnabled: isOn,
+                canToggle: canDisable,
+                isLast: idx == fullOrder.count - 1,
                 language: language,
-                onRemove: { [weak self] in self?.onRemove(id) },
+                onToggle: { [weak self] nextOn in self?.onToggle(id, nextOn) },
                 onDragChanged: { [weak self] dy in self?.dragChanged(index: idx, dy: dy) },
                 onDragEnded: { [weak self] dy in self?.dragEnded(index: idx, dy: dy) }
             )
@@ -49,39 +63,52 @@ final class SettingsFilterOrderListView: FlippedView, SettingsAutoSizingRow {
 
     required init?(coder: NSCoder) { nil }
 
+    private var enabledCount: Int {
+        activeFilters.filter { Self.allFilterIDs.contains($0) }.count
+    }
+
     private func dragChanged(index: Int, dy: CGFloat) {
+        guard index < enabledCount, enabledCount > 1 else { return }
         draggedIndex = index
         dragTranslation = dy
-        targetIndex = min(max(index + Int((dy / 44).rounded()), 0), max(0, filters.count - 1))
+        let h = Self.rowHeight
+        targetIndex = min(max(index + Int((dy / h).rounded()), 0), max(0, enabledCount - 1))
         layoutRows(animated: true)
     }
 
     private func dragEnded(index: Int, dy: CGFloat) {
-        let to = targetIndex ?? min(max(index + Int((dy / 44).rounded()), 0), max(0, filters.count - 1))
+        guard index < enabledCount, enabledCount > 1 else { return }
+        let h = Self.rowHeight
+        let to = targetIndex ?? min(max(index + Int((dy / h).rounded()), 0), max(0, enabledCount - 1))
         draggedIndex = nil
         dragTranslation = 0
         targetIndex = nil
         if index != to {
-            onMove(index, to)
+            var updated = Array(orderedIDs.prefix(enabledCount))
+            let moved = updated.remove(at: index)
+            updated.insert(moved, at: to)
+            onReorder(updated)
         } else {
             layoutRows(animated: true)
         }
     }
 
     private func offsetForRow(_ idx: Int) -> CGFloat {
+        let h = Self.rowHeight
         guard let source = draggedIndex else { return 0 }
         if idx == source { return dragTranslation }
         guard let target = targetIndex else { return 0 }
-        if source < target && idx > source && idx <= target { return -44 }
-        if target < source && idx >= target && idx < source { return 44 }
+        if source < target && idx > source && idx <= target { return -h }
+        if target < source && idx >= target && idx < source { return h }
         return 0
     }
 
     private func layoutRows(animated: Bool) {
+        let h = Self.rowHeight
         let motion = SettingsMotion(reduceMotion: DotistMotion.shouldReduceMotion)
         for (idx, row) in rowViews.enumerated() {
-            let targetY = CGFloat(idx) * 44 + offsetForRow(idx)
-            let frame = CGRect(x: 0, y: targetY, width: bounds.width, height: 44)
+            let targetY = CGFloat(idx) * h + offsetForRow(idx)
+            let frame = CGRect(x: 0, y: targetY, width: bounds.width, height: h)
             row.layer?.zPosition = draggedIndex == idx ? 1 : 0
             if animated && draggedIndex != idx, let duration = motion.toolbarDuration {
                 DotistMotion.animate(duration: duration, timing: .easeInEaseOut) {
@@ -95,7 +122,7 @@ final class SettingsFilterOrderListView: FlippedView, SettingsAutoSizingRow {
 
     @discardableResult
     func layoutToWidth(_ width: CGFloat) -> CGFloat {
-        let h = CGFloat(filters.count * 44)
+        let h = CGFloat(orderedIDs.count) * Self.rowHeight
         frame = CGRect(x: 0, y: 0, width: width, height: h)
         layoutRows(animated: false)
         return h
@@ -104,45 +131,75 @@ final class SettingsFilterOrderListView: FlippedView, SettingsAutoSizingRow {
 
 @MainActor
 private final class FilterOrderRowView: FlippedView {
+    private let gripIcon = OpticalSymbolView(name: "line.3.horizontal", size: 12, weight: .regular, color: DotistDesign.faint)
     private let titleView = OpticalTextView()
-    private let removeButton = DotistPlainButton()
+    private let subtitleLabel = NSTextField(labelWithString: "")
+    private let toggleSwitch: CallbackSwitch
     private let divider = CALayer()
+    private let isEnabledFilter: Bool
+    private let isLastRow: Bool
     private let onDragChanged: (CGFloat) -> Void
     private let onDragEnded: (CGFloat) -> Void
     private var downScreenY: CGFloat?
 
     init(
+        id: String,
         title: String,
-        clearLabel: String,
-        canRemove: Bool,
+        subtitle: String,
+        isEnabled: Bool,
+        canToggle: Bool,
+        isLast: Bool,
         language: String,
-        onRemove: @escaping () -> Void,
+        onToggle: @escaping (Bool) -> Void,
         onDragChanged: @escaping (CGFloat) -> Void,
         onDragEnded: @escaping (CGFloat) -> Void
     ) {
+        self.isEnabledFilter = isEnabled
+        self.isLastRow = isLast
         self.onDragChanged = onDragChanged
         self.onDragEnded = onDragEnded
+        self.toggleSwitch = CallbackSwitch(onChange: onToggle)
         super.init(frame: .zero)
         wantsLayer = true
+        setAccessibilityIdentifier("settings-filter-row:\(id)")
 
-        titleView.configure(title: title, size: 13, weight: .regular, serif: false, language: language, color: DotistDesign.ink)
+        gripIcon.alphaValue = isEnabled ? 1.0 : 0.35
+        addSubview(gripIcon)
+
+        titleView.configure(
+            title: title,
+            size: 13,
+            weight: isEnabled ? .medium : .regular,
+            serif: false,
+            language: language,
+            color: isEnabled ? DotistDesign.ink : DotistDesign.muted
+        )
         addSubview(titleView)
 
-        removeButton.onAction = onRemove
-        removeButton.isEnabled = canRemove
-        removeButton.setAccessibilityLabel(clearLabel)
-        let sym = OpticalSymbolView()
-        sym.configure(name: "xmark", size: 11, weight: .regular, color: canRemove ? DotistDesign.muted : DotistDesign.faint)
-        sym.frame = CGRect(x: 4, y: 4, width: 12, height: 12)
-        removeButton.addSubview(sym)
-        addSubview(removeButton)
+        subtitleLabel.stringValue = subtitle
+        subtitleLabel.font = DotistDesign.font(11, language: language)
+        subtitleLabel.textColor = DotistDesign.faint
+        subtitleLabel.lineBreakMode = .byTruncatingTail
+        addSubview(subtitleLabel)
 
-        layer?.addSublayer(divider)
+        toggleSwitch.controlSize = .small
+        toggleSwitch.state = isEnabled ? .on : .off
+        toggleSwitch.isEnabled = canToggle
+        toggleSwitch.setAccessibilityLabel(title)
+        toggleSwitch.setAccessibilityIdentifier("settings-filter-toggle:\(id)")
+        addSubview(toggleSwitch)
+
+        if !isLast {
+            layer?.addSublayer(divider)
+        }
     }
 
     required init?(coder: NSCoder) { nil }
 
     override func mouseDown(with event: NSEvent) {
+        guard isEnabledFilter else { return }
+        let local = convert(event.locationInWindow, from: nil)
+        if toggleSwitch.frame.insetBy(dx: -6, dy: -6).contains(local) { return }
         downScreenY = NSEvent.mouseLocation.y
     }
 
@@ -160,36 +217,31 @@ private final class FilterOrderRowView: FlippedView {
 
     override func layout() {
         super.layout()
-        let th = max(18, ceil(titleView.intrinsicContentSize.height))
-        titleView.frame = CGRect(x: 14, y: (bounds.height - th) / 2, width: max(0, bounds.width - 54), height: th)
-        removeButton.frame = CGRect(x: bounds.width - 34, y: (bounds.height - 20) / 2, width: 20, height: 20)
-        DotistMotion.disableActions {
-            divider.backgroundColor = DotistDesign.resolve(DotistDesign.rule, in: effectiveAppearance)
-            divider.frame = CGRect(x: 14, y: bounds.height - 0.5, width: max(0, bounds.width - 14), height: 0.5)
+        let h = bounds.height
+        gripIcon.frame = CGRect(x: 14, y: (h - 16) / 2, width: 16, height: 16)
+
+        let intrinsicSwitch = toggleSwitch.intrinsicContentSize
+        let sw = intrinsicSwitch.width > 0 ? ceil(intrinsicSwitch.width) : 32
+        let sh = intrinsicSwitch.height > 0 ? ceil(intrinsicSwitch.height) : 20
+        toggleSwitch.frame = CGRect(x: bounds.width - 14 - sw, y: (h - sh) / 2, width: sw, height: sh)
+
+        let textX: CGFloat = 38
+        let maxTextW = max(40, toggleSwitch.frame.minX - 12 - textX)
+        let th = max(17, ceil(titleView.intrinsicContentSize.height))
+        subtitleLabel.sizeToFit()
+        let subH = max(14, ceil(subtitleLabel.bounds.height))
+        let totalTextH = th + 1 + subH
+        let startY = floor((h - totalTextH) / 2)
+
+        titleView.frame = CGRect(x: textX, y: startY, width: maxTextW, height: th)
+        subtitleLabel.frame = CGRect(x: textX, y: startY + th + 1, width: maxTextW, height: subH)
+
+        if !isLastRow {
+            DotistMotion.disableActions {
+                divider.backgroundColor = DotistDesign.resolve(DotistDesign.rule, in: effectiveAppearance)
+                divider.frame = CGRect(x: textX, y: h - 0.5, width: max(0, bounds.width - textX), height: 0.5)
+            }
         }
-    }
-}
-
-@MainActor
-final class SettingsAddFilterRowView: FlippedView, SettingsAutoSizingRow {
-    private let button: CallbackPushButton
-
-    init(title: String, action: @escaping () -> Void) {
-        self.button = CallbackPushButton(title: title, onClick: action)
-        super.init(frame: .zero)
-        button.bezelStyle = .rounded
-        button.controlSize = .small
-        button.sizeToFit()
-        addSubview(button)
-    }
-
-    required init?(coder: NSCoder) { nil }
-
-    @discardableResult
-    func layoutToWidth(_ width: CGFloat) -> CGFloat {
-        button.frame = CGRect(x: 14, y: 10, width: ceil(button.bounds.width), height: 24)
-        frame = CGRect(x: 0, y: 0, width: width, height: 44)
-        return 44
     }
 }
 

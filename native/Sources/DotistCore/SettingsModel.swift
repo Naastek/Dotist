@@ -98,10 +98,11 @@ public struct DotistSettings: Codable, Equatable, Sendable {
     public var sideTabOpacity: UInt8 = 85
     public var toggleShortcut: String
     public var quickAddShortcut: String
+    // LEGACY-MIGRATION: retained for backward-compatible settings.json decoding; ⌘, is now a fixed standard macOS app shortcut.
     public var settingsShortcut: String
     public var viewsShortcut: String
     public var searchShortcut: String = "Command+K"
-    public var shortcutScopes: [String: String] = ["toggle": "global", "quickAdd": "global", "settings": "app", "views": "off", "search": "app"]
+    public var shortcutScopes: [String: String] = ["toggle": "global", "quickAdd": "global", "settings": "app", "views": "app", "search": "app"]
     public var trayMode: String
     public var trayRotateSecs: UInt16
     public var trayLeftClick: String
@@ -129,6 +130,8 @@ public struct DotistSettings: Codable, Equatable, Sendable {
     public var accentColor: String = DotistAccentColor.defaultValue.rawValue
     public var filters: [String]
     public var defaultFilter: String
+    /// Controls date filter strip behavior in the main panel ("auto", "manual", or "always").
+    public var filterStripMode: String = "auto"
     public var autoCollapse: Bool
     public var autoCollapseSecs: UInt16
     public var autoCheckUpdates: Bool
@@ -138,7 +141,7 @@ public struct DotistSettings: Codable, Equatable, Sendable {
     public var mcpEnabled: Bool
     public var notificationsEnabled: Bool = false
     public var notificationSound: Bool = true
-    public var notificationsAlwaysSystem: Bool = false
+    public var notificationsAlwaysSystem: Bool = true
     public var dailyDigestEnabled: Bool = false
     public var dailyDigestTime: String = "09:00"
 }
@@ -153,7 +156,7 @@ extension DotistSettings {
         case alwaysOnTop, hoverExpand, showDock, showMenubar, idleFade, locked
         case hoverPreviewTaskId, todayFocusDate, todayFocusTaskIds
         case windowWidth, windowHeight, idleOpacity, idleDelaySecs, idleFadeSecs
-        case trayFilter, trayGroup, groupColors, tagOrder, allColor, accentColor, filters, defaultFilter
+        case trayFilter, trayGroup, groupColors, tagOrder, allColor, accentColor, filters, defaultFilter, filterStripMode
         case autoCollapse, autoCollapseSecs, autoCheckUpdates, autoInstallUpdates
         case skippedUpdateVersion, lastUpdateError, mcpEnabled
         case notificationsEnabled, notificationSound, notificationsAlwaysSystem, dailyDigestEnabled, dailyDigestTime
@@ -174,7 +177,7 @@ extension DotistSettings {
         settingsShortcut = try values.decode(String.self, forKey: .settingsShortcut)
         viewsShortcut = try values.decode(String.self, forKey: .viewsShortcut)
         searchShortcut = try values.decodeIfPresent(String.self, forKey: .searchShortcut) ?? "Command+K"
-        shortcutScopes = try values.decodeIfPresent([String: String].self, forKey: .shortcutScopes) ?? ["toggle": "global", "quickAdd": "global", "settings": "app", "views": "off", "search": "app"]
+        shortcutScopes = try values.decodeIfPresent([String: String].self, forKey: .shortcutScopes) ?? ["toggle": "global", "quickAdd": "global", "settings": "app", "views": "app", "search": "app"]
         trayMode = try values.decode(String.self, forKey: .trayMode)
         trayRotateSecs = try values.decode(UInt16.self, forKey: .trayRotateSecs)
         trayLeftClick = try values.decode(String.self, forKey: .trayLeftClick)
@@ -202,6 +205,7 @@ extension DotistSettings {
         accentColor = DotistAccentColor(rawValueOrDefault: try values.decodeIfPresent(String.self, forKey: .accentColor)).rawValue
         filters = try values.decode([String].self, forKey: .filters)
         defaultFilter = try values.decode(String.self, forKey: .defaultFilter)
+        filterStripMode = try values.decodeIfPresent(String.self, forKey: .filterStripMode) ?? "auto"
         autoCollapse = try values.decode(Bool.self, forKey: .autoCollapse)
         autoCollapseSecs = try values.decode(UInt16.self, forKey: .autoCollapseSecs)
         autoCheckUpdates = try values.decode(Bool.self, forKey: .autoCheckUpdates)
@@ -211,7 +215,7 @@ extension DotistSettings {
         mcpEnabled = try values.decode(Bool.self, forKey: .mcpEnabled)
         notificationsEnabled = try values.decodeIfPresent(Bool.self, forKey: .notificationsEnabled) ?? false
         notificationSound = try values.decodeIfPresent(Bool.self, forKey: .notificationSound) ?? true
-        notificationsAlwaysSystem = try values.decodeIfPresent(Bool.self, forKey: .notificationsAlwaysSystem) ?? false
+        notificationsAlwaysSystem = try values.decodeIfPresent(Bool.self, forKey: .notificationsAlwaysSystem) ?? true
         dailyDigestEnabled = try values.decodeIfPresent(Bool.self, forKey: .dailyDigestEnabled) ?? false
         dailyDigestTime = try values.decodeIfPresent(String.self, forKey: .dailyDigestTime) ?? "09:00"
     }
@@ -247,6 +251,7 @@ public struct DotistSettingsPatch: Encodable, Sendable {
     public var allColor: String?
     public var filters: [String]?
     public var defaultFilter: String?
+    public var filterStripMode: String?
     public var autoCollapse: Bool?
     public var autoCollapseSecs: UInt16?
     public var showDock: Bool?

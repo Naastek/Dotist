@@ -228,8 +228,13 @@ final class FloatingPanelHostView: FlippedView {
             self?.scheduleSync(animatedBubbleFade: true)
         }.store(in: &subscriptions)
 
-        motion.$animationInProgress.dropFirst().sink { [weak self] _ in
+        motion.$animationInProgress.dropFirst().sink { [weak self] animating in
             self?.scheduleSync(animatedBubbleFade: false)
+            if !animating {
+                DispatchQueue.main.async { [weak self] in
+                    (self?.expandedContentView as? MainPanelView)?.refreshPanelHoverFromPointer()
+                }
+            }
         }.store(in: &subscriptions)
 
         motion.$bubbleOnRight.dropFirst().sink { [weak self] _ in

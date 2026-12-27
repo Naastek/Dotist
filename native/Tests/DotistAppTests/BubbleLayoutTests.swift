@@ -316,12 +316,10 @@ final class BubbleLayoutTests: XCTestCase {
                         if reveal == 0 { XCTAssertNil(textInk, label) }
                         if reveal == 1 {
                             let textInk = try XCTUnwrap(textInk, label)
-                            XCTAssertEqual(textInk.midY, coreInk.midY, accuracy: 0.5, "Whole text block should be visually centered: \(label)")
+                            XCTAssertEqual(textInk.midY, coreInk.midY, accuracy: 0.5, "Whole monoline text gallery should be visually centered: \(label)")
                             XCTAssertEqual(textInk.minX, onRight ? 12 : 66, accuracy: 2, "Text stays left aligned on both sides: \(label)")
                             if metadata {
-                                let titleInk = try XCTUnwrap(ink(bitmap, in: CGRect(x: textRect.minX, y: 0, width: textRect.width, height: 24)))
-                                let metadataInk = try XCTUnwrap(ink(bitmap, in: CGRect(x: textRect.minX, y: 24, width: textRect.width, height: 24)))
-                                XCTAssertEqual(titleInk.minX, metadataInk.minX, accuracy: 1, label)
+                                XCTAssertLessThanOrEqual(textInk.height, 20, "1C monoline gallery keeps title and metadata on one single horizontal line: \(label)")
                             }
                         }
                         let composite = try capture(model: model, motion: motion, width: width, reveal: reveal,
@@ -399,7 +397,8 @@ final class BubbleLayoutTests: XCTestCase {
                 }
                 host.layoutSubtreeIfNeeded()
                 let bitmap = try snapshot(host)
-                XCTAssertEqual(motion.panel.frame.width, active ? 180 : 48, accuracy: 1)
+                let expectedExpandedW = ceil(78 + host.bubbleContent.textWidth(language: model.language))
+                XCTAssertEqual(motion.panel.frame.width, active ? expectedExpandedW : 48, accuracy: 1)
                 XCTAssertFalse(motion.hoverAnimating)
                 var redPixels = 0
                 for y in 0..<bitmap.pixelsHigh {

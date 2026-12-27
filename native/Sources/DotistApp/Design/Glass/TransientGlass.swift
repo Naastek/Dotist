@@ -22,6 +22,10 @@ final class TransientGlassView: NSView {
     /// Set true for glass pills embedded inside an already-glass panel (e.g. filter strip, composer dock)
     /// so SDR/Light surfaces maintain a continuous 360° contour instead of blown-out top/bottom specular arcs.
     var nestedInGlass: Bool = false { didSet { if nestedInGlass != oldValue { updateAppearance() } } }
+    /// Set true for text input wells inside a glass panel (bottom composer, group add field) so the control
+    /// renders as a physical recessed optical well (sunken fill + top inner shadow + bottom catch-light lip)
+    /// rather than a convex raised button lens.
+    var recessedWell: Bool = false { didSet { if recessedWell != oldValue { updateAppearance() } } }
     var activeGlow: Bool = false { didSet { if activeGlow != oldValue { updateAppearance() } } }
     var solidOverride: Bool? = nil { didSet { if solidOverride != oldValue { updateAppearance() } } }
     var schemeOverride: DotistColorScheme? = nil { didSet { if schemeOverride != oldValue { updateAppearance() } } }
@@ -35,12 +39,16 @@ final class TransientGlassView: NSView {
         }
     }
     #if DEBUG
-    var debugUsesNestedOpticalLens: Bool { nestedInGlass && glassView.isHidden && !lensGradientLayer.isHidden }
+    var debugUsesNestedOpticalLens: Bool {
+        nestedInGlass && glassView.isHidden && (!lensGradientLayer.isHidden || !recessedWellView.isHidden)
+    }
+    var debugUsesRecessedWell: Bool { recessedWell && !recessedWellView.isHidden && glassView.isHidden }
     var debugUsesNativeGlass: Bool { !glassView.isHidden && solidLayer.isHidden && solidTintLayer.isHidden }
     #endif
 
     private let glassView = NSGlassEffectView()
     private let rimView = PhysicalLiquidGlassRimView()
+    private let recessedWellView = RecessedWellOpticsView()
     private let lensGradientLayer = CAGradientLayer()
     private let lensOuterRimGradient = CAGradientLayer()
     private let lensOuterRimMask = CAShapeLayer()
@@ -70,6 +78,8 @@ final class TransientGlassView: NSView {
 
         addSubview(glassView)
         addSubview(rimView)
+        recessedWellView.isHidden = true
+        addSubview(recessedWellView)
 
         lensOuterRimMask.fillColor = NSColor.clear.cgColor
         lensOuterRimMask.strokeColor = NSColor.white.cgColor
@@ -154,7 +164,7 @@ final class TransientGlassView: NSView {
             return
         }
         let solid = solidOverride ?? DotistDesign.usesSolidSurface(for: effectiveAppearance)
-        let useNativeGlass = !solid && !nestedInGlass
+        let useNativeGlass = !solid && !nestedInGlass && !recessedWell
         if !useNativeGlass {
             if glassView.contentView === content {
                 glassView.contentView = nil
@@ -186,6 +196,10 @@ final class TransientGlassView: NSView {
             glassView.frame = bounds
             if !rimView.isHidden {
                 rimView.frame = bounds
+            }
+            if !recessedWellView.isHidden {
+                recessedWellView.frame = bounds
+                recessedWellView.cornerRadius = clamped
             }
             solidLayer.frame = bounds
             solidTintLayer.frame = bounds
@@ -233,7 +247,26 @@ final class TransientGlassView: NSView {
         let clamped = bounds.isEmpty ? cornerRadius : min(cornerRadius, min(bounds.width, bounds.height) * 0.5)
 
         DotistMotion.disableActions {
-            if solid {
+            if recessedWell {
+                glassView.isHidden = true
+                rimView.isHidden = true
+                lensGradientLayer.isHidden = true
+                lensOuterRimGradient.isHidden = true
+                lensInnerBevelGradient.isHidden = true
+                solidLayer.isHidden = true
+                solidTintLayer.isHidden = true
+                recessedWellView.isHidden = false
+                recessedWellView.frame = bounds
+                recessedWellView.configure(
+                    cornerRadius: clamped,
+                    isDark: scheme == .dark,
+                    solid: solid,
+                    focused: activeGlow,
+                    groupColor: groupColor,
+                    appearance: appearance
+                )
+            } else if solid {
+                recessedWellView.isHidden = true
                 glassView.isHidden = true
                 rimView.isHidden = true
                 lensGradientLayer.isHidden = true
@@ -248,6 +281,7 @@ final class TransientGlassView: NSView {
                     ? NSColor.clear.cgColor
                     : DotistDesign.resolve(DotistTheme.swatch(groupColor).withAlphaComponent(GlassTintMaterial.accessibilityTint), in: appearance)
             } else {
+                recessedWellView.isHidden = true
                 solidLayer.isHidden = true
                 solidTintLayer.isHidden = true
                 applyProductionGlass(scheme: scheme, appearance: appearance, clamped: clamped)
@@ -411,5 +445,141 @@ final class TransientGlassView: NSView {
             }
             updateOpticalBevelPaths(clamped: clamped)
         }
+    }
+}
+
+/// Flipped CoreGraphics optical renderer for physical recessed input wells inside glass panels (`Option A`:
+/// subtle sunken cool-grey well fill, `2.5–4.5pt` top inner shadow, directional top-dark / bottom-catch-light rim,
+/// and subtle focus lightening).
+final class RecessedWellOpticsView: NSView {
+    override var isFlipped: Bool { true }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    override func isAccessibilityElement() -> Bool { false }
+
+    var cornerRadius: CGFloat = 10 { didSet { if cornerRadius != oldValue { needsDisplay = true } } }
+    private var isDark: Bool = false
+    private var solid: Bool = false
+    private var focused: Bool = false
+    private var groupColor: DotistGroupColor = .none
+    private var resolvedAppearance: NSAppearance?
+
+    func configure(
+        cornerRadius: CGFloat,
+        isDark: Bool,
+        solid: Bool,
+        focused: Bool,
+        groupColor: DotistGroupColor,
+        appearance: NSAppearance
+    ) {
+        self.cornerRadius = cornerRadius
+        self.isDark = isDark
+        self.solid = solid
+        self.focused = focused
+        self.groupColor = groupColor
+        self.resolvedAppearance = appearance
+        needsDisplay = true
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard bounds.width > 2, bounds.height > 2,
+              let ctx = NSGraphicsContext.current?.cgContext else { return }
+        let appearance = resolvedAppearance ?? effectiveAppearance
+        let wellRect = CGRect(x: 0.5, y: 0.5, width: bounds.width - 1.0, height: max(1, bounds.height - 1.5))
+        let r = min(cornerRadius, min(wellRect.width, wellRect.height) * 0.5)
+        let wellPath = DotistContinuousPath.roundedRect(in: wellRect, cornerRadius: r)
+
+        ctx.saveGState()
+        defer { ctx.restoreGState() }
+
+        // 1. Bottom outer catch-light lip (`y + 0.75pt` in flipped coordinates = bottom lip catching overhead light)
+        if !solid {
+            let lipRect = wellRect.offsetBy(dx: 0, dy: 0.75)
+            let lipPath = DotistContinuousPath.roundedRect(in: lipRect, cornerRadius: r)
+            let lipAlpha: CGFloat = isDark ? (focused ? 0.12 : 0.09) : (focused ? 0.92 : 0.86)
+            ctx.addPath(lipPath)
+            ctx.setStrokeColor(NSColor.white.withAlphaComponent(lipAlpha).cgColor)
+            ctx.setLineWidth(0.85)
+            ctx.strokePath()
+        }
+
+        // 2. Sunken well interior fill
+        let fillNSColor: NSColor
+        if solid {
+            fillNSColor = isDark
+                ? NSColor(srgbRed: 0.075, green: 0.078, blue: 0.09, alpha: 1.0)
+                : NSColor(srgbRed: 0.915, green: 0.918, blue: 0.93, alpha: 1.0)
+        } else if isDark {
+            let base = NSColor.black
+            let tinted = groupColor == .none ? base : DotistTheme.mix(base, with: DotistTheme.swatch(groupColor, scheme: .dark), by: 0.10)
+            fillNSColor = tinted.withAlphaComponent(focused ? 0.25 : 0.31)
+        } else {
+            let base = NSColor(srgbRed: 0.07, green: 0.08, blue: 0.105, alpha: 1.0)
+            let tinted = groupColor == .none ? base : DotistTheme.mix(base, with: DotistTheme.swatch(groupColor, scheme: .light), by: 0.18)
+            fillNSColor = tinted.withAlphaComponent(focused ? 0.036 : 0.058)
+        }
+        ctx.addPath(wellPath)
+        ctx.setFillColor(DotistDesign.resolve(fillNSColor, in: appearance))
+        ctx.fillPath()
+
+        // 3. Top recessed inner shadow inside continuous-corner clip (`minY -> minY + 4.5pt`)
+        if !solid {
+            ctx.saveGState()
+            ctx.addPath(wellPath)
+            ctx.clip()
+            let topShadowAlpha: CGFloat = isDark
+                ? (focused ? 0.36 : 0.48)
+                : (focused ? 0.06 : 0.095)
+            let midShadowAlpha: CGFloat = topShadowAlpha * 0.36
+            let colors = [
+                NSColor.black.withAlphaComponent(topShadowAlpha).cgColor,
+                NSColor.black.withAlphaComponent(midShadowAlpha).cgColor,
+                NSColor.black.withAlphaComponent(0.0).cgColor,
+            ] as CFArray
+            if let gradient = CGGradient(
+                colorsSpace: CGColorSpaceCreateDeviceRGB(),
+                colors: colors,
+                locations: [0.0, 0.42, 1.0]
+            ) {
+                ctx.drawLinearGradient(
+                    gradient,
+                    start: CGPoint(x: wellRect.midX, y: wellRect.minY),
+                    end: CGPoint(x: wellRect.midX, y: wellRect.minY + min(5.0, wellRect.height * 0.35)),
+                    options: []
+                )
+            }
+            ctx.restoreGState()
+        }
+
+        // 4. Recessed cut rim (darker at top cut, subtle around sides)
+        ctx.saveGState()
+        let strokeClipPath = wellPath.copy(strokingWithWidth: 0.85, lineCap: .round, lineJoin: .round, miterLimit: 4)
+        ctx.addPath(strokeClipPath)
+        ctx.clip()
+        let topBorder: NSColor
+        let botBorder: NSColor
+        if solid {
+            let c = DotistDesign.rule
+            topBorder = c
+            botBorder = c
+        } else if isDark {
+            topBorder = NSColor.black.withAlphaComponent(0.62)
+            botBorder = NSColor.white.withAlphaComponent(0.07)
+        } else {
+            topBorder = NSColor.black.withAlphaComponent(focused ? 0.11 : 0.145)
+            botBorder = NSColor.black.withAlphaComponent(focused ? 0.055 : 0.075)
+        }
+        let rimColors = [
+            DotistDesign.resolve(topBorder, in: appearance),
+            DotistDesign.resolve(botBorder, in: appearance),
+        ] as CFArray
+        if let rimGrad = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: rimColors, locations: [0.0, 1.0]) {
+            ctx.drawLinearGradient(
+                rimGrad,
+                start: CGPoint(x: wellRect.midX, y: wellRect.minY),
+                end: CGPoint(x: wellRect.midX, y: wellRect.maxY),
+                options: []
+            )
+        }
+        ctx.restoreGState()
     }
 }

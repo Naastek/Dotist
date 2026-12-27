@@ -6,19 +6,21 @@ import DotistCore
 /// is an ID, never a display name (names can be empty, duplicated or renamed).
 @MainActor
 struct BubbleContent {
+    static let titleFontSize: CGFloat = 13.5
+    static let metaFontSize: CGFloat = 11.5
+    static let inlineMetaGap: CGFloat = 14
+
     let task: DotistTask?
     let title: String
     let group: String?
     let due: String?
+    let scaleTimeOrDate: String?
     let dueIsOverdue: Bool
     let overdueCount: Int
     let repeatSummary: String?
     let remaining: Int
     let isFocusedTask: Bool
     let isReminder: Bool
-    private let focusPrefixLabel: String?
-    private let overduePrefixLabel: String
-    private let overdueCountLabel: String?
     var subtitle: String { [group, due].compactMap { $0 }.joined(separator: " · ") }
 
     init(model: AppModel, groupID: String? = nil, fallbackTitle: String? = nil, state: TaskPanelState? = nil,
@@ -48,22 +50,19 @@ struct BubbleContent {
         task = next
         remaining = open.count
         isFocusedTask = focused
-        focusPrefixLabel = focused ? model.text("聚焦中") : nil
         let overdueTotal = open.filter { !$0.completed && ($0.dueDate.map { $0 < todayISO } ?? false) }.count
         overdueCount = overdueTotal
         let nextIsOverdue = next.map { !$0.completed && ($0.dueDate.map { $0 < todayISO } ?? false) } ?? false
         dueIsOverdue = nextIsOverdue
         repeatSummary = next?.parsedRepeat.map { model.repeatSummary(for: $0) }
-        overduePrefixLabel = model.text("已逾期")
-        overdueCountLabel = (!nextIsOverdue && overdueTotal > 0)
-            ? model.text("有 {n} 件已逾期任务").replacingOccurrences(of: "{n}", with: "\(overdueTotal)")
-            : nil
         // A selected empty group must not borrow the global next task's title,
         // nor duplicate the group name already shown in the collapsed filter label.
         let emptyTitle = groupID != nil ? model.text("没有待办") : (Self.clean(fallbackTitle) ?? model.bubbleTitle)
         title = filteredEmpty ? model.text("没有符合筛选的任务") : Self.clean(next?.title) ?? (next == nil ? emptyTitle : model.text("未命名任务"))
         group = next.flatMap { model.group(for: $0) }.flatMap { Self.clean($0.name) }
-        due = next?.dueDate.flatMap(Self.clean).flatMap { Self.clean(model.dueLabel($0)) }
+        let rawDue = next?.dueDate.flatMap(Self.clean)
+        due = rawDue.flatMap { Self.clean(model.dueLabel($0)) }
+        scaleTimeOrDate = rawDue.flatMap(Self.compactDateScale) ?? due
         isReminder = false
     }
 
@@ -82,27 +81,29 @@ struct BubbleContent {
         task = remindedTask
         remaining = open.count
         isFocusedTask = false
-        focusPrefixLabel = nil
         overdueCount = open.filter { !$0.completed && ($0.dueDate.map { $0 < todayISO } ?? false) }.count
         dueIsOverdue = false
         repeatSummary = remindedTask.parsedRepeat.map { model.repeatSummary(for: $0) }
-        overduePrefixLabel = model.text("已逾期")
-        overdueCountLabel = nil
         title = Self.clean(remindedTask.title) ?? model.text("未命名任务")
         group = model.group(for: remindedTask).flatMap { Self.clean($0.name) }
-        let baseLabel: String
+        let rawDue = remindedTask.dueDate.flatMap(Self.clean)
+        let timeOrDate: String?
         if let parsed = remindedTask.parsedReminder {
-            baseLabel = model.text("{time} 提醒").replacingOccurrences(of: "{time}", with: parsed.timeString)
+            timeOrDate = parsed.timeString
         } else {
-            baseLabel = model.text("到点提醒")
+            timeOrDate = rawDue.flatMap(Self.compactDateScale)
         }
         let extra = max(0, extraPendingCount)
         if extra > 0 {
-            let more = model.text("还有 {n} 条提醒").replacingOccurrences(of: "{n}", with: "\(extra)")
-            due = "\(baseLabel) · \(more)"
+            if let timeOrDate {
+                scaleTimeOrDate = "\(timeOrDate) +\(extra)"
+            } else {
+                scaleTimeOrDate = "+\(extra)"
+            }
         } else {
-            due = baseLabel
+            scaleTimeOrDate = timeOrDate
         }
+        due = scaleTimeOrDate
         isReminder = true
     }
 
@@ -111,26 +112,42 @@ struct BubbleContent {
         return text.isEmpty ? nil : text
     }
 
-    func textWidth(language: String) -> CGFloat {
-        let titleWidth = (title as NSString).size(withAttributes: [.font: DotistDesign.nativeFont(13, weight: .medium, language: language)]).width
-        let groupWidth = ((group ?? "") as NSString).size(withAttributes: [.font: DotistDesign.nativeFont(12, weight: .semibold, serif: false, language: language)]).width
-        var detailParts: [String] = []
-        if !isReminder, let focusPrefixLabel {
-            detailParts.append(focusPrefixLabel)
+    /// Formats `YYYY-MM-DD` into compact instrument scale `MM.dd` (e.g. `12.20`) so dates never truncate in the monoline strip.
+    static func compactDateScale(_ isoDate: String) -> String? {
+        let parts = isoDate.split(separator: "-")
+        guard parts.count == 3,
+              parts[1].count == 2,
+              parts[2].count == 2,
+              parts[1].allSatisfy(\.isNumber),
+              parts[2].allSatisfy(\.isNumber) else {
+            return nil
         }
-        if let due {
-            detailParts.append(dueIsOverdue ? "\(overduePrefixLabel) · \(due)" : due)
+        return "\(parts[1]).\(parts[2])"
+    }
+
+    func inlineMetadata(excluding filter: [String] = []) -> String? {
+        let visibleGroup = group.flatMap { (!isReminder && filter.contains($0)) ? nil : $0 }
+        let parts = [visibleGroup, scaleTimeOrDate].compactMap { $0 }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    static func metaFont(language: String) -> NSFont {
+        let base = DotistDesign.nativeFont(metaFontSize, weight: .regular, language: language)
+        let features: [[NSFontDescriptor.FeatureKey: Int]] = [[
+            .typeIdentifier: kNumberSpacingType,
+            .selectorIdentifier: kMonospacedNumbersSelector,
+        ]]
+        let descriptor = base.fontDescriptor.addingAttributes([.featureSettings: features])
+        return NSFont(descriptor: descriptor, size: metaFontSize) ?? base
+    }
+
+    func textWidth(language: String, excluding filter: [String] = []) -> CGFloat {
+        let titleFont = DotistDesign.nativeFont(Self.titleFontSize, weight: .medium, language: language)
+        let titleWidth = (title as NSString).size(withAttributes: [.font: titleFont]).width
+        guard let meta = inlineMetadata(excluding: filter) else {
+            return titleWidth
         }
-        if !isReminder, let repeatSummary {
-            detailParts.append(repeatSummary)
-        }
-        if !isReminder, let overdueCountLabel {
-            detailParts.append(overdueCountLabel)
-        }
-        let joinedDetail = detailParts.joined(separator: " · ")
-        let detail = (group != nil && !joinedDetail.isEmpty ? " · " : "") + joinedDetail
-        let detailWidth = (detail as NSString).size(withAttributes: [.font: DotistDesign.nativeFont(12, language: language)]).width
-        return max(titleWidth, groupWidth + detailWidth)
+        let metaWidth = (meta as NSString).size(withAttributes: [.font: Self.metaFont(language: language)]).width
+        return titleWidth + Self.inlineMetaGap + metaWidth
     }
 }
-

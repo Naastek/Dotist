@@ -114,7 +114,10 @@ extension AppModel {
             updateSettings(patch)
         }
         Task { @MainActor [weak self] in
-            _ = await self?.notifications.requestAuthorizationIfNeeded()
+            let status = await self?.notifications.requestAuthorizationIfNeeded()
+            if status == .authorized {
+                self?.reconcileNotifications()
+            }
         }
     }
 
@@ -130,6 +133,25 @@ extension AppModel {
     func delete(_ task: DotistTask) {
         change(completed: { [weak self] in self?.undo = UndoEntry(id: task.id, title: task.title, group: false) }) {
             try $0.deleteTask(task.id)
+        }
+    }
+
+    func deleteMany(_ targets: [DotistTask]) {
+        guard !targets.isEmpty else { return }
+        if targets.count == 1, let single = targets.first {
+            delete(single)
+            return
+        }
+        let primary = targets[0]
+        let ids = targets.map(\.id)
+        change(completed: { [weak self] in
+            self?.undo = UndoEntry(id: primary.id, title: primary.title, group: false)
+        }) { store in
+            for id in ids {
+                if (try? store.task(id: id))?.deletedAt == nil {
+                    try store.deleteTask(id)
+                }
+            }
         }
     }
 

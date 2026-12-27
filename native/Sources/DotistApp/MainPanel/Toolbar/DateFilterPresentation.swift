@@ -49,7 +49,26 @@ enum DateFilterEdgeMask {
 /// an opening without hover) starts the two-second idle lifetime.
 @MainActor
 final class DateFilterPresentation: ObservableObject {
+    enum Mode: String, Equatable {
+        case auto
+        case manual
+        case always
+    }
+
     @Published private(set) var isOpen = false
+    var mode: Mode = .auto {
+        didSet {
+            guard mode != oldValue else { return }
+            generation = UUID()
+            if mode == .always {
+                isOpen = true
+            } else if oldValue == .always {
+                isOpen = false
+            } else if mode == .auto && isOpen {
+                restartTimeout()
+            }
+        }
+    }
     private var generation = UUID()
     private(set) var isHovered = false
     private(set) var controlsActive = false
@@ -60,6 +79,10 @@ final class DateFilterPresentation: ObservableObject {
     }) { self.schedule = schedule }
 
     func toggle() {
+        if mode == .always {
+            isOpen = true
+            return
+        }
         if isOpen { dismiss() }
         else { isOpen = true; restartTimeout() }
     }
@@ -74,24 +97,26 @@ final class DateFilterPresentation: ObservableObject {
         if isOpen { restartTimeout() }
     }
     func contentClicked() {
+        guard mode == .auto else { return }
         let request = generation
         DispatchQueue.main.async { [weak self] in
-            guard let self, self.generation == request else { return }
+            guard let self, self.generation == request, self.mode == .auto else { return }
             self.dismiss()
         }
     }
     private func restartTimeout() {
         generation = UUID()
-        guard isOpen, !isHovered, !controlsActive else { return }
+        guard mode == .auto, isOpen, !isHovered, !controlsActive else { return }
         let request = generation
         schedule(2) { [weak self] in
-            guard let self, self.generation == request, !self.isHovered, !self.controlsActive else { return }
+            guard let self, self.generation == request, self.mode == .auto, !self.isHovered, !self.controlsActive else { return }
             self.dismiss()
         }
     }
     /// Selection intentionally leaves the active hover/idle deadline unchanged.
     func selected() {}
     func dismiss() {
+        guard mode != .always else { return }
         generation = UUID()
         isOpen = false
         isHovered = false

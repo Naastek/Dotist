@@ -382,28 +382,41 @@ final class NotificationCoordinator: ObservableObject {
         nextReminderTimer = timer
     }
 
-    func triggerTestReminder(task: DotistTask?, sound: Bool, localize: (String) -> String) {
+    func triggerTestReminder(task: DotistTask?, sound: Bool, localize: @escaping (String) -> String) {
         let title = task?.title.isEmpty == false ? task!.title : localize("测试提醒")
         let body = localize("Dotist 通知工作正常。")
         let fireDate = Date().addingTimeInterval(1)
         let components = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute, .second], from: fireDate)
+        var info = task.map { ["task_id": $0.id] } ?? [:]
+        info["dotist_test"] = "1"
         let payload = ScheduledNotificationPayload(
             id: "dotist-test-\(UUID().uuidString)",
             title: title,
             subtitle: nil,
             body: body,
             fireDateComponents: components,
+            fireAfterSeconds: 1.0,
             sound: sound,
             categoryIdentifier: task != nil ? NotificationPlan.taskCategoryID : NotificationPlan.digestCategoryID,
-            userInfo: task.map { ["task_id": $0.id] } ?? [:]
+            userInfo: info
         )
+        let completeTitle = localize("完成")
+        let snooze15Title = localize("推迟 15 分钟")
+        let snooze60Title = localize("推迟 1 小时")
 
         testReminderTask?.cancel()
         testReminderTask = Task { @MainActor [weak self] in
             guard let self else { return }
-            let status = await self.scheduler.authorizationStatus()
-            self.authStatus = status
+            let status = await self.requestAuthorizationIfNeeded()
             if status == .authorized {
+                if self.lastRegisteredCategoryTitles == nil {
+                    self.scheduler.registerCategories(
+                        completeTitle: completeTitle,
+                        snooze15Title: snooze15Title,
+                        snooze60Title: snooze60Title
+                    )
+                    self.lastRegisteredCategoryTitles = (completeTitle, snooze15Title, snooze60Title)
+                }
                 await self.scheduler.add(payload)
             }
         }

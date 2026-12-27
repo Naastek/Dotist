@@ -157,7 +157,7 @@ final class FocusAndGuardTests: XCTestCase {
         XCTAssertNotNil(panel.presentedEntries.first { $0.row?.task.id == workChild.id }, "Visible subtasks of a focused parent must stay visible")
     }
 
-    func testBubbleShowsFocusCompleteButtonAndCompletesFocusedTask() async throws {
+    func testBubbleHighlightsConcentricDialForFocusedTaskAndClearsOnCompletion() async throws {
         _ = NSApplication.shared
         let store = try makeStore("dotist-focus-bubble")
         let first = try store.addTask(title: "First task", category: DotistGroup.inboxID)
@@ -196,10 +196,10 @@ final class FocusAndGuardTests: XCTestCase {
         host.bubbleView.updateLayout()
 
         XCTAssertTrue(host.bubbleView.details.isFocusedTask)
-        XCTAssertFalse(host.bubbleView.focusCompleteBtn.isHidden)
-        XCTAssertTrue(host.bubbleView.reminderCompleteBtn.isHidden)
+        XCTAssertTrue(host.bubbleView.dialWellView.emphasizedFocus)
+        XCTAssertEqual(host.bubbleView.dialWellView.alphaValue, 1, accuracy: 0.01)
 
-        host.bubbleView.focusCompleteBtn.onAction?()
+        host.bubbleView.onCompleteFocusedTask?(focused)
         try await waitUntil(timeout: 3) { model.focusedTaskID == nil }
         let completedTask = try XCTUnwrap(model.tasks.first { $0.id == focused.id })
         XCTAssertTrue(completedTask.completed)

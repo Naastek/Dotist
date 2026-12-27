@@ -159,7 +159,10 @@ extension SettingsWindowView {
         if authStatus == .notDetermined {
             authButton = makePushButton(model.text("开启系统通知")) { [weak self] in
                 Task { @MainActor [weak self] in
-                    _ = await self?.model.notifications.requestAuthorizationIfNeeded()
+                    let status = await self?.model.notifications.requestAuthorizationIfNeeded()
+                    if status == .authorized {
+                        self?.model.reconcileNotifications()
+                    }
                 }
             }
         } else {
@@ -176,7 +179,10 @@ extension SettingsWindowView {
             self?.update { $0.notificationsEnabled = on }
             if on {
                 Task { @MainActor [weak self] in
-                    _ = await self?.model.notifications.requestAuthorizationIfNeeded()
+                    let status = await self?.model.notifications.requestAuthorizationIfNeeded()
+                    if status == .authorized {
+                        self?.model.reconcileNotifications()
+                    }
                 }
             }
         }
@@ -227,39 +233,54 @@ extension SettingsWindowView {
             options: model.settings.filters.map { ($0, model.text(filterLabel($0))) }
         ) { [weak self] value in self?.update { $0.defaultFilter = value } }
 
+        let modeMenu = makePopupMenu(
+            label: "筛选条显示方式",
+            value: model.settings.filterStripMode,
+            options: [
+                ("auto", model.text("点击展开（自动收起）")),
+                ("manual", model.text("点击展开（手动收起）")),
+                ("always", model.text("常驻显示")),
+            ]
+        ) { [weak self] value in self?.update { $0.filterStripMode = value } }
+
         let filterOrderRow = SettingsFilterOrderListView(
             filters: model.settings.filters,
             labelForID: { [weak self] id in self?.model.text(self?.filterLabel(id) ?? id) ?? id },
-            clearLabel: model.text("清除"),
+            subtitleForID: { [weak self] id in self?.model.text(self?.filterDescriptionKey(id) ?? "") ?? "" },
             language: model.language,
-            onRemove: { [weak self] id in self?.setFilter(id, enabled: false) },
-            onMove: { [weak self] from, to in
-                guard let self else { return }
-                var values = self.model.settings.filters
-                guard values.indices.contains(from), values.indices.contains(to), from != to else { return }
-                let item = values.remove(at: from)
-                values.insert(item, at: to)
-                self.update { $0.filters = values }
+            onToggle: { [weak self] id, enabled in self?.setFilter(id, enabled: enabled) },
+            onReorder: { [weak self] reordered in
+                self?.update { $0.filters = reordered }
             }
         )
         filterOrderRow.setAccessibilityIdentifier("settings-filter-order")
 
-        let allIDs = ["today", "all", "tomorrow", "week", "nextweek", "next7", "overdue", "undated"]
-        let disabledIDs = allIDs.filter { !model.settings.filters.contains($0) }
-        var filterRows: [NSView] = [filterOrderRow]
-        for id in disabledIDs {
-            let addRow = SettingsAddFilterRowView(title: "+ " + model.text(filterLabel(id))) { [weak self] in
-                self?.setFilter(id, enabled: true)
-            }
-            filterRows.append(addRow)
-        }
-
-        let filterGroup = makeGroup("筛选器", rows: filterRows, width: width)
+        let filterGroup = makeGroup(
+            "筛选器",
+            footer: "拖动已开启的筛选项可调整顶部筛选条顺序；至少保留一项开启。",
+            rows: [filterOrderRow],
+            width: width
+        )
         anchorViews[rowID("筛选器")] = filterGroup
 
+        let resetBtn = makePushButton(model.text("恢复默认")) { [weak self] in
+            self?.update {
+                $0.filters = SettingsFilterOrderListView.allFilterIDs
+                $0.defaultFilter = "all"
+                $0.filterStripMode = "auto"
+            }
+        }
+        resetBtn.setAccessibilityIdentifier("settings-filter-reset")
+        let resetRow = makeRow("恢复默认", controls: [resetBtn], last: true)
+        _ = resetRow.layoutToWidth(width)
+
         return [
-            makeGroup("启动时打开", rows: [makeRow("启动时打开", controls: [defaultMenu], last: true)], width: width),
+            makeGroup("启动时打开", rows: [
+                makeRow("启动时打开", controls: [defaultMenu]),
+                makeRow("筛选条显示方式", controls: [modeMenu], last: true),
+            ], width: width),
             filterGroup,
+            resetRow,
         ]
     }
 
@@ -382,25 +403,29 @@ extension SettingsWindowView {
     }
 
     private func buildShortcutsSections(width: CGFloat) -> [NSView] {
-        let fixedGroup = makeGroup("面板内固定按键", footer: "这些按键在面板内固定生效，不可修改", rows: [
-            makeInfoRow("移动焦点", "↑↓"),
-            makeInfoRow("调整顺序", "⌥↑↓"),
-            makeInfoRow("缩进", "Tab"),
-            makeInfoRow("新建同级任务", "Return"),
-            makeInfoRow("换行", "⇧Return"),
-            makeInfoRow("取消", "Esc"),
-            makeInfoRow("完成 / 取消完成", model.text("空格"), last: true),
-        ], width: width)
-
         let appGroup = makeGroup("应用快捷键", footer: "全局在任意应用生效；仅 Dotist 只在本应用位于前台时生效。", rows: [
             makeShortcutRow("显示 / 收起窗口", action: .toggle),
             makeShortcutRow("快速添加", action: .quickAdd),
             makeShortcutRow("打开搜索", action: .search),
-            makeShortcutRow("打开任务视图", action: .views),
-            makeShortcutRow("打开设置", action: .settings, last: true),
+            makeShortcutRow("打开任务视图", action: .views, last: true),
         ], width: width)
 
-        return [fixedGroup, appGroup]
+        let fixedGroup = makeGroup("面板内固定按键", footer: "这些按键在面板内固定生效，不可修改", rows: [
+            makeKeycapRow("新建任务", chords: [["⌘", "N"]]),
+            makeKeycapRow("新建同级任务", chords: [["Return"]]),
+            makeKeycapRow("换行", chords: [["⇧", "Return"]]),
+            makeKeycapRow("完成 / 取消完成", chords: [[model.text("空格")], ["⌘", "Return"]]),
+            makeKeycapRow("设为当前聚焦", chords: [["F"]]),
+            makeKeycapRow("删除选中任务", chords: [["⌫"], ["⌘", "⌫"]]),
+            makeKeycapRow("缩进", chords: [["Tab"], ["⇧", "Tab"]]),
+            makeKeycapRow("移动焦点", chords: [["↑↓"]]),
+            makeKeycapRow("调整顺序", chords: [["⌥", "↑↓"]]),
+            makeKeycapRow("撤销", chords: [["⌘", "Z"], ["⇧", "⌘", "Z"]]),
+            makeKeycapRow("打开设置", chords: [["⌘", ","]]),
+            makeKeycapRow("取消", chords: [["Esc"]], last: true),
+        ], width: width)
+
+        return [appGroup, fixedGroup]
     }
 
     private func buildMCPSections(width: CGFloat) -> [NSView] {
@@ -526,8 +551,30 @@ extension SettingsWindowView {
         TaskFilterScope.labelKey(id)
     }
 
+    private func filterDescriptionKey(_ id: String) -> String {
+        switch id {
+        case "today": return "含已逾期与今日到期任务"
+        case "all": return "所有未完成任务"
+        case "tomorrow": return "次日到期任务"
+        case "week": return "按系统每周起始日计算"
+        case "nextweek": return "下一自然周到期任务"
+        case "next7": return "今天起连续 7 天到期任务"
+        case "overdue": return "所有早于今天的未完成任务"
+        case "undated": return "未设置到期日的未完成任务"
+        default: return ""
+        }
+    }
+
     private func setFilter(_ id: String, enabled: Bool) {
-        let values = enabled ? model.settings.filters + [id] : model.settings.filters.filter { $0 != id }
+        let current = model.settings.filters
+        let values: [String]
+        if enabled {
+            if current.contains(id) { return }
+            values = current + [id]
+        } else {
+            guard current.count > 1 else { return }
+            values = current.filter { $0 != id }
+        }
         update {
             $0.filters = values
             if !values.contains(model.settings.defaultFilter) { $0.defaultFilter = values.first }

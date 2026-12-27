@@ -102,11 +102,12 @@ final class GroupManagerView: FlippedView, NSTextFieldDelegate {
         addSubview(scrollView)
 
         addInputContainer.wantsLayer = true
-        addInputGlass.cornerRadius = 12
+        addInputGlass.cornerRadius = 8
         addInputGlass.interactive = true
         addInputGlass.showsSpecularRim = false
         addInputGlass.clearStyle = false
         addInputGlass.nestedInGlass = true
+        addInputGlass.recessedWell = true
         addInputGlass.embeddedContentView = addInputHost
         addInputContainer.addSubview(addInputGlass)
 
@@ -432,7 +433,7 @@ final class GroupManagerView: FlippedView, NSTextFieldDelegate {
         addInputHost.frame = addInputContainer.bounds
         DotistMotion.disableActions {
             addInputBorderLayer.frame = addInputContainer.bounds
-            addInputBorderLayer.path = DotistContinuousPath.roundedRect(in: addInputContainer.bounds.insetBy(dx: 0.5, dy: 0.5), cornerRadius: 11.5)
+            addInputBorderLayer.path = DotistContinuousPath.roundedRect(in: addInputContainer.bounds.insetBy(dx: 0.5, dy: 0.5), cornerRadius: 7.5)
         }
         let fieldAlign = CGRect(x: 12, y: 0, width: max(0, contentW - 24), height: 36)
         addInputField.frame = addInputField.frame(forAlignmentRect: fieldAlign)

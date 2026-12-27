@@ -193,6 +193,12 @@ final class DotistDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, N
             name: NSApplication.didChangeScreenParametersNotification,
             object: nil
         )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(applicationDidBecomeActiveRefreshNotifications),
+            name: NSApplication.didBecomeActiveNotification,
+            object: nil
+        )
         if !CommandLine.arguments.contains("--background") {
             panel.makeKeyAndOrderFront(nil)
             NSApp.activate(ignoringOtherApps: true)
@@ -338,6 +344,29 @@ final class DotistDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, N
         NSApp.activate(ignoringOtherApps: true)
     }
 
+    func focusNewTaskComposer() {
+        if let activeGroupPanel = groupPanels.first(where: { $0.window === NSApp.keyWindow && !$0.compact }) {
+            activeGroupPanel.mainContent?.focusComposerForNewTask()
+            return
+        }
+        showMain()
+        DispatchQueue.main.async { [weak self] in
+            self?.mainContent?.focusComposerForNewTask()
+        }
+    }
+
+    @objc private func applicationDidBecomeActiveRefreshNotifications() {
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let previous = self.model.notifications.authStatus
+            self.model.notifications.refreshAuthorizationStatus()
+            try? await Task.sleep(for: .milliseconds(60))
+            if self.model.notifications.authStatus == .authorized && previous != .authorized {
+                self.model.reconcileNotifications()
+            }
+        }
+    }
+
     func toggleBubble() { motion.toggleBubble() }
 
     func showBubbleMenu(_ event: NSEvent, in view: NSView) {
@@ -348,6 +377,11 @@ final class DotistDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, N
             item.representedObject = action
             item.state = checked ? .on : .off
             menu.addItem(item)
+        }
+        if model.focusedTask != nil {
+            add("完成聚焦任务", "completeFocus")
+            add("取消当前聚焦", "clearFocus")
+            menu.addItem(.separator())
         }
         add("显示窗口", "show")
         add("快速添加", "quick")
@@ -363,6 +397,14 @@ final class DotistDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, N
 
     @objc private func bubbleMenuAction(_ sender: NSMenuItem) {
         guard let action = sender.representedObject as? String else { return }
+        if action == "completeFocus" {
+            if let focused = model.focusedTask { model.complete(focused) }
+            return
+        }
+        if action == "clearFocus" {
+            model.setFocusedTask(nil)
+            return
+        }
         if action == "top" {
             var patch = DotistSettingsPatch(); patch.alwaysOnTop = !model.settings.alwaysOnTop; model.updateSettings(patch)
             return

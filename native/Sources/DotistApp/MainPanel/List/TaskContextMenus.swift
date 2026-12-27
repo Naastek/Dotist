@@ -160,6 +160,37 @@ extension MainPanelView {
             clearInputs()
             changeIndent(ids: ids, reverse: mods.contains(.shift))
             return true
+        case 51, 117: // Delete / Backspace or Forward Delete
+            let cleanDeleteMods = mods.intersection([.command, .option, .control, .shift])
+            guard cleanDeleteMods.isEmpty || cleanDeleteMods == .command else { return false }
+            let selectedIDs: [String]
+            if selection.value.ids.contains(task.id) && !selection.value.ids.isEmpty {
+                selectedIDs = order.filter { selection.value.ids.contains($0) }
+            } else {
+                selectedIDs = [task.id]
+            }
+            let selectedSet = Set(selectedIDs)
+            let targets = selectedIDs.compactMap { id in model.tasks.first { $0.id == id } }
+            guard !targets.isEmpty else { return false }
+            let nextFocusID: String? = {
+                if let lastIdx = selectedIDs.last.flatMap({ order.firstIndex(of: $0) }) {
+                    for candidate in order[(lastIdx + 1)...] where !selectedSet.contains(candidate) {
+                        return candidate
+                    }
+                }
+                if let firstIdx = selectedIDs.first.flatMap({ order.firstIndex(of: $0) }), firstIdx > 0 {
+                    for candidate in order[..<firstIdx].reversed() where !selectedSet.contains(candidate) {
+                        return candidate
+                    }
+                }
+                return nil
+            }()
+            selection.update { $0.clear() }
+            if let nextFocusID {
+                selection.keepFocus(on: nextFocusID, assertKeyboardFocus: true, scroll: false)
+            }
+            model.deleteMany(targets)
+            return true
         default:
             let cleanMods = mods.intersection([.command, .option, .control, .shift])
             if cleanMods.isEmpty, event.charactersIgnoringModifiers?.lowercased() == "f" {

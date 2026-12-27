@@ -890,4 +890,120 @@ final class AstraAuditRegressionTests: XCTestCase {
         XCTAssertGreaterThan(MainPanelView.bodyToolbarHoverDelay, MainPanelView.headerToolbarHoverDelay)
         XCTAssertLessThanOrEqual(MainPanelView.bodyToolbarHoverDelay, 0.20)
     }
+
+    func testRecessedComposerWellMCPClientsFilterModesNotificationTestAndKeyboardDelete() async throws {
+        let (model, store, dir) = try makeModel()
+        let first = try store.addTask(title: "Delete me via Backspace", category: "work")
+        let second = try store.addTask(title: "Remain after delete", category: "work")
+        model.refresh()
+        try await Task.sleep(for: .milliseconds(80))
+
+        let (panel, window) = try makePanel(model)
+        defer { window.close() }
+        panel.layoutSubtreeIfNeeded()
+
+        // 1. Composer uses Option A physical recessed well + concentric 10pt corner radius + zero group chevron
+        XCTAssertTrue(panel.composerFocusGlass.recessedWell)
+        XCTAssertTrue(panel.composerFocusGlass.debugUsesRecessedWell)
+        XCTAssertEqual(panel.composerFocusGlass.cornerRadius, 10, accuracy: 0.01)
+        XCTAssertEqual(panel.composerFocusGlass.frame.minX, 10, accuracy: 0.01)
+        XCTAssertEqual(panel.bounds.maxY - panel.composerAreaView.frame.minY - panel.composerFocusGlass.frame.maxY, 10, accuracy: 0.01)
+        XCTAssertEqual(panel.composerGroupButton.subviews.count, 1, "Composer group button must not render a chevron")
+
+        // 2. Filter strip mode (`auto` -> `always` -> `manual`) controls DateFilterPresentation live
+        XCTAssertFalse(panel.filterPresentation.isOpen)
+        var modePatch = DotistSettingsPatch()
+        modePatch.filterStripMode = "always"
+        let savedAlways = await withCheckedContinuation { cont in
+            model.updateSettings(modePatch) { cont.resume(returning: $0) }
+        }
+        XCTAssertTrue(savedAlways)
+        panel.reloadAll()
+        XCTAssertEqual(panel.filterPresentation.mode, .always)
+        XCTAssertTrue(panel.filterPresentation.isOpen)
+        XCTAssertFalse(panel.handleEscapeKey(), "Always-visible filter strip must not dismiss on Escape")
+
+        modePatch.filterStripMode = "manual"
+        let savedManual = await withCheckedContinuation { cont in
+            model.updateSettings(modePatch) { cont.resume(returning: $0) }
+        }
+        XCTAssertTrue(savedManual)
+        panel.reloadAll()
+        XCTAssertEqual(panel.filterPresentation.mode, .manual)
+        XCTAssertFalse(panel.filterPresentation.isOpen)
+        panel.filterPresentation.toggle()
+        XCTAssertTrue(panel.filterPresentation.isOpen)
+        panel.filterPresentation.contentClicked()
+        try await Task.sleep(for: .milliseconds(40))
+        XCTAssertTrue(panel.filterPresentation.isOpen, "Manual filter strip stays open on content click until toggled or Esc")
+        XCTAssertTrue(panel.handleEscapeKey())
+        XCTAssertFalse(panel.filterPresentation.isOpen)
+
+        // 3. `focusComposerForNewTask` (`⌘N`) focuses bottom composerField, and `⌫` (`keyCode == 51`) deletes selected row with Undo
+        panel.focusComposerForNewTask()
+        await flushMainQueue()
+        XCTAssertTrue(panel.composerFocused)
+        window.makeFirstResponder(nil)
+        await flushMainQueue()
+
+        panel.reloadListEntries()
+        let firstRow = try XCTUnwrap(panel.rowFrames.first { $0.task.id == first.id })
+        let backspaceEvent = try XCTUnwrap(NSEvent.keyEvent(
+            with: .keyDown,
+            location: .zero,
+            modifierFlags: [],
+            timestamp: 0,
+            windowNumber: window.windowNumber,
+            context: nil,
+            characters: "\u{7F}",
+            charactersIgnoringModifiers: "\u{7F}",
+            isARepeat: false,
+            keyCode: 51
+        ))
+        XCTAssertTrue(panel.handleRowKeyDown(backspaceEvent, row: firstRow))
+        try await waitUntil(timeout: 2) { model.tasks.first(where: { $0.id == first.id }) == nil }
+        XCTAssertNotNil(model.tasks.first(where: { $0.id == second.id }))
+        model.restore()
+        try await waitUntil(timeout: 2) { model.tasks.first(where: { $0.id == first.id }) != nil }
+
+        // 4. MCP settings offers PopAgent, Antigravity, Codex (no Claude Code) and merges mcp_config.json safely
+        let tempAntigravityConfig = dir.appendingPathComponent("antigravity_mcp_config.json")
+        try Data(#"{"mcpServers":{"existing":{"command":"/usr/bin/true","args":[]}}}"#.utf8).write(to: tempAntigravityConfig)
+        let mcpView = MCPSettingsView(
+            model: model,
+            service: model.mcp,
+            selectedClient: "antigravity",
+            antigravityConfigURLOverride: tempAntigravityConfig
+        )
+        _ = mcpView.layoutToWidth(560)
+        func findSeg(in v: NSView) -> NSSegmentedControl? {
+            if let s = v as? NSSegmentedControl { return s }
+            return v.subviews.lazy.compactMap(findSeg).first
+        }
+        let seg = try XCTUnwrap(findSeg(in: mcpView))
+        XCTAssertEqual(seg.segmentCount, 3)
+        let labels = (0..<seg.segmentCount).compactMap { seg.label(forSegment: $0) }
+        XCTAssertEqual(labels, ["PopAgent", "Antigravity", "Codex"])
+        XCTAssertFalse(labels.contains("Claude Code"))
+
+        XCTAssertTrue(mcpView.installIntoAntigravityConfig())
+        XCTAssertTrue(FileManager.default.fileExists(atPath: tempAntigravityConfig.appendingPathExtension("bak").path))
+        let merged = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: tempAntigravityConfig)) as? [String: Any])
+        let servers = try XCTUnwrap(merged["mcpServers"] as? [String: Any])
+        XCTAssertNotNil(servers["existing"], "Existing MCP servers must be preserved")
+        let dotistServer = try XCTUnwrap(servers["dotist"] as? [String: Any])
+        XCTAssertEqual(dotistServer["args"] as? [String], ["--mcp"])
+
+        // 5. Test notification requests auth when notDetermined and uses 1-second relative trigger
+        let fakeScheduler = FakeNotificationScheduler()
+        fakeScheduler.authStatus = .notDetermined
+        fakeScheduler.requestAuthResult = .authorized
+        let coordinator = NotificationCoordinator(scheduler: fakeScheduler)
+        coordinator.triggerTestReminder(task: second, sound: true, localize: { $0 })
+        try await waitUntil(timeout: 2) { !fakeScheduler.addedPayloads.isEmpty }
+        XCTAssertEqual(fakeScheduler.requestedAuthCount, 1)
+        let testPayload = try XCTUnwrap(fakeScheduler.addedPayloads.first)
+        XCTAssertEqual(testPayload.fireAfterSeconds, 1.0)
+        XCTAssertEqual(testPayload.userInfo["dotist_test"], "1")
+    }
 }

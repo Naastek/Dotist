@@ -3,26 +3,39 @@ import Combine
 import DotistCore
 import QuartzCore
 
-/// Pure AppKit MCP settings module with native switch, Core Animation status indicator,
-/// client selector, and copyable configuration snippet.
+/// Pure AppKit MCP settings module supporting PopAgent, Antigravity, and Codex (no Claude Code).
 @MainActor
 final class MCPSettingsView: FlippedView {
+    static let supportedClients = ["popagent", "antigravity", "codex"]
+
     let model: AppModel
     let service: MCPService
     var emphasized: String?
     var onRegisterAnchors: (([String: NSView]) -> Void)?
     var onSelectClient: ((String) -> Void)?
+    var antigravityConfigURLOverride: URL?
 
-    private var client = "codex"
+    private var client: String
     private var copied = false
+    private var copiedCommand = false
+    private var antigravityStatusMessage: String?
+    private var antigravityStatusIsError = false
     private var cancellables: Set<AnyCancellable> = []
     private var lastWidth: CGFloat = 0
 
-    init(model: AppModel, service: MCPService, emphasized: String? = nil, selectedClient: String = "codex", onSelectClient: ((String) -> Void)? = nil) {
+    init(
+        model: AppModel,
+        service: MCPService,
+        emphasized: String? = nil,
+        selectedClient: String = "popagent",
+        antigravityConfigURLOverride: URL? = nil,
+        onSelectClient: ((String) -> Void)? = nil
+    ) {
         self.model = model
         self.service = service
         self.emphasized = emphasized
-        self.client = selectedClient
+        self.client = Self.supportedClients.contains(selectedClient) ? selectedClient : "popagent"
+        self.antigravityConfigURLOverride = antigravityConfigURLOverride
         self.onSelectClient = onSelectClient
         super.init(frame: .zero)
 
@@ -37,21 +50,49 @@ final class MCPSettingsView: FlippedView {
 
     required init?(coder: NSCoder) { nil }
 
-    private var configuration: String {
-        let executable = Bundle.main.executableURL?.path ?? ""
-        let data = Bundle.main.bundleIdentifier == "dev.codex.dotist-native-qa"
+    var executablePath: String {
+        Bundle.main.executableURL?.path ?? "/Applications/Dotist.app/Contents/MacOS/dotist"
+    }
+
+    private var qaDataDir: String? {
+        Bundle.main.bundleIdentifier == "dev.codex.dotist-native-qa"
             ? ProcessInfo.processInfo.environment["DOTIST_DATA_DIR"]
             : nil
-        if client == "json" {
-            var entry: [String: Any] = ["command": executable, "args": ["--mcp"]]
-            if let data { entry["env"] = ["DOTIST_DATA_DIR": data] }
-            let value = ["mcpServers": ["dotist": entry]]
-            return (try? JSONSerialization.data(withJSONObject: value, options: [.prettyPrinted, .sortedKeys]))
-                .map { String(decoding: $0, as: UTF8.self) } ?? ""
+    }
+
+    var resolvedAntigravityConfigURL: URL {
+        if let override = antigravityConfigURLOverride { return override }
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        let cliConfig = home.appendingPathComponent(".gemini/config/mcp_config.json")
+        let desktopConfig = home.appendingPathComponent(".gemini/antigravity/mcp_config.json")
+        if FileManager.default.fileExists(atPath: cliConfig.path) {
+            return cliConfig
         }
-        func quote(_ value: String) -> String { "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'" }
-        let environment = data.map { " \(client == "codex" ? "--env" : "-e") " + quote("DOTIST_DATA_DIR=" + $0) } ?? ""
-        return client + " mcp add dotist" + environment + " -- " + quote(executable) + " --mcp"
+        if FileManager.default.fileExists(atPath: desktopConfig.path) {
+            return desktopConfig
+        }
+        return cliConfig
+    }
+
+    private var jsonServerEntry: [String: Any] {
+        var entry: [String: Any] = ["command": executablePath, "args": ["--mcp"]]
+        if let qaDataDir { entry["env"] = ["DOTIST_DATA_DIR": qaDataDir] }
+        return entry
+    }
+
+    var jsonConfiguration: String {
+        let value = ["mcpServers": ["dotist": jsonServerEntry]]
+        return (try? JSONSerialization.data(withJSONObject: value, options: [.prettyPrinted, .sortedKeys]))
+            .map { String(decoding: $0, as: UTF8.self) } ?? ""
+    }
+
+    var configuration: String {
+        if client == "codex" {
+            func quote(_ value: String) -> String { "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'" }
+            let environment = qaDataDir.map { " --env " + quote("DOTIST_DATA_DIR=" + $0) } ?? ""
+            return "codex mcp add dotist" + environment + " -- " + quote(executablePath) + " --mcp"
+        }
+        return jsonConfiguration
     }
 
     @discardableResult
@@ -98,17 +139,23 @@ final class MCPSettingsView: FlippedView {
             rows: group1Rows
         )
 
-        // Group 2: Client configuration
+        // Group 2: Client configuration (PopAgent | Antigravity | Codex)
         let clientPicker = SettingsSegmentedControl(
-            options: [("codex", "Codex"), ("claude", "Claude Code"), ("json", model.text("其他客户端"))],
+            options: [
+                ("popagent", "PopAgent"),
+                ("antigravity", "Antigravity"),
+                ("codex", "Codex"),
+            ],
             selection: client,
             label: model.text("客户端"),
             language: model.language,
-            width: 280
+            width: 288
         ) { [weak self] selected in
             guard let self else { return }
             self.client = selected
             self.copied = false
+            self.copiedCommand = false
+            self.antigravityStatusMessage = nil
             self.onSelectClient?(selected)
             _ = self.layoutToWidth(self.lastWidth)
         }
@@ -122,36 +169,109 @@ final class MCPSettingsView: FlippedView {
         )
         anchors["mcp.客户端"] = clientRow
 
+        var group2Rows: [NSView] = [clientRow]
+
+        if client == "popagent" {
+            let copyCmdBtn = NSButton(
+                title: model.text(copiedCommand ? "已复制" : "复制路径"),
+                target: self,
+                action: #selector(copyExecutablePath)
+            )
+            copyCmdBtn.bezelStyle = .rounded
+            copyCmdBtn.controlSize = .small
+            copyCmdBtn.setAccessibilityIdentifier("settings-mcp-copy-command")
+            copyCmdBtn.sizeToFit()
+            copyCmdBtn.frame.size.height = 24
+
+            let cmdRow = MCPKeyValueRowView(
+                title: model.text("可执行路径"),
+                monoValue: executablePath + " --mcp",
+                language: model.language,
+                trailingControl: copyCmdBtn
+            )
+            group2Rows.append(cmdRow)
+        } else if client == "antigravity" {
+            let displayPath = resolvedAntigravityConfigURL.path.replacingOccurrences(
+                of: FileManager.default.homeDirectoryForCurrentUser.path,
+                with: "~"
+            )
+            let pathRow = MCPKeyValueRowView(
+                title: model.text("配置文件"),
+                monoValue: displayPath,
+                language: model.language,
+                trailingControl: nil
+            )
+            group2Rows.append(pathRow)
+        }
+
+        let instructionText: String
+        switch client {
+        case "popagent":
+            instructionText = model.text("在 PopAgent 设置的 MCP 服务器中添加本地服务，或复制下方 JSON 配置。")
+        case "antigravity":
+            instructionText = model.text("可将下方配置写入 Antigravity 全局配置（自动合并并保留已有 MCP 服务）。")
+        default:
+            instructionText = model.text("复制命令，在终端执行后重新连接客户端。")
+        }
+
         let snippetRow = MCPConfigSnippetRowView(
-            instruction: model.text(client == "json" ? "将配置加入客户端的 MCP 设置。" : "复制命令，在终端执行后重新连接客户端。"),
+            instruction: instructionText,
             configuration: configuration,
             language: model.language
         )
+        group2Rows.append(snippetRow)
+
+        if let statusMsg = antigravityStatusMessage, client == "antigravity" {
+            group2Rows.append(MCPInlineNoticeRowView(text: statusMsg, isError: antigravityStatusIsError, language: model.language))
+        }
 
         let copyButton = NSButton(title: model.text(copied ? "已复制" : "复制"), target: self, action: #selector(copyConfig))
         copyButton.bezelStyle = .rounded
         copyButton.controlSize = .small
         copyButton.setAccessibilityIdentifier("settings-mcp-copy")
-        copyButton.setAccessibilityLabel(
-            model.text(client == "json" ? "复制客户端配置" : client == "codex" ? "复制 Codex 添加命令" : "复制 Claude Code 添加命令")
-        )
+        let copyAXLabel: String
+        switch client {
+        case "codex":
+            copyAXLabel = model.text("复制 Codex 添加命令")
+        case "antigravity":
+            copyAXLabel = model.text("复制 Antigravity 配置")
+        default:
+            copyAXLabel = model.text("复制 PopAgent 配置")
+        }
+        copyButton.setAccessibilityLabel(copyAXLabel)
         copyButton.sizeToFit()
         copyButton.frame.size.height = 24
+
+        var actionControls: [NSView] = [copyButton]
+        if client == "antigravity" {
+            let writeButton = NSButton(
+                title: model.text("写入 Antigravity 配置"),
+                target: self,
+                action: #selector(writeAntigravityConfigAction)
+            )
+            writeButton.bezelStyle = .rounded
+            writeButton.controlSize = .small
+            writeButton.setAccessibilityIdentifier("settings-mcp-write-antigravity")
+            writeButton.sizeToFit()
+            writeButton.frame.size.height = 24
+            actionControls.append(writeButton)
+        }
 
         let copyRow = SettingsFormRowView(
             title: model.text("复制"),
             language: model.language,
             emphasized: emphasized == "mcp.复制",
             showDivider: false,
-            controls: [copyButton]
+            controls: actionControls
         )
         anchors["mcp.复制"] = copyRow
+        group2Rows.append(copyRow)
 
         let group2 = SettingsGroupView(
             title: model.text("客户端"),
             footer: model.text("支持批量添加、搜索、日期与状态调整、分组管理和删除恢复。"),
             language: model.language,
-            rows: [clientRow, snippetRow, copyRow]
+            rows: group2Rows
         )
 
         var y: CGFloat = 0
@@ -181,6 +301,150 @@ final class MCPSettingsView: FlippedView {
         NSPasteboard.general.setString(configuration, forType: .string)
         copied = true
         if lastWidth > 0 { _ = layoutToWidth(lastWidth) }
+    }
+
+    @objc private func copyExecutablePath() {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(executablePath, forType: .string)
+        copiedCommand = true
+        if lastWidth > 0 { _ = layoutToWidth(lastWidth) }
+    }
+
+    @discardableResult
+    func installIntoAntigravityConfig() -> Bool {
+        let targetURL = resolvedAntigravityConfigURL
+        let fm = FileManager.default
+        do {
+            let parentDir = targetURL.deletingLastPathComponent()
+            if !fm.fileExists(atPath: parentDir.path) {
+                try fm.createDirectory(at: parentDir, withIntermediateDirectories: true)
+            }
+            var root: [String: Any] = [:]
+            if fm.fileExists(atPath: targetURL.path) {
+                let raw = try Data(contentsOf: targetURL)
+                if !raw.isEmpty {
+                    guard let parsed = try JSONSerialization.jsonObject(with: raw) as? [String: Any] else {
+                        throw NSError(domain: "DotistMCP", code: 1, userInfo: [NSLocalizedDescriptionKey: model.text("现有配置文件不是有效的 JSON 对象。")])
+                    }
+                    root = parsed
+                    let backupURL = targetURL.appendingPathExtension("bak")
+                    if !fm.fileExists(atPath: backupURL.path) {
+                        try? raw.write(to: backupURL, options: .atomic)
+                    }
+                }
+            }
+            var servers = (root["mcpServers"] as? [String: Any]) ?? [:]
+            servers["dotist"] = jsonServerEntry
+            root["mcpServers"] = servers
+            let encoded = try JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys])
+            var output = encoded
+            output.append(0x0A)
+            try output.write(to: targetURL, options: .atomic)
+            antigravityStatusIsError = false
+            antigravityStatusMessage = model.text("已写入 Antigravity 配置，重启或刷新客户端即可生效。")
+            if lastWidth > 0 { _ = layoutToWidth(lastWidth) }
+            return true
+        } catch {
+            antigravityStatusIsError = true
+            antigravityStatusMessage = error.localizedDescription
+            if lastWidth > 0 { _ = layoutToWidth(lastWidth) }
+            return false
+        }
+    }
+
+    @objc private func writeAntigravityConfigAction() {
+        _ = installIntoAntigravityConfig()
+    }
+}
+
+@MainActor
+private final class MCPKeyValueRowView: FlippedView, SettingsAutoSizingRow {
+    private let titleLabel = NSTextField(labelWithString: "")
+    private let valueLabel = NSTextField(labelWithString: "")
+    private let trailingControl: NSView?
+    private let dividerLayer = CALayer()
+
+    init(title: String, monoValue: String, language: String, trailingControl: NSView?) {
+        self.trailingControl = trailingControl
+        super.init(frame: .zero)
+        wantsLayer = true
+
+        titleLabel.stringValue = title
+        titleLabel.font = DotistDesign.font(13, language: language)
+        titleLabel.textColor = DotistDesign.ink
+        addSubview(titleLabel)
+
+        valueLabel.stringValue = monoValue
+        valueLabel.font = NSFont.monospacedSystemFont(ofSize: 11, weight: .regular)
+        valueLabel.textColor = DotistDesign.muted
+        valueLabel.lineBreakMode = .byTruncatingMiddle
+        valueLabel.isSelectable = true
+        addSubview(valueLabel)
+
+        if let trailingControl { addSubview(trailingControl) }
+        layer?.addSublayer(dividerLayer)
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    @discardableResult
+    func layoutToWidth(_ width: CGFloat) -> CGFloat {
+        let controlW = trailingControl.map { ceil($0.bounds.width) + 12 } ?? 0
+        let contentW = max(80, width - 28 - controlW)
+        titleLabel.sizeToFit()
+        let th = ceil(titleLabel.bounds.height)
+        titleLabel.frame = CGRect(x: 14, y: 10, width: min(contentW, ceil(titleLabel.bounds.width)), height: th)
+
+        valueLabel.sizeToFit()
+        let vh = max(16, ceil(valueLabel.bounds.height))
+        valueLabel.frame = CGRect(x: 14, y: 10 + th + 3, width: contentW, height: vh)
+
+        let h = max(48, 10 + th + 3 + vh + 10)
+        if let trailingControl {
+            let cw = ceil(trailingControl.bounds.width)
+            let ch = ceil(trailingControl.bounds.height)
+            trailingControl.frame = CGRect(x: width - 14 - cw, y: (h - ch) / 2, width: cw, height: ch)
+        }
+        frame = CGRect(x: 0, y: 0, width: width, height: h)
+        DotistMotion.disableActions {
+            dividerLayer.backgroundColor = DotistDesign.resolve(DotistDesign.rule, in: effectiveAppearance)
+            dividerLayer.frame = CGRect(x: 14, y: h - 0.5, width: max(0, width - 14), height: 0.5)
+        }
+        return h
+    }
+}
+
+@MainActor
+private final class MCPInlineNoticeRowView: FlippedView, SettingsAutoSizingRow {
+    private let label = NSTextField(wrappingLabelWithString: "")
+    private let dividerLayer = CALayer()
+
+    init(text: String, isError: Bool, language: String) {
+        super.init(frame: .zero)
+        wantsLayer = true
+        label.stringValue = text
+        label.font = DotistDesign.font(12, language: language)
+        label.textColor = isError ? DotistDesign.danger : DotistDesign.accent
+        addSubview(label)
+        layer?.addSublayer(dividerLayer)
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    @discardableResult
+    func layoutToWidth(_ width: CGFloat) -> CGFloat {
+        let maxW = max(0, width - 28)
+        label.preferredMaxLayoutWidth = maxW
+        let sz = label.sizeThatFits(NSSize(width: maxW, height: .greatestFiniteMagnitude))
+        let lh = ceil(sz.height)
+        label.frame = CGRect(x: 14, y: 10, width: maxW, height: lh)
+        let h = lh + 20
+        frame = CGRect(x: 0, y: 0, width: width, height: h)
+        DotistMotion.disableActions {
+            dividerLayer.backgroundColor = DotistDesign.resolve(DotistDesign.rule, in: effectiveAppearance)
+            dividerLayer.frame = CGRect(x: 14, y: h - 0.5, width: max(0, width - 14), height: 0.5)
+        }
+        return h
     }
 }
 

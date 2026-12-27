@@ -407,10 +407,7 @@ final class NativeFloatingGlassHostView: NSView {
         let baseMaterialTint: NSColor? = groupColor == .none
             ? DotistDisplayOptics.neutralGlassTint(isDark: isDark, profile: profile, isSatellite: compact)
             : DotistTheme.tint(groupColor, scheme, profile: profile, largeSurface: !compact)
-        let accentGlassTint = DotistDesign.accent.withAlphaComponent(isDark ? 0.24 : 0.20)
-        let materialTint: NSColor? = (compact && reminderPending)
-            ? (baseMaterialTint?.blended(withFraction: 0.45, of: accentGlassTint) ?? accentGlassTint)
-            : baseMaterialTint
+        let materialTint: NSColor? = baseMaterialTint
 
         DotistMotion.disableActions {
             if bounds.width > 1 && bounds.height > 1 {
@@ -440,22 +437,7 @@ final class NativeFloatingGlassHostView: NSView {
             pigmentView.washLayer.backgroundColor = NSColor.clear.cgColor
             pigmentView.washLayer.isHidden = true
             let targetTintCG: CGColor
-            if compact && reminderPending {
-                if !transitioning {
-                    let featherPt: CGFloat = min(expandedProfile.maskFeatherPt, 6.0)
-                    updateInteriorMask(insetPt: expandedProfile.maskInsetPt, featherPt: featherPt)
-                }
-                let reminderColor: NSColor
-                if expandedProfile.tintAlpha > 0 {
-                    let base = DotistTheme.interiorGlow(groupColor, scheme, profile: profile)
-                    reminderColor = (base.blended(withFraction: 0.40, of: DotistDesign.accent) ?? DotistDesign.accent)
-                        .withAlphaComponent(max(expandedProfile.tintAlpha, isDark ? 0.14 : 0.10))
-                } else {
-                    reminderColor = DotistDesign.accent.withAlphaComponent(isDark ? 0.14 : 0.10)
-                }
-                let appearance = (isDark ? DotistColorScheme.dark : .light).nsAppearance ?? effectiveAppearance
-                targetTintCG = DotistDesign.resolve(reminderColor, in: appearance)
-            } else if expandedProfile.tintAlpha > 0 {
+            if expandedProfile.tintAlpha > 0 {
                 if !transitioning {
                     let featherPt: CGFloat = compact ? min(expandedProfile.maskFeatherPt, 6.0) : expandedProfile.maskFeatherPt
                     updateInteriorMask(insetPt: expandedProfile.maskInsetPt, featherPt: featherPt)
@@ -781,13 +763,8 @@ final class FloatingSurfaceView: FlippedView {
                 solidTintLayer.cornerRadius = radius
                 solidPressLayer.cornerRadius = radius
                 solidLayer.backgroundColor = DotistDesign.resolve(DotistDesign.solidFallbackSurface, in: appearance)
-                if compact && reminderPending {
-                    solidLayer.borderWidth = 1.5
-                    solidLayer.borderColor = DotistDesign.resolve(DotistDesign.accent, in: appearance)
-                } else {
-                    solidLayer.borderWidth = 0
-                    solidLayer.borderColor = NSColor.clear.cgColor
-                }
+                solidLayer.borderWidth = 0
+                solidLayer.borderColor = NSColor.clear.cgColor
                 solidTintLayer.backgroundColor = groupColor == .none
                     ? NSColor.clear.cgColor
                     : DotistDesign.resolve(DotistTheme.swatch(groupColor).withAlphaComponent(GlassTintMaterial.accessibilityTint), in: appearance)

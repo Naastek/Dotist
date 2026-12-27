@@ -42,10 +42,10 @@ enum SettingsSearchIndex {
             (.appearance, ["主题", "强调色", "失焦淡出", "淡出前等待", "淡出用时", "失焦后整窗透明度", "全部"]),
             (.general, ["语言", "显示在 Dock", "显示在菜单栏", "开机启动", "悬停显示详情", "窗口大小", "保持展开", "自动收起", "收起等待时间", "窗口置顶", "分组", "标签"]),
             (.notifications, ["系统权限", "启用任务提醒", "提醒提示音", "悬浮球可见时仍发系统通知", "发送测试通知", "每日待办摘要", "摘要时间"]),
-            (.filters, ["启动时打开", "筛选器"]),
+            (.filters, ["启动时打开", "筛选条显示方式", "筛选器", "恢复默认"]),
             (.menubar, ["显示内容", "统计范围", "分组", "轮播间隔", "左键点击", "右键点击"]),
             (.toolbar, ["日期筛选", "查看已完成", "日历", "颜色", "任务视图", "置顶窗口", "保持展开", "收起为悬浮球", "恢复默认"]),
-            (.shortcuts, ["移动焦点", "调整顺序", "缩进", "新建同级任务", "换行", "取消", "完成 / 取消完成", "显示 / 收起窗口", "快速添加", "打开搜索", "打开任务视图", "打开设置"]),
+            (.shortcuts, ["显示 / 收起窗口", "快速添加", "打开搜索", "打开任务视图", "新建任务", "新建同级任务", "换行", "完成 / 取消完成", "设为当前聚焦", "删除选中任务", "缩进", "移动焦点", "调整顺序", "撤销", "打开设置", "取消"]),
             (.mcp, ["启用本地 MCP", "客户端", "复制"]),
             (.data, ["数据库路径"]),
             (.about, ["版本", "更新", "自动检查更新", "自动安装更新"]),
@@ -117,6 +117,8 @@ enum SettingsSearchIndex {
         case "语言": return ["language locale langue English Français 简体中文 跟随系统"]
         case "主题": return ["system light dark theme thème 浅色 深色 跟随系统"]
         case "筛选器": return ["today tomorrow week next overdue undated done 今天 明天 本周 已逾期 无日期 已完成"]
+        case "筛选条显示方式": return ["filter bar strip auto manual always 自动收起 手动收起 常驻显示"]
+        case "客户端": return ["PopAgent Antigravity Codex mcp_config.json Stdio"]
         case "显示内容": return ["待办数量 数字 菜单栏数字 count badge icon 仅图标 下一个任务 轮播"] + translations("待办数量") + translations("仅图标")
         case "统计范围": return ["日期透视 日期范围 范围 scope filter today all 今天 全部 逾期"] + translations("日期透视")
         case "系统权限": return ["permission authorization 权限 系统设置"]
@@ -355,5 +357,106 @@ extension FocusSegmentedControl {
             onChange: onSelect
         )
         frame = NSRect(x: 0, y: 0, width: width, height: 24)
+    }
+}
+
+/// Tactile keycap pill group (`[["⌘", "N"], ["⌫"]]`) for Settings → Shortcuts.
+@MainActor
+final class SettingsKeycapGroupView: FlippedView {
+    private var measuredSize: CGSize = .zero
+
+    init(chords: [[String]], separator: String, language: String) {
+        super.init(frame: .zero)
+        var x: CGFloat = 0
+        let h: CGFloat = 22
+        for (chordIndex, chord) in chords.enumerated() {
+            if chordIndex > 0 {
+                let sep = NSTextField(labelWithString: separator)
+                sep.font = DotistDesign.font(11, language: language)
+                sep.textColor = DotistDesign.faint
+                sep.sizeToFit()
+                let sw = ceil(sep.bounds.width)
+                let sh = ceil(sep.bounds.height)
+                x += 4
+                sep.frame = CGRect(x: x, y: (h - sh) / 2, width: sw, height: sh)
+                addSubview(sep)
+                x += sw + 4
+            }
+            for (keyIndex, token) in chord.enumerated() {
+                if keyIndex > 0 { x += 3 }
+                let cap = SettingsKeycapPillView(title: token, language: language)
+                let cw = cap.intrinsicContentSize.width
+                cap.frame = CGRect(x: x, y: 1, width: cw, height: 20)
+                addSubview(cap)
+                x += cw
+            }
+        }
+        measuredSize = CGSize(width: x, height: h)
+        frame = CGRect(x: 0, y: 0, width: x, height: h)
+    }
+
+    required init?(coder: NSCoder) { nil }
+    override var intrinsicContentSize: NSSize { measuredSize }
+}
+
+@MainActor
+private final class SettingsKeycapPillView: NSView {
+    private let label = NSTextField(labelWithString: "")
+    private var pillWidth: CGFloat = 21
+
+    init(title: String, language: String) {
+        super.init(frame: .zero)
+        wantsLayer = true
+        label.stringValue = title
+        label.font = DotistDesign.font(11, weight: .semibold, language: language)
+        label.textColor = DotistDesign.ink
+        label.alignment = .center
+        label.sizeToFit()
+        let textW = ceil(label.bounds.width)
+        self.pillWidth = max(21, textW + 10)
+        addSubview(label)
+    }
+
+    required init?(coder: NSCoder) { nil }
+    override var intrinsicContentSize: NSSize { NSSize(width: pillWidth, height: 20) }
+
+    override func layout() {
+        super.layout()
+        let lh = ceil(label.bounds.height)
+        label.frame = CGRect(x: 0, y: (bounds.height - lh) / 2, width: bounds.width, height: lh)
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard let ctx = NSGraphicsContext.current?.cgContext else { return }
+        let isDark = effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+        let pillRect = CGRect(x: 0.5, y: 1.0, width: max(1, bounds.width - 1.0), height: max(1, bounds.height - 1.5))
+        let path = DotistContinuousPath.roundedRect(in: pillRect, cornerRadius: 5)
+
+        ctx.saveGState()
+        defer { ctx.restoreGState() }
+
+        // Keycap bottom physical base rim
+        let baseRect = pillRect.offsetBy(dx: 0, dy: -0.75)
+        let basePath = DotistContinuousPath.roundedRect(in: baseRect, cornerRadius: 5)
+        ctx.addPath(basePath)
+        ctx.setFillColor((isDark ? NSColor.black.withAlphaComponent(0.42) : NSColor.black.withAlphaComponent(0.11)).cgColor)
+        ctx.fillPath()
+
+        // Keycap face
+        let faceColor = isDark
+            ? NSColor(white: 1.0, alpha: 0.11)
+            : NSColor(srgbRed: 0.968, green: 0.968, blue: 0.976, alpha: 1.0)
+        ctx.addPath(path)
+        ctx.setFillColor(faceColor.cgColor)
+        ctx.fillPath()
+
+        // Hairline border
+        let borderColor = isDark
+            ? NSColor.white.withAlphaComponent(0.15)
+            : NSColor.black.withAlphaComponent(0.13)
+        ctx.addPath(path)
+        ctx.setStrokeColor(borderColor.cgColor)
+        ctx.setLineWidth(0.75)
+        ctx.strokePath()
     }
 }

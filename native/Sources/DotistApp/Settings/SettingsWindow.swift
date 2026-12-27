@@ -44,7 +44,7 @@ final class SettingsWindowView: FlippedView {
     private var managerSheetWindow: NSWindow?
     private var cancellables: Set<AnyCancellable> = []
     private var workspaceObserver: NSObjectProtocol?
-    var mcpSelectedClient = "codex"
+    var mcpSelectedClient = "popagent"
     var shortcutRecordingActive = false
     var pendingSyncAfterRecording = false
     var isDraggingSlider = false

@@ -128,6 +128,9 @@ extension MainPanelView {
         if hasClose, let close {
             let btn = ToolbarIconButton(item: nil, symbol: "xmark", label: model.text("关闭面板"))
             btn.onAction = close
+            btn.onToolbarHoverNotice = { [weak self] hovering in
+                self?.noteToolbarControlHovered(hovering)
+            }
             headerContainer.addSubview(btn)
             closePanelButton = btn
         }
@@ -145,6 +148,9 @@ extension MainPanelView {
         let label = model.text(toolbarLabelKey(for: item))
         let btn = ToolbarIconButton(item: item, symbol: symbol, label: label)
         btn.setAccessibilityIdentifier(toolbarAccessibilityIdentifier(for: item))
+        btn.onToolbarHoverNotice = { [weak self] hovering in
+            self?.noteToolbarControlHovered(hovering)
+        }
         btn.onAction = { [weak self, weak btn] in
             guard let self, let btn else { return }
             if self.toolbarDrag != nil {
@@ -942,6 +948,7 @@ final class ToolbarIconButton: DotistPlainButton {
     private var iconHovered = false
     private var dragStartX: CGFloat?
     private var isDraggingToolbar = false
+    var onToolbarHoverNotice: ((Bool) -> Void)?
 
     init(item: ToolbarItem?, symbol: String, label: String) {
         self.item = item
@@ -956,6 +963,7 @@ final class ToolbarIconButton: DotistPlainButton {
             guard let self else { return }
             self.iconHovered = hovering
             self.updateSymbolColor()
+            self.onToolbarHoverNotice?(hovering)
         }
         symbolView.autoresizingMask = [.width, .height]
         symbolView.frame = bounds
